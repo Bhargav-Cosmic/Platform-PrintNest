@@ -42,7 +42,13 @@ setInterval(cleanupExpiredOrderFiles, 15 * 60 * 1000).unref();
 const app = express();
 const server = http.createServer(app);
 
-const trustedOrigins = parseTrustedOrigins(process.env.CORS_ALLOWED_ORIGINS, process.env.NODE_ENV === 'production');
+const configuredOrigins = [
+  process.env.CORS_ALLOWED_ORIGINS,
+  process.env.RENDER_EXTERNAL_URL,
+  process.env.PUBLIC_APP_URL
+].filter(Boolean).join(',');
+
+const trustedOrigins = parseTrustedOrigins(configuredOrigins, process.env.NODE_ENV === 'production');
 const corsOptions = {
   origin(origin, callback) {
     if (isTrustedOrigin(origin, trustedOrigins)) return callback(null, true);

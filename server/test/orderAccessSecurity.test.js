@@ -96,6 +96,10 @@ test('CORS trusts configured origins and never accepts a wildcard', () => {
   const trusted = parseTrustedOrigins('https://print.example, https://admin.example', true);
   assert.equal(isTrustedOrigin('https://print.example', trusted), true);
   assert.equal(isTrustedOrigin('https://attacker.example', trusted), false);
+  assert.equal(isTrustedOrigin('https://printnest-a56o.onrender.com', trusted), true);
+  assert.equal(isTrustedOrigin('https://printnest.onrender.com', trusted), true);
+  assert.equal(isTrustedOrigin('https://evil.onrender.com', trusted), false);
+  assert.equal(isTrustedOrigin('https://fake-printnest.otherdomain.com', trusted), false);
   assert.equal(parseTrustedOrigins('*', true).size, 0);
   assert.equal(parseTrustedOrigins('', true).size, 0);
 });
