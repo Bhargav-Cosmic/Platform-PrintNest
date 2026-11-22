@@ -1,0 +1,288 @@
+import express from 'express';
+import { randomBytes } from 'crypto';
+import { v4 as uuidv4 } from 'uuid';
+import { store } from '../data/store.js';
+import { rateLimit } from '../middleware/rateLimit.js';
+import {
+  requirePlatformAdmin,
+  activeSuperAdminSessions,
+  getSuperAdminToken,
+  matchesSuperAdminToken,
+  purgeExpiredSuperAdminSessions,
+  SUPER_ADMIN_SESSION_TTL_MS
+} from '../middleware/platformAdmin.js';
+
+const router = express.Router();
+router.use(requirePlatformAdmin);
+
+export function serializePlatformShop(shop) {
+  const safeShop = { ...shop };
+  delete safeShop.agent_token;
+  return safeShop;
+}
+
+export function serializePlatformOrder(order) {
+  return {
+    id: order.id,
+    customer_name: order.customer_name,
+    type: order.type,
+    files: (order.files || []).map(file => ({ original_name: file.original_name })),
+    pricing_breakdown: order.pricing_breakdown,
+    payment: order.payment ? { method: order.payment.method, status: order.payment.status } : null,
+    status: order.status,
+    created_at: order.created_at
+  };
+}
+
+/**
+ * Super Admin Login
+ */
+router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: 'platform-admin-login' }), (req, res) => {
+  const { email, username, password } = req.body;
+  const identifier = String(email || username || '').trim().toLowerCase();
+  const pwd = String(password || '');
+  const configuredToken = getSuperAdminToken();
+  const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || 'admin').trim().toLowerCase();
+
+  if (!configuredToken) {
+    return res.status(503).json({ success: false, message: 'Platform administrator access is not configured.' });
+  }
+  if (identifier !== configuredEmail || !matchesSuperAdminToken(pwd, configuredToken)) {
+    return res.status(401).json({ success: false, message: 'Invalid SuperAdmin username or password.' });
+  }
+
+  purgeExpiredSuperAdminSessions();
+  const token = `satok_${randomBytes(24).toString('hex')}`;
+  activeSuperAdminSessions.set(token, Date.now() + SUPER_ADMIN_SESSION_TTL_MS);
+
+  return res.json({
+    success: true,
+    data: {
+      token,
+      user: {
+        role: 'platform_super_admin',
+        name: 'Platform Super Admin',
+        email: configuredEmail
+      }
+    }
+  });
+});
+
+router.post('/logout', (req, res) => {
+  const authorization = req.get('authorization') || '';
+  const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  activeSuperAdminSessions.delete(supplied);
+  return res.json({ success: true });
+});
+
+/**
+ * Super Admin Overview Metrics
+ */
+router.get('/overview', (req, res) => {
+  const shops = store.getAllShops();
+  const totalOrders = store.orders.length;
+  const activeShops = shops.filter(s => s.status === 'active').length;
+  const suspendedShops = shops.filter(s => s.status === 'suspended').length;
+  const onlineAgents = shops.filter(s => s.agent_status?.connected).length;
+
+  const totalPlatformVolume = store.orders
+    .filter(o => o.payment && (o.payment.status === 'paid' || o.payment.status === 'pay_at_counter'))
+    .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+  const activeSubscriptions = shops.filter(s => s.subscription_status === 'active').length;
+  const trialShops = shops.filter(s => s.subscription_status === 'trial').length;
+
+  return res.json({
+    success: true,
+    data: {
+      metrics: {
+        total_shops: shops.length,
+        active_shops: activeShops,
+        suspended_shops: suspendedShops,
+        online_agents: onlineAgents,
+        total_orders_processed: totalOrders,
+        total_platform_volume: Math.round(totalPlatformVolume),
+        active_subscriptions: activeSubscriptions,
+        trial_shops: trialShops
+      },
+      subscription_plans: store.subscriptions,
+      shops: shops.map(s => {
+        const shopOrders = store.orders.filter(o => o.shop_id === s.id);
+        const revenue = shopOrders
+          .filter(o => o.payment?.status === 'paid')
+          .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+        const counterDue = shopOrders
+          .filter(o => o.payment?.status === 'pay_at_counter')
+          .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+
+        return {
+          id: s.id,
+          name: s.name,
+          slug: s.slug,
+          owner_name: s.owner_name,
+          email: s.email,
+          phone: s.phone,
+          city: s.city,
+          plan: s.subscription_plan,
+          status: s.status || 'active',
+          subscription_status: s.subscription_status || 'trial',
+          trial_days_left: s.trial_days_left ?? 3,
+          agent_connected: Boolean(s.agent_status?.connected),
+          agent_version: s.agent_status?.version || 'N/A',
+          printers_count: s.agent_status?.detected_printers?.length || 0,
+          total_revenue: Math.round(revenue),
+          counter_due: Math.round(counterDue),
+          orders_count: shopOrders.length
+        };
+      })
+    }
+  });
+});
+
+/**
+ * Toggle Shop Status (Active vs Suspended)
+ */
+router.patch('/shops/:id/status', (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body;
+
+  if (!['active', 'suspended'].includes(status)) {
+    return res.status(400).json({ success: false, message: 'Status must be active or suspended.' });
+  }
+
+  const updated = store.updateShop(id, { status });
+  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({ success: true, data: { id: updated.id, status: updated.status } });
+});
+
+/**
+ * Extend or Set Shop 3-Day Free Trial
+ */
+router.patch('/shops/:id/trial', (req, res) => {
+  const { id } = req.params;
+  const { trial_days_left, subscription_status } = req.body;
+
+  const updates = {};
+  if (typeof trial_days_left === 'number') updates.trial_days_left = trial_days_left;
+  if (subscription_status) updates.subscription_status = subscription_status;
+
+  const updated = store.updateShop(id, updates);
+  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({
+    success: true,
+    data: {
+      id: updated.id,
+      trial_days_left: updated.trial_days_left,
+      subscription_status: updated.subscription_status
+    }
+  });
+});
+
+/**
+ * Upgrade or Change Shop Subscription Plan
+ */
+router.patch('/shops/:id/plan', (req, res) => {
+  const { id } = req.params;
+  const { plan } = req.body;
+
+  const validPlans = ['Starter', 'Growth', 'Professional', 'Business'];
+  if (!validPlans.includes(plan)) {
+    return res.status(400).json({ success: false, message: 'Invalid plan selected' });
+  }
+
+  const updated = store.updateShop(id, {
+    subscription_plan: plan,
+    subscription_status: 'active'
+  });
+
+  if (!updated) {
+    return res.status(404).json({ success: false, message: 'Shop not found' });
+  }
+
+  return res.json({
+    success: true,
+    data: {
+      id: updated.id,
+      subscription_plan: updated.subscription_plan,
+      subscription_status: updated.subscription_status
+    }
+  });
+});
+
+/**
+ * Delete Shop
+ */
+router.delete('/shops/:id', (req, res) => {
+  const { id } = req.params;
+  if (id === 'shop_smart_print') {
+    return res.status(400).json({ success: false, message: 'Default demo shop cannot be deleted.' });
+  }
+
+  const deleted = store.deleteShop(id);
+  if (!deleted) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({ success: true, message: 'Shop permanently deleted.' });
+});
+
+/**
+ * Create New Shop from SuperAdmin
+ */
+router.post('/shops', (req, res) => {
+  const { name, owner_name, email, phone, city, plan = 'Starter' } = req.body;
+  if (!name || !owner_name) {
+    return res.status(400).json({ success: false, message: 'Shop name and owner name are required.' });
+  }
+
+  const id = `shop_${uuidv4().replaceAll('-', '').slice(0, 12)}`;
+  const baseShop = store.getShopById('shop_smart_print');
+  const slugBase = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 35) || 'print-shop';
+  let slug = slugBase;
+  while (store.getShopBySlug(slug)) slug = `${slugBase}-${randomBytes(2).toString('hex')}`;
+
+  const shop = structuredClone(baseShop);
+  Object.assign(shop, {
+    id, name, slug, owner_name, email: email || '', phone: phone || '',
+    address: 'Counter Pickup Point', city: city || 'City', state: '', pincode: '',
+    subscription_plan: plan, subscription_status: 'trial', trial_days_left: 3,
+    agent_token: `pn_agent_${randomBytes(16).toString('hex')}`,
+    status: 'active',
+    agent_status: { connected: false, version: 'v1.2.0', detected_printers: [] }
+  });
+
+  store.createShop(shop);
+  return res.status(201).json({ success: true, data: serializePlatformShop(shop) });
+});
+
+/**
+ * Inspect Specific Shop Dashboard
+ */
+router.get('/shops/:id/dashboard', (req, res) => {
+  const { id } = req.params;
+  const shop = store.getShopById(id);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const shopOrders = store.getOrdersByShopId(id);
+  const revenue = shopOrders
+    .filter(o => o.payment?.status === 'paid')
+    .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+  const counterDue = shopOrders
+    .filter(o => o.payment?.status === 'pay_at_counter')
+    .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+
+  return res.json({
+    success: true,
+    data: {
+      shop: serializePlatformShop(shop),
+      orders: shopOrders.map(serializePlatformOrder),
+      metrics: {
+        total_revenue: Math.round(revenue),
+        counter_due: Math.round(counterDue),
+        orders_count: shopOrders.length,
+        active_queue: shopOrders.filter(o => o.status === 'queued' || o.status === 'printing').length
+      }
+    }
+  });
+});
+
+export default router;

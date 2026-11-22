@@ -1,0 +1,361 @@
+import express from 'express';
+import http from 'http';
+import { Server } from 'socket.io';
+import cors from 'cors';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+
+import { customerOrder, publicOrder, store } from './data/store.js';
+import shopsRoutes from './routes/shops.js';
+import ordersRoutes from './routes/orders.js';
+import adminRoutes from './routes/admin.js';
+import superAdminRoutes from './routes/superAdmin.js';
+import authRoutes, { findCustomerSession, isAuthorizedShopSession } from './routes/auth.js';
+import agentRoutes from './routes/agent.js';
+import customerRoutes from './routes/customer.js';
+import productsRoutes from './routes/products.js';
+import jobsRoutes from './routes/jobs.js';
+import { consumeAgentFileGrant, createAgentJobPayload } from './services/fileAccess.js';
+import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
+import { localFileStorage } from './services/storage/localFileStorage.js';
+import { parseTrustedOrigins, isTrustedOrigin } from './services/trustedOrigins.js';
+import { registerCustomerOrderJoin } from './services/customerSocketAccess.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load environment variables reliably from server or root directory
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config();
+
+// Ensure uploads folder exists
+const uploadsDir = path.join(__dirname, 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+cleanupExpiredOrderFiles();
+setInterval(cleanupExpiredOrderFiles, 15 * 60 * 1000).unref();
+
+const app = express();
+const server = http.createServer(app);
+
+const trustedOrigins = parseTrustedOrigins(process.env.CORS_ALLOWED_ORIGINS, process.env.NODE_ENV === 'production');
+const corsOptions = {
+  origin(origin, callback) {
+    if (isTrustedOrigin(origin, trustedOrigins)) return callback(null, true);
+    return callback(new Error('Origin is not allowed by CORS.'));
+  },
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-Customer-Token'],
+  credentials: true
+};
+
+// Realtime WebSocket Server (Socket.io)
+const io = new Server(server, {
+  cors: corsOptions
+});
+
+// Attach io instance to express app so routes can broadcast events
+app.set('io', io);
+
+// Middleware
+app.use(cors(corsOptions));
+app.use(express.json());
+
+// Document privacy: Public static access to /uploads is removed.
+// Private customer files are accessible exclusively through authenticated, short-lived agent file grants (/api/files/:token).
+
+// Mount REST API Routes
+app.use('/api', jobsRoutes);
+app.use('/api/shops', shopsRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/agent', agentRoutes);
+app.use('/api/orders', ordersRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/customer', customerRoutes);
+app.use('/api/products', productsRoutes);
+
+app.get('/api/files/:token', (req, res) => {
+  const grant = consumeAgentFileGrant(req.params.token);
+  if (!grant) return res.status(404).json({ success: false, message: 'This file link expired or has already been used.' });
+  let filePath;
+  try { filePath = localFileStorage.resolveForRead(grant.storageKey, grant.fileName); }
+  catch { return res.status(404).json({ success: false, message: 'File is no longer available.' }); }
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('Content-Type', 'application/pdf');
+  return res.sendFile(filePath, (error) => {
+    if (error && !res.headersSent) res.status(error.statusCode || 404).json({ success: false, message: 'File is no longer available.' });
+  });
+});
+
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'online',
+    timestamp: new Date().toISOString(),
+    version: '1.0.0',
+    service: 'PrintNest Cloud Dispatcher'
+  });
+});
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ success: false, message: 'Each PDF must be 20 MB or smaller.' });
+  }
+  if (error.code === 'LIMIT_FILE_COUNT' || error.code === 'LIMIT_UNEXPECTED_FILE') {
+    return res.status(400).json({ success: false, message: 'Upload up to five PDF documents per order.' });
+  }
+  if (error.message?.includes('Only PDF documents')) {
+    return res.status(415).json({ success: false, message: error.message });
+  }
+  console.error('[API] Request failed:', error.message);
+  return res.status(400).json({ success: false, message: 'The request could not be processed.' });
+});
+
+/**
+ * Realtime WebSocket Engine (Bidirectional Event Bus)
+ * Replaces PrintNiq's aggressive 1-second polling with zero-latency push notifications.
+ */
+io.on('connection', (socket) => {
+  console.log(`[Socket] New connection: ${socket.id}`);
+
+  // 1. Desktop Agent Authentication & Connection
+  socket.on('agent:register', (data) => {
+    const { token, version = 'v1.0.0', printers = [], device_name = 'Windows print station' } = data;
+    console.log('[Agent] Validating agent credentials.');
+
+    const shop = store.getShopByAgentToken(token);
+    if (!shop) {
+      console.warn(`[Agent] Registration rejected: Invalid token`);
+      socket.emit('agent:error', { message: 'Invalid pairing token. Please check your shop dashboard.' });
+      return;
+    }
+
+    // Attach shop ID to socket session
+    socket.shopId = shop.id;
+    socket.isAgent = true;
+
+    // Join dedicated agent room
+    socket.join(`agent_${shop.id}`);
+    const detectedPrinters = printers.map(printer => ({
+      ...printer,
+      device_type: shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type || printer.device_type || 'printer'
+    }));
+
+    // Update shop agent state
+    store.updateShop(shop.id, {
+      agent_status: {
+        ...shop.agent_status,
+        connected: true,
+        version: version,
+        device_name,
+        last_seen: new Date().toISOString(),
+        ink_status: 'All OK',
+        paper_status: 'Ready - No jams',
+        detected_printers: detectedPrinters
+      }
+    });
+
+    console.log(`[Agent] Registered successfully for shop: ${shop.name} (${shop.id})`);
+
+    // Notify agent it is paired
+    socket.emit('agent:authenticated', {
+      success: true,
+      shop_id: shop.id,
+      shop_name: shop.name,
+      selected_printers: shop.agent_status?.selected_printers || (shop.agent_status?.default_printer ? [shop.agent_status.default_printer] : []),
+      device_types: Object.fromEntries(detectedPrinters.map(printer => [printer.name, printer.device_type]))
+    });
+
+    // Deliver authorized queued jobs after agent reconnection; no inbound shop ports are needed.
+    for (const order of store.getOrdersByShopId(shop.id).filter(item => item.status === 'queued' && ['paid', 'pay_at_counter'].includes(item.payment?.status))) {
+      if (order.type === 'print') socket.emit('NEW_PRINT_JOB', createAgentJobPayload(order));
+    }
+
+    // Notify shopkeeper dashboard in real-time
+    io.to(`shop_${shop.id}`).emit('AGENT_STATUS_CHANGED', {
+      connected: true,
+      version: version,
+      detected_printers: detectedPrinters,
+      selected_printers: shop.agent_status?.selected_printers || []
+    });
+  });
+
+  socket.on('agent:heartbeat', (data = {}) => {
+    if (!socket.isAgent || !socket.shopId) return;
+    const shop = store.getShopById(socket.shopId);
+    if (!shop) return;
+    const incomingPrinters = Array.isArray(data.printers) ? data.printers : shop.agent_status.detected_printers;
+    const printers = incomingPrinters.map(printer => ({
+      ...printer,
+      device_type: shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type || printer.device_type || 'printer'
+    }));
+    store.updateShop(socket.shopId, {
+      agent_status: {
+        ...shop.agent_status,
+        connected: true,
+        last_seen: new Date().toISOString(),
+        detected_printers: printers
+      }
+    });
+    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', { connected: true, detected_printers: printers });
+  });
+
+  // 2. Desktop Agent Job Status Update (ACK)
+  socket.on('agent:job_update', (data) => {
+    const { job_id, status, error_message } = data;
+    console.log(`[Agent] Job update: ${job_id} -> ${status}`);
+
+    // Handle Hardware Test Prints
+    if (job_id && (job_id.startsWith('TEST-') || data.is_test)) {
+      if (!socket.isAgent || !socket.shopId) return;
+      const shop = store.getShopById(socket.shopId);
+      if (shop) {
+        const printerName = data.printer_name || shop.agent_status?.last_test_print?.printer_name || null;
+        const testUpdate = {
+          job_id,
+          status: status === 'submitted' ? 'ready' : status,
+          printer_name: printerName,
+          error_message: error_message || null,
+          timestamp: new Date().toISOString()
+        };
+        const currentResults = shop.agent_status?.printer_test_results || {};
+        const updatedStatus = {
+          ...shop.agent_status,
+          last_test_print: testUpdate,
+          printer_test_results: printerName ? {
+            ...currentResults,
+            [printerName]: testUpdate
+          } : currentResults
+        };
+        store.updateShop(socket.shopId, {
+          agent_status: updatedStatus
+        });
+        io.to(`shop_${socket.shopId}`).emit('AGENT_TEST_PRINT_UPDATE', testUpdate);
+        io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedStatus);
+      }
+      return;
+    }
+
+    const order = store.getOrderById(job_id);
+    if (!socket.isAgent || !order || order.shop_id !== socket.shopId) return;
+    if (!['printing', 'submitted', 'ready', 'failed', 'queued'].includes(status)) return;
+    if (!['paid', 'pay_at_counter'].includes(order.payment?.status)) return;
+    const operatorConfirmedRetry = status === 'queued' && data.retry_authorized === true && order.status === 'failed';
+    const allowedTransition = (order.status === 'queued' && ['printing', 'submitted', 'failed'].includes(status))
+      || (order.status === 'printing' && ['ready', 'failed', 'queued'].includes(status))
+      || (order.status === 'printing' && status === 'submitted')
+      || operatorConfirmedRetry;
+    if (!allowedTransition) return;
+    if (order) {
+      const printAgent = {
+        ...(order.print_agent || {}),
+        status,
+        printer_name: typeof data.printer_name === 'string' ? data.printer_name : (order.print_agent?.printer_name || null),
+        error_message: error_message || null,
+        retry_confirmation_required: Boolean(data.retry_confirmation_required),
+        last_update: new Date().toISOString()
+      };
+      // Sumatra's successful process exit means submitted to Windows, not physical completion.
+      const orderStatus = status === 'submitted' ? 'printing' : status;
+      const updated = store.updateOrder(job_id, { status: orderStatus, print_agent: printAgent });
+
+      if (status === 'ready') {
+        (order.files || []).forEach((file) => {
+          const safeName = path.basename(file.stored_name || '');
+          if (!safeName || safeName !== file.stored_name) return;
+          try { localFileStorage.deleteObject(file.storage_key || null, safeName); }
+          catch (error) { console.warn(`[Privacy] Could not remove completed job file: ${error.message}`); }
+        });
+      }
+
+      // Notify customer live tracking
+      io.to(`order_${job_id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+
+      // Notify shop dashboard
+      io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+
+      // Auto-privacy cleanup: if completed, schedule file wipe
+      if (status === 'completed') {
+        console.log(`[Privacy] Job ${job_id} completed. Privacy timer started.`);
+      }
+    }
+  });
+
+  // 3. Shop Dashboard Join Room
+  socket.on('shop:join', (shopId) => {
+    const token = socket.handshake.auth?.sessionToken;
+    const remoteAddress = String(socket.handshake.address || '').replace(/^::ffff:/, '');
+    const isLoopback = process.env.NODE_ENV !== 'production' && (remoteAddress === '::1' || remoteAddress === '127.0.0.1' || remoteAddress.startsWith('127.'));
+    if (!isAuthorizedShopSession(token, shopId) && !(shopId === 'shop_smart_print' && isLoopback)) return;
+    socket.join(`shop_${shopId}`);
+    console.log(`[Dashboard] Shopkeeper joined room: shop_${shopId}`);
+  });
+
+  // 4. Customer Order Tracking Join Room
+  registerCustomerOrderJoin(socket, { findCustomer: findCustomerSession, findOrder: id => store.getOrderById(id) });
+
+  // Disconnection handler
+  socket.on('disconnect', () => {
+    console.log(`[Socket] Disconnected: ${socket.id}`);
+    if (socket.isAgent && socket.shopId) {
+      console.log(`[Agent] Agent disconnected for shop: ${socket.shopId}`);
+      store.updateShop(socket.shopId, {
+        agent_status: {
+          ...store.getShopById(socket.shopId)?.agent_status,
+          connected: false,
+          last_seen: new Date().toISOString()
+        }
+      });
+
+      // Notify shop dashboard
+      io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', {
+        connected: false,
+        last_seen: new Date().toISOString()
+      });
+    }
+  });
+});
+
+const PORT = process.env.PORT || 5000;
+
+// Serve Client Production Build on same port for seamless access
+const clientDistPath = path.join(__dirname, '../client/dist');
+if (fs.existsSync(clientDistPath)) {
+  app.use(express.static(clientDistPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/socket.io')) {
+      return next();
+    }
+    res.sendFile(path.join(clientDistPath, 'index.html'));
+  });
+}
+
+// Dedicated API 404 handler ensuring /api requests always return JSON, never HTML
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ success: false, message: `API endpoint ${req.method} ${req.originalUrl} not found.` });
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n❌ Error: Port ${PORT} is already in use by another running process.`);
+    console.error(`   To free port ${PORT}, run in PowerShell:`);
+    console.error(`   Get-Process -Id (Get-NetTCPConnection -LocalPort ${PORT}).OwningProcess | Stop-Process -Force\n`);
+  } else {
+    console.error('Server error:', err);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, () => {
+  console.log(`====================================================`);
+  console.log(` PrintNest Cloud SaaS Backend Engine Running on http://localhost:${PORT}`);
+  console.log(` Realtime WebSockets: ENABLED`);
+  console.log(`📁 Uploads Directory: ${uploadsDir}`);
+  console.log(`====================================================`);
+});

@@ -1,0 +1,101 @@
+import { findCompatiblePrinter } from './printerDiscovery.js';
+
+export function selectPrinterForJob(job, printers, selectedPrinterNames, busyPrinterNames = new Set()) {
+  const config = job?.print_config || {};
+  const isTestJob = Boolean(job?.is_test);
+  const requestedName = String(config.printer_name || '').trim();
+
+  // 1. Direct Targeting for Test Print Jobs (never fallback to another printer)
+  if (isTestJob && requestedName) {
+    const target = printers.find(p => p.name === requestedName);
+    if (!target) return { printer: null, waiting: false, reason: `Target test printer "${requestedName}" not found in detected printers.` };
+    if (target.is_online === false || ['offline', 'error'].includes(target.status?.state)) {
+      return { printer: null, waiting: true, reason: `Target test printer "${requestedName}" is currently offline.` };
+    }
+    if (target.has_blocking_alert) {
+      const alertList = (target.alerts || []).join(', ') || 'Paper Jam / Cover Open';
+      return { printer: null, waiting: true, reason: `Target test printer "${requestedName}" has active blocking alert: ${alertList}.` };
+    }
+    if (target.is_busy || busyPrinterNames.has(target.name)) {
+      return { printer: null, waiting: true, reason: `Target test printer "${requestedName}" is currently busy processing another job.` };
+    }
+    return { printer: target, waiting: false, reason: null };
+  }
+
+  // 2. Regular Customer Orders: Check selected printers
+  const selected = new Set(Array.isArray(selectedPrinterNames) ? selectedPrinterNames : []);
+  if (!selected.size) return { printer: null, waiting: true, reason: 'No printers are selected for this shop.' };
+
+  const wantsXerox = config.print_type === 'xerox' || config.service_type === 'xerox';
+  const selectedQueues = printers.filter(printer => selected.has(printer.name)
+    && (!requestedName || printer.name === requestedName)
+    && (requestedName ? true : (wantsXerox ? printer.device_type === 'xerox' : printer.device_type !== 'xerox')));
+
+  if (!selectedQueues.length) {
+    return { printer: null, waiting: true, reason: `No selected ${wantsXerox ? 'Xerox machine' : 'printer'} configured for this shop.` };
+  }
+
+  const onlineQueues = selectedQueues.filter(printer => printer.is_online !== false
+    && !['offline', 'error'].includes(printer.status?.state)
+    && !printer.has_blocking_alert);
+
+  if (!onlineQueues.length) {
+    const blockedQueue = selectedQueues.find(p => p.has_blocking_alert);
+    if (blockedQueue) {
+      return { printer: null, waiting: true, reason: `Selected device "${blockedQueue.name}" is blocked by alert (${(blockedQueue.alerts || []).join(', ')}).` };
+    }
+    return { printer: null, waiting: true, reason: `No selected ${wantsXerox ? 'Xerox machine' : 'printer'} is currently online.` };
+  }
+
+  const requirements = {
+    colorMode: config.color_mode || 'bw',
+    sides: config.sides || 'single',
+    paperSize: config.paper_size || 'A4',
+    tray: config.paper_tray || config.paperTray || ''
+  };
+
+  const compatible = onlineQueues.filter(printer => findCompatiblePrinter([printer], requirements) !== null);
+  if (!compatible.length) {
+    const details = [];
+    if (requirements.colorMode === 'color') details.push('colour');
+    if (['double', 'double_long', 'double_short'].includes(requirements.sides)) details.push('duplex');
+    if (requirements.paperSize && requirements.paperSize !== 'A4') details.push(requirements.paperSize);
+    if (requirements.tray && requirements.tray !== 'default') details.push(`tray ${requirements.tray}`);
+    return { printer: null, waiting: false, reason: `No selected online device supports requested settings (${details.join(', ') || 'compatibility conflict'}).` };
+  }
+
+  const available = compatible.filter(printer => !printer.is_busy && !busyPrinterNames.has(printer.name));
+  if (!available.length) return { printer: null, waiting: true, reason: 'All compatible selected printers are busy.' };
+  available.sort((a, b) => (Number(a.queue_count) || 0) - (Number(b.queue_count) || 0)
+    || Number(Boolean(b.is_default)) - Number(Boolean(a.is_default))
+    || a.name.localeCompare(b.name));
+  return { printer: available[0], waiting: false, reason: null };
+}
+
+export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
+  const merged = { ...jobConfig };
+  const aliases = {
+    color_mode: ['color_mode', 'color'],
+    paper_size: ['paper_size', 'paperSize'],
+    pages_per_sheet: ['pages_per_sheet', 'pagesPerSheet'],
+    page_range: ['page_range', 'page_range_input', 'pageRangeInput'],
+    paper_tray: ['paper_tray', 'paperTray'],
+    printer_name: ['printer_name', 'printerName']
+  };
+  for (const [key, candidates] of Object.entries(aliases)) {
+    for (const candidate of candidates) {
+      if (fileSettings[candidate] !== undefined && fileSettings[candidate] !== '') {
+        merged[key] = fileSettings[candidate];
+        break;
+      }
+    }
+  }
+  for (const key of ['copies', 'sides', 'orientation', 'scaling', 'margins', 'quality', 'paper_type', 'paperType', 'scalePercent', 'scale_percent', 'selected_pages', 'selectedPages']) {
+    if (fileSettings[key] !== undefined) merged[key] = fileSettings[key];
+  }
+  const selectedPages = fileSettings.selected_pages ?? fileSettings.selectedPages;
+  if (Array.isArray(selectedPages) && !merged.page_range) {
+    merged.page_range = [...new Set(selectedPages.map(Number))].sort((a, b) => a - b).join(',');
+  }
+  return merged;
+}

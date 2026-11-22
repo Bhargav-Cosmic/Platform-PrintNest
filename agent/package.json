@@ -1,0 +1,16 @@
+{
+  "name": "printnest-desktop-agent",
+  "version": "1.0.0",
+  "description": "PrintNest Windows Desktop Print Agent - Hardware & Spooler Bridge",
+  "main": "agent.js",
+  "type": "module",
+  "scripts": {
+    "start": "node agent.js",
+    "test": "node --test test/agentPhase4.test.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "pdf-lib": "^1.17.1",
+    "socket.io-client": "^4.7.5"
+  }
+}

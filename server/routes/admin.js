@@ -1,0 +1,824 @@
+import express from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { customerOrder, publicOrder, store } from '../data/store.js';
+import { verifyShopSession } from './auth.js';
+import { createAgentJobPayload } from '../services/fileAccess.js';
+import { createPairingCode } from '../services/agentPairing.js';
+import { rateLimit } from '../middleware/rateLimit.js';
+import { validatePricingConfiguration } from '../services/printOptions.js';
+import { writeAuditEvent } from '../services/auditLog.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const router = express.Router();
+
+// Default demo shop ID for local development and testing
+const DEFAULT_SHOP_ID = "shop_smart_print";
+
+export function summarizeShopOrders(orders, now = new Date()) {
+  const today = now.toISOString().split('T')[0];
+  const todayOrders = orders.filter(order => order.created_at?.startsWith(today));
+  const paidToday = todayOrders.filter(order => order.payment?.status === 'paid');
+  const counterDue = orders.filter(order => order.payment?.status === 'pay_at_counter');
+  const countPages = order => (order.files || []).reduce(
+    (sum, file) => sum + (Number(file.page_count || file.pages) || 0) * (Number(order.print_config?.copies) || 1),
+    0
+  );
+  const activeQueue = orders.filter(order => order.status === 'queued' || order.status === 'printing');
+
+  return {
+    today_revenue: Math.round(paidToday.reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
+    today_counter_due: Math.round(todayOrders
+      .filter(order => order.payment?.status === 'pay_at_counter')
+      .reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
+    today_counter_due_count: todayOrders.filter(order => order.payment?.status === 'pay_at_counter').length,
+    today_orders_count: todayOrders.length,
+    active_queue_count: activeQueue.length,
+    total_lifetime_orders: orders.length,
+    completed_orders_count: orders.filter(order => order.status === 'completed').length,
+    processing_orders_count: orders.filter(order => order.status === 'printing').length,
+    failed_orders_count: orders.filter(order => order.status === 'failed').length,
+    uploaded_pages_today: todayOrders.reduce((sum, order) => sum + countPages(order), 0),
+    counter_due_amount: Math.round(counterDue.reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
+    counter_due_count: counterDue.length
+  };
+}
+
+export function collectCounterPayment(order, actorId, collectedAt = new Date().toISOString()) {
+  if (order.payment?.status === 'paid' && order.payment?.collected_at) {
+    return { order, alreadyCollected: true };
+  }
+  if (order.payment?.status !== 'pay_at_counter') {
+    return { error: 'Only orders marked pay at counter can be collected here.' };
+  }
+
+  return {
+    alreadyCollected: false,
+    order: {
+      ...order,
+      payment: {
+        ...order.payment,
+        status: 'paid',
+        collected_at: collectedAt,
+        collected_by: actorId
+      }
+    }
+  };
+}
+
+function resolveShopId(req) {
+  return req.shopMembership?.shop_id || req.query.shop_id || req.body.shop_id || DEFAULT_SHOP_ID;
+}
+
+router.use((req, res, next) => {
+  const order = req.params.id ? store.getOrderById(req.params.id) : null;
+  const shopId = req.query.shop_id || req.body.shop_id || order?.shop_id || null;
+  return verifyShopSession(req, res, next, shopId);
+});
+
+router.use((req, res, next) => {
+  const role = req.shopMembership?.role || (req.shopAccount ? 'shop_owner' : 'shop_owner');
+  const canView = ['shop_owner', 'shop_manager', 'shop_staff', 'support_agent', 'platform_admin'].includes(role);
+  const canUpdateOrders = ['shop_owner', 'shop_manager', 'shop_staff', 'platform_admin'].includes(role);
+  const canManageSettings = ['shop_owner', 'shop_manager', 'platform_admin'].includes(role);
+  if (!canView) return res.status(403).json({ success: false, message: 'Your shop role cannot view this area.' });
+  if (req.method !== 'GET') {
+    const orderUpdate = req.method === 'PATCH' && req.path.startsWith('/orders/');
+    if (!(orderUpdate ? canUpdateOrders : canManageSettings)) return res.status(403).json({ success: false, message: 'Your shop role cannot change this setting.' });
+  }
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        try {
+          writeAuditEvent({
+            actor_id: req.shopAccount?.id || 'local-demo',
+            role,
+            shop_id: resolveShopId(req),
+            action: `${req.method} ${req.path}`,
+            status_code: res.statusCode
+          });
+        } catch (error) { console.error('[Audit] Could not write local audit event:', error.message); }
+      }
+    });
+  }
+  return next();
+});
+
+/**
+ * Shop Dashboard Overview (Matches the live hardware status & metrics shown in your screenshots)
+ */
+router.get('/overview', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+
+  if (!shop) {
+    return res.status(404).json({ success: false, message: 'Shop not found' });
+  }
+
+  const allOrders = store.getOrdersByShopId(shopId);
+  const activeQueue = allOrders.filter(o => o.status === 'queued' || o.status === 'printing');
+  const metrics = summarizeShopOrders(allOrders);
+
+  return res.json({
+    success: true,
+    data: {
+      shop_info: {
+        id: shop.id,
+        name: shop.name,
+        slug: shop.slug,
+        owner_name: shop.owner_name,
+        status: shop.status || 'active',
+        trial_days_left: shop.trial_days_left ?? 3,
+        subscription_plan: shop.subscription_plan || 'Starter',
+        subscription_status: shop.subscription_status || 'trial',
+        trial_expired: (shop.trial_days_left <= 0) && (shop.subscription_status !== 'active')
+      },
+      hardware_status: {
+        print_status: shop.agent_status.connected ? "Ready" : "Waiting for Agent",
+        agent_connected: shop.agent_status.connected,
+        agent_name: shop.agent_status.device_name || null,
+        agent_version: shop.agent_status.version,
+        last_seen: shop.agent_status.last_seen || null,
+        ink_toner_status: shop.agent_status.ink_status,
+        paper_alerts_status: shop.agent_status.paper_status,
+        detected_printers: shop.agent_status.detected_printers
+      },
+      metrics,
+      recent_orders: allOrders.slice(0, 10).map(publicOrder)
+    }
+  });
+});
+
+/**
+ * Orders Feed & Queue
+ */
+router.get('/orders', (req, res) => {
+  const shopId = resolveShopId(req);
+  const statusFilter = req.query.status;
+
+  let orders = store.getOrdersByShopId(shopId);
+  if (statusFilter && statusFilter !== 'all') {
+    orders = orders.filter(o => o.status === statusFilter);
+  }
+
+  return res.json({ success: true, data: orders.map(publicOrder) });
+});
+
+/**
+ * Update Order Status (e.g., mark as Printing, Ready for pickup, or Completed)
+ */
+router.patch('/orders/:id/status', (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body;
+
+  const validStatuses = ['queued', 'printing', 'ready', 'completed', 'cancelled'];
+  if (!validStatuses.includes(status)) {
+    return res.status(400).json({ success: false, message: 'Invalid status' });
+  }
+
+  const current = store.getOrderById(id);
+  if (status === 'queued') {
+    const shop = current && store.getShopById(current.shop_id);
+    if (!current || !['paid', 'pay_at_counter'].includes(current.payment?.status)) {
+      return res.status(409).json({ success: false, message: 'This order has no confirmed payment authorization.' });
+    }
+    if (current.file_expired || !current.files?.length) {
+      return res.status(409).json({ success: false, message: 'The original document has expired. Ask the customer to upload it again.' });
+    }
+    if (!shop?.agent_status?.connected) {
+      return res.status(409).json({ success: false, message: 'The print agent is offline. Reconnect it before retrying.' });
+    }
+  }
+  const updated = store.updateOrder(id, { status });
+  if (!updated) {
+    return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+
+  if (status === 'queued' && updated.status === 'queued') {
+    // Create customer notification on payment collection
+  try {
+    const shop = store.getShopById(updated.shop_id);
+    store.createNotification({
+      customer_id: updated.customer_id,
+      customer_phone: updated.customer_phone,
+      order_id: updated.id,
+      title: 'Payment Confirmed',
+      message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
+      type: 'payment'
+    });
+  } catch (_) {}
+
+  const io = req.app.get('io');
+    io?.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+  }
+
+  // Create customer notification on status update
+  try {
+    const shop = store.getShopById(updated.shop_id);
+    const statusTitles = {
+      printing: 'Printing Started',
+      ready: 'Order Ready for Pickup!',
+      completed: 'Order Handed Over & Completed',
+      cancelled: 'Order Cancelled'
+    };
+    const statusMessages = {
+      printing: `Your print order #${updated.order_number || updated.id} is now printing.`,
+      ready: `Your prints for order #${updated.order_number || updated.id} are ready for pickup at ${shop?.name || 'the counter'}!`,
+      completed: `Your order #${updated.order_number || updated.id} has been completed. Thank you!`,
+      cancelled: `Your order #${updated.order_number || updated.id} has been cancelled.`
+    };
+    if (statusTitles[status]) {
+      store.createNotification({
+        customer_id: updated.customer_id,
+        customer_phone: updated.customer_phone,
+        order_id: updated.id,
+        title: statusTitles[status],
+        message: statusMessages[status],
+        type: 'order_status'
+      });
+    }
+  } catch (_) {}
+
+  // Notify customer tracking page and shop live
+  // Create customer notification on payment collection
+  try {
+    const shop = store.getShopById(updated.shop_id);
+    store.createNotification({
+      customer_id: updated.customer_id,
+      customer_phone: updated.customer_phone,
+      order_id: updated.id,
+      title: 'Payment Confirmed',
+      message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
+      type: 'payment'
+    });
+  } catch (_) {}
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`order_${id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    io.to(`shop_${updated.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+  }
+
+  return res.json({ success: true, data: publicOrder(updated) });
+});
+
+router.patch('/orders/:id/payment', (req, res) => {
+  const order = store.getOrderById(req.params.id);
+  if (!order || order.shop_id !== resolveShopId(req)) {
+    return res.status(404).json({ success: false, message: 'Order not found.' });
+  }
+
+  let result;
+  if (order.payment?.status === 'pending') {
+    result = {
+      alreadyCollected: false,
+      order: {
+        ...order,
+        payment: {
+          ...order.payment,
+          status: 'paid',
+          verified_at: new Date().toISOString(),
+          verified_by: req.shopAccount?.id || 'local-demo'
+        }
+      }
+    };
+  } else {
+    result = collectCounterPayment(order, req.shopAccount?.id || 'local-demo');
+    if (result.error) return res.status(409).json({ success: false, message: result.error });
+  }
+
+  const nextStatus = order.status === 'received' || order.status === 'pending' ? 'queued' : order.status;
+  const updated = result.alreadyCollected
+    ? result.order
+    : store.updateOrder(order.id, {
+        status: nextStatus,
+        payment: result.order.payment
+      });
+  if (!updated) return res.status(404).json({ success: false, message: 'Order not found.' });
+
+  // Create customer notification on payment collection
+  try {
+    const shop = store.getShopById(updated.shop_id);
+    store.createNotification({
+      customer_id: updated.customer_id,
+      customer_phone: updated.customer_phone,
+      order_id: updated.id,
+      title: 'Payment Confirmed',
+      message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
+      type: 'payment'
+    });
+  } catch (_) {}
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`order_${updated.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    io.to(`shop_${updated.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+    if (updated.status === 'queued') {
+      io.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+    }
+  }
+  return res.json({ success: true, data: publicOrder(updated), already_collected: result.alreadyCollected });
+});
+
+/**
+ * Printers & Pricing Settings
+ */
+router.get('/pricing', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({
+    success: true,
+    data: {
+      pricing: shop.pricing,
+      version: shop.pricing_version || 1,
+      printers: shop.agent_status.detected_printers
+    }
+  });
+});
+
+router.put('/pricing', (req, res) => {
+  const shopId = resolveShopId(req);
+  const { pricing } = req.body;
+
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const validation = validatePricingConfiguration(pricing);
+  if (validation.error) return res.status(400).json({ success: false, message: validation.error });
+
+  const nextVersion = (shop.pricing_version || 1) + 1;
+  const pricingHistory = [
+    ...(shop.pricing_history || []),
+    { version: nextVersion, pricing: validation.value, created_at: new Date().toISOString() }
+  ];
+  const updated = store.updateShop(shopId, { pricing: validation.value, pricing_version: nextVersion, pricing_history: pricingHistory });
+  return res.json({ success: true, data: { pricing: updated.pricing, version: updated.pricing_version } });
+});
+
+router.get('/pricing/history', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  return res.json({ success: true, data: shop.pricing_history || [] });
+});
+
+/**
+ * Document Services (PAN Card, Aadhaar, PVC, Voter ID)
+ */
+router.get('/services', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({ success: true, data: shop.services });
+});
+
+router.put('/services', (req, res) => {
+  const shopId = resolveShopId(req);
+  const { services } = req.body;
+
+  if (!Array.isArray(services) || services.length > 200) {
+    return res.status(400).json({ success: false, message: 'Services must be a list with no more than 200 entries.' });
+  }
+  const ids = new Set();
+  for (const service of services) {
+    if (!service || typeof service !== 'object' || Array.isArray(service)
+      || typeof service.id !== 'string' || !service.id.trim()
+      || ids.has(service.id)
+      || typeof service.name !== 'string' || service.name.trim().length < 2
+      || typeof service.category !== 'string' || service.category.trim().length < 2
+      || !Number.isFinite(Number(service.price)) || Number(service.price) < 0
+      || typeof service.enabled !== 'boolean'
+      || (service.turnaround !== undefined && typeof service.turnaround !== 'string')) {
+      return res.status(400).json({ success: false, message: 'Each service needs a unique ID, category, name, valid price, and enabled state.' });
+    }
+    ids.add(service.id);
+  }
+
+  const updated = store.updateShop(shopId, {
+    services: services.map(service => ({
+      ...service,
+      id: service.id.trim(),
+      name: service.name.trim(),
+      category: service.category.trim(),
+      price: Number(service.price),
+      turnaround: (service.turnaround || '').trim()
+    }))
+  });
+  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found.' });
+  return res.json({ success: true, data: updated.services });
+});
+
+/**
+ * Shop Settings (Working hours, payment keys, profile)
+ */
+router.get('/settings', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  return res.json({
+    success: true,
+    data: {
+      name: shop.name,
+      slug: shop.slug,
+      address: shop.address,
+      city: shop.city,
+      state: shop.state,
+      pincode: shop.pincode,
+      phone: shop.phone,
+      email: shop.email,
+      settings: shop.settings
+    }
+  });
+});
+
+router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 12, keyPrefix: 'agent-pairing-code' }), (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  return res.json({ success: true, data: createPairingCode(shopId) });
+});
+
+/**
+ * Detailed Agent Status for Printer & Agent Setup Wizard
+ * GET /api/admin/agent/status
+ */
+router.get('/agent/status', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const status = shop.agent_status || {};
+  const printers = Array.isArray(status.detected_printers) ? status.detected_printers : [];
+  const defaultPrinter = status.default_printer || (printers.find(p => p.is_default)?.name || (printers[0]?.name || null));
+
+  const candidateInstallerPaths = [
+    path.join(__dirname, '../public/downloads/PrintNest-Agent-Setup.exe'),
+    path.join(__dirname, '../../agent/release/PrintNestAgent-1.0.0-x64-Setup.exe')
+  ];
+  let installerSizeFormatted = '23.80 MB';
+  let installerSizeBytes = 24959584;
+  for (const candidate of candidateInstallerPaths) {
+    if (fs.existsSync(candidate)) {
+      try {
+        const stat = fs.statSync(candidate);
+        installerSizeBytes = stat.size;
+        installerSizeFormatted = `${(stat.size / (1024 * 1024)).toFixed(2)} MB`;
+        break;
+      } catch (_) {}
+    }
+  }
+
+  return res.json({
+    success: true,
+    data: {
+      shop_id: shop.id,
+      shop_name: shop.name,
+      installed: Boolean(shop.agent_token),
+      connected: Boolean(status.connected),
+      device_name: status.device_name || null,
+      version: status.version || 'v1.4.0-win64',
+      last_seen: status.last_seen || null,
+      detected_printers: printers,
+      selected_printers: status.selected_printers || (defaultPrinter ? [defaultPrinter] : []),
+      printer_limit: store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1,
+      subscription_plan: shop.subscription_plan || 'Starter',
+      default_printer: defaultPrinter,
+      last_test_print: status.last_test_print || null,
+      printer_test_results: status.printer_test_results || {},
+      download_url: '/api/agent/download',
+      installer_size: installerSizeFormatted,
+      installer_size_bytes: installerSizeBytes
+    }
+  });
+});
+
+/**
+ * Select the active default printer for the shop
+ * POST /api/admin/agent/select-printer
+ */
+router.post('/agent/select-printer', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const available = Array.isArray(shop.agent_status?.detected_printers) ? shop.agent_status.detected_printers : [];
+  const requested = Array.isArray(req.body?.printer_names) ? req.body.printer_names : [req.body?.printer_name];
+  const printerNames = [...new Set(requested.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
+  const deviceTypes = req.body?.device_types && typeof req.body.device_types === 'object' && !Array.isArray(req.body.device_types) ? req.body.device_types : {};
+  const printerLimit = store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1;
+  if (!printerNames.length || printerNames.some(name => !available.some(printer => printer.name === name))) {
+    return res.status(400).json({ success: false, message: 'Select one or more detected printers.' });
+  }
+  if (printerNames.length > printerLimit) {
+    return res.status(403).json({ success: false, message: `Your ${shop.subscription_plan || 'current'} plan allows ${printerLimit} printer${printerLimit === 1 ? '' : 's'}.` });
+  }
+  const printer_name = printerNames[0];
+
+  const updatedStatus = {
+    ...shop.agent_status,
+    default_printer: printer_name,
+    selected_printers: printerNames,
+    detected_printers: available.map(printer => ({
+      ...printer,
+      device_type: deviceTypes[printer.name] === 'xerox' || deviceTypes[printer.name] === 'printer'
+        ? deviceTypes[printer.name]
+        : (printer.device_type || 'printer')
+    }))
+  };
+
+  store.updateShop(shopId, { agent_status: updatedStatus });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`shop_${shopId}`).emit('AGENT_STATUS_CHANGED', updatedStatus);
+    io.to(`agent_${shopId}`).emit('agent:set_printers', {
+      printer_names: printerNames,
+      device_types: Object.fromEntries(updatedStatus.detected_printers.map(printer => [printer.name, printer.device_type]))
+    });
+  }
+
+  writeAuditEvent('agent.select_printer', shopId, req.user?.id, { printer_names: printerNames });
+  return res.json({ success: true, default_printer: printer_name, selected_printers: printerNames, detected_printers: updatedStatus.detected_printers });
+});
+
+/**
+ * Trigger immediate printer rediscovery on the Windows Agent
+ * POST /api/admin/agent/refresh-printers
+ */
+router.post('/agent/refresh-printers', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({ success: false, message: 'Print Agent is currently offline. Ensure agent application is running on Windows.' });
+  }
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`agent_${shopId}`).emit('agent:query_printers');
+  }
+
+  return res.json({ success: true, message: 'Printer refresh signal transmitted to Windows Agent.' });
+});
+
+/**
+ * Send a Test Print job to the Windows Agent Spooler
+ * POST /api/admin/agent/test-print
+ */
+router.post('/agent/test-print', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({ success: false, message: 'Cannot perform test print: Print Agent is currently offline.' });
+  }
+
+  const printers = shop.agent_status.detected_printers || [];
+  const requestedPrinter = String(req.body?.printer_name || '').trim();
+  if (!requestedPrinter) {
+    return res.status(400).json({ success: false, message: 'A specific printer_name is required for test print. Automatic fallback is disabled.' });
+  }
+
+  const targetPrinterObj = printers.find(p => p.name === requestedPrinter);
+  if (!targetPrinterObj) {
+    return res.status(404).json({ success: false, message: `Printer "${requestedPrinter}" was not found in detected printers on this agent.` });
+  }
+
+  if (targetPrinterObj.is_online === false || targetPrinterObj.status?.state === 'offline') {
+    return res.status(409).json({ success: false, message: `Cannot perform test print: Printer "${requestedPrinter}" is offline.` });
+  }
+
+  if (targetPrinterObj.has_blocking_alert) {
+    const alertList = (targetPrinterObj.alerts || []).join(', ') || 'Paper Jam / Cover Open';
+    return res.status(409).json({ success: false, message: `Cannot perform test print: Printer "${requestedPrinter}" has an active blocking alert (${alertList}).` });
+  }
+
+  const targetPrinter = targetPrinterObj.name;
+  const jobId = `TEST-${Date.now().toString(36).toUpperCase()}`;
+  const testJob = {
+    job_id: jobId,
+    is_test: true,
+    shop_id: shop.id,
+    customer_name: 'Shop Owner (Test Print)',
+    file_name: 'PrintNest-Test-Page.pdf',
+    file_url: '/api/agent/test-page.pdf',
+    print_config: {
+      printer_name: targetPrinter,
+      copies: 1,
+      color_mode: req.body?.color_mode || (targetPrinterObj.supports_color ? 'color' : 'bw'),
+      sides: 'single',
+      paper_size: 'A4',
+      orientation: 'portrait'
+    },
+    pricing: {
+      total_amount: 0
+    }
+  };
+
+  const testStatus = {
+    job_id: jobId,
+    status: 'spooling',
+    printer_name: targetPrinter,
+    timestamp: new Date().toISOString()
+  };
+
+  const currentResults = shop.agent_status.printer_test_results || {};
+  const updatedStatus = {
+    ...shop.agent_status,
+    last_test_print: testStatus,
+    printer_test_results: {
+      ...currentResults,
+      [targetPrinter]: testStatus
+    }
+  };
+
+  store.updateShop(shopId, {
+    agent_status: updatedStatus
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`agent_${shopId}`).emit('NEW_PRINT_JOB', testJob);
+    io.to(`shop_${shopId}`).emit('AGENT_TEST_PRINT_UPDATE', testStatus);
+  }
+
+  writeAuditEvent('agent.test_print', shopId, req.user?.id, { job_id: jobId, printer: targetPrinter });
+  return res.json({ success: true, data: testStatus, message: `Test print dispatched exclusively to "${targetPrinter}".` });
+});
+
+/**
+ * Revoke Agent Token & Disconnect
+ * POST /api/admin/agent/revoke
+ */
+router.post('/agent/revoke', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  store.updateShop(shopId, {
+    agent_token: null,
+    agent_status: {
+      connected: false,
+      version: null,
+      device_name: null,
+      last_seen: null,
+      ink_status: 'Unknown',
+      paper_status: 'Unknown',
+      detected_printers: [],
+      default_printer: null,
+      last_test_print: null
+    }
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.in(`agent_${shopId}`).disconnectSockets(true);
+    io.to(`shop_${shopId}`).emit('AGENT_STATUS_CHANGED', { connected: false, detected_printers: [] });
+  }
+
+  writeAuditEvent('agent.revoked', shopId, req.user?.id);
+  return res.json({ success: true, message: 'Agent disconnected and access revoked.' });
+});
+
+router.put('/settings', (req, res) => {
+  const shopId = resolveShopId(req);
+  const { name, address, city, state, pincode, phone, settings } = req.body;
+
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  if (name !== undefined && (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100)) {
+    return res.status(400).json({ success: false, message: 'Shop name must be between 2 and 100 characters.' });
+  }
+  if (settings !== undefined) {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return res.status(400).json({ success: false, message: 'Invalid shop settings.' });
+    for (const key of ['accept_orders', 'accept_cash_at_counter', 'accept_online_payments']) {
+      if (settings[key] !== undefined && typeof settings[key] !== 'boolean') return res.status(400).json({ success: false, message: `${key} must be on or off.` });
+    }
+    if (settings.working_hours !== undefined) {
+      const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+      const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+      if (!settings.working_hours || days.some(day => {
+        const hours = settings.working_hours[day];
+        return !hours || typeof hours.closed !== 'boolean' || !validTime(hours.open) || !validTime(hours.close);
+      })) return res.status(400).json({ success: false, message: 'Set valid opening and closing times for every weekday.' });
+    }
+    if (settings.timezone !== undefined) {
+      try { new Intl.DateTimeFormat('en-US', { timeZone: settings.timezone }); }
+      catch { return res.status(400).json({ success: false, message: 'Choose a valid business timezone.' }); }
+    }
+  }
+
+  const updated = store.updateShop(shopId, {
+    name,
+    address,
+    city,
+    state,
+    pincode,
+    phone,
+    settings
+  });
+
+  return res.json({ success: true, data: {
+    name: updated.name,
+    address: updated.address,
+    city: updated.city,
+    state: updated.state,
+    pincode: updated.pincode,
+    phone: updated.phone,
+    settings: updated.settings
+  } });
+});
+
+/**
+ * Activate or Renew Subscription Plan (When 3-day trial finishes)
+ */
+router.post('/subscription/activate', (req, res) => {
+  const shopId = resolveShopId(req);
+  const { plan = 'Growth' } = req.body;
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const updated = store.updateShop(shopId, {
+    subscription_plan: plan,
+    subscription_status: 'active',
+    trial_days_left: 30
+  });
+
+  return res.json({
+    success: true,
+    data: {
+      subscription_plan: updated.subscription_plan,
+      subscription_status: updated.subscription_status,
+      trial_days_left: updated.trial_days_left
+    }
+  });
+});
+
+/**
+ * DAILY SHOP CLOSING SUMMARY REPORT
+ * GET /api/admin/reports/daily-closing
+ */
+router.get('/reports/daily-closing', verifyShopSession, async (req, res) => {
+  const shopId = req.query.shop_id || req.shopMembership?.shop_id || req.shop?.id || DEFAULT_SHOP_ID;
+  const targetDate = req.query.date || new Date().toISOString().split('T')[0];
+
+  const allOrders = store.getOrdersByShopId(shopId);
+  const dayOrders = allOrders.filter(order => order.created_at?.startsWith(targetDate));
+
+  const status_breakdown = {
+    pending: dayOrders.filter(o => o.status === 'pending' || o.status === 'queued').length,
+    printing: dayOrders.filter(o => o.status === 'printing').length,
+    completed: dayOrders.filter(o => o.status === 'completed').length,
+    awaiting_collection: dayOrders.filter(o => o.status === 'ready_for_collection' || o.status === 'ready').length,
+    collected: dayOrders.filter(o => o.status === 'collected').length,
+    cancelled: dayOrders.filter(o => o.status === 'cancelled').length,
+  };
+
+  const paidOrders = dayOrders.filter(o => o.payment?.status === 'paid');
+  const counterDueOrders = dayOrders.filter(o => o.payment?.status === 'pay_at_counter');
+
+  const paid_revenue = Number(paidOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const counter_payments_due = Number(counterDueOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const total_collected = paid_revenue;
+
+  const countPages = order => (order.files || []).reduce(
+    (sum, file) => sum + (Number(file.page_count || file.pages) || 0) * (Number(order.print_config?.copies) || 1),
+    0
+  );
+  const totalImpressions = dayOrders.reduce((sum, order) => sum + countPages(order), 0);
+
+  const productOrders = dayOrders.filter(o => o.type === 'stationery' || (o.products && o.products.length > 0));
+  const printOrders = dayOrders.filter(o => o.type === 'print' || (o.files && o.files.length > 0));
+
+  const product_sales = Number(productOrders.reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const printing_sales = Number(printOrders.reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+
+  return res.json({
+    success: true,
+    data: {
+      date: targetDate,
+      shop_id: shopId,
+      total_orders: dayOrders.length,
+      status_breakdown,
+      financials: {
+        paid_revenue,
+        counter_payments_due,
+        total_collected
+      },
+      impressions: {
+        total_pages: totalImpressions
+      },
+      product_sales,
+      printing_sales
+    }
+  });
+});
+
+export default router;

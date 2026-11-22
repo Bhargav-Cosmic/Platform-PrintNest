@@ -1,0 +1,148 @@
+import fs from 'fs';
+import path from 'path';
+import { PDFDocument } from 'pdf-lib';
+import { SUPPORTED_NUP } from './capabilityMapper.js';
+
+const PAPER_MM = {
+  A3: [297, 420], A4: [210, 297], A5: [148, 210],
+  Letter: [215.9, 279.4], Legal: [215.9, 355.6],
+  Tabloid: [279.4, 431.8], Ledger: [431.8, 279.4]
+};
+const NUP_GRID = { 2: [2, 1], 4: [2, 2], 6: [3, 2], 8: [4, 2], 9: [3, 3], 16: [4, 4] };
+const MM_TO_PT = 72 / 25.4;
+
+export function parseNumericPageRange(input, pageCount) {
+  const value = String(input || '').trim();
+  if (!value) return Array.from({ length: pageCount }, (_, index) => index);
+  if (!/^\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*$/.test(value)) {
+    throw new Error('Page range must contain numeric pages and ranges, such as 1-3,5.');
+  }
+  const selected = new Set();
+  for (const token of value.split(',')) {
+    const parts = token.trim().split('-').map(Number);
+    const start = parts[0];
+    const end = parts.length === 1 ? start : parts[1];
+    if (start < 1 || end < 1 || start > pageCount || end > pageCount) {
+      throw new Error(`Page range "${token.trim()}" is outside this ${pageCount}-page document.`);
+    }
+    const step = start <= end ? 1 : -1;
+    for (let page = start; page !== end + step; page += step) selected.add(page - 1);
+  }
+  return [...selected].sort((a, b) => a - b);
+}
+
+function marginsInPoints(margins, width, height) {
+  const mode = typeof margins === 'string' ? margins : String(margins?.mode || 'default');
+  const baseMm = mode === 'minimum' ? 3 : (mode === 'custom' ? 6 : 0);
+  const result = {
+    left: Number(margins?.left ?? baseMm) * MM_TO_PT,
+    right: Number(margins?.right ?? baseMm) * MM_TO_PT,
+    top: Number(margins?.top ?? baseMm) * MM_TO_PT,
+    bottom: Number(margins?.bottom ?? baseMm) * MM_TO_PT
+  };
+  for (const [side, amount] of Object.entries(result)) {
+    if (!Number.isFinite(amount) || amount < 0 || amount > Math.min(width, height) * 0.4) {
+      throw new Error(`Invalid ${side} margin for this page size.`);
+    }
+  }
+  return result;
+}
+
+function getScale(printConfig) {
+  const raw = printConfig.scaling?.mode ?? printConfig.scaling ?? 'fit';
+  const mode = String(raw).toLowerCase();
+  if (!['fit', 'actual', 'fill', 'custom'].includes(mode)) throw new Error(`Unsupported scaling mode "${mode}".`);
+  const percent = Number(printConfig.scaling?.percent ?? printConfig.scale_percent ?? printConfig.scalePercent ?? 100);
+  if (mode === 'custom' && (!Number.isFinite(percent) || percent < 50 || percent > 200)) {
+    throw new Error('Custom scaling must be between 50% and 200%.');
+  }
+  return { mode, percent: percent / 100 };
+}
+
+function getSheetSize(printConfig, firstPage) {
+  const name = String(printConfig.paper_size || printConfig.paperSize || 'A4');
+  const mm = PAPER_MM[name];
+  let [width, height] = mm ? mm.map(value => value * MM_TO_PT) : [firstPage.getWidth(), firstPage.getHeight()];
+  if (printConfig.orientation === 'landscape' && width < height) [width, height] = [height, width];
+  if (printConfig.orientation === 'portrait' && width > height) [width, height] = [height, width];
+  return [width, height];
+}
+
+function placeOnPage(target, embeddedPage, sourceWidth, sourceHeight, cell, scaleMode, percent, margin) {
+  const availableWidth = cell.width - margin.left - margin.right;
+  const availableHeight = cell.height - margin.top - margin.bottom;
+  if (availableWidth <= 0 || availableHeight <= 0) throw new Error('Margins leave no printable page area.');
+
+  let width = sourceWidth;
+  let height = sourceHeight;
+  if (scaleMode === 'fit') {
+    const ratio = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight);
+    width *= ratio;
+    height *= ratio;
+  } else if (scaleMode === 'fill') {
+    width = availableWidth;
+    height = availableHeight;
+  } else {
+    width *= percent;
+    height *= percent;
+  }
+
+  const x = cell.x + margin.left + (availableWidth - width) / 2;
+  const y = cell.y + margin.bottom + (availableHeight - height) / 2;
+  target.drawPage(embeddedPage, { x, y, width, height });
+}
+
+/** Creates a print-only transformed PDF when margins, custom scale, or N-up require layout work. */
+export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
+  const pagesPerSheet = Number(printConfig.pages_per_sheet ?? printConfig.pagesPerSheet ?? 1);
+  if (!SUPPORTED_NUP.includes(pagesPerSheet)) throw new Error(`Pages per sheet must be one of ${SUPPORTED_NUP.join(', ')}.`);
+  const marginsValue = printConfig.margins ?? 'default';
+  const marginsMode = typeof marginsValue === 'string' ? marginsValue : String(marginsValue?.mode || 'custom');
+  if (!['default', 'minimum', 'custom', 'none'].includes(marginsMode)) throw new Error(`Unsupported margins mode "${marginsMode}".`);
+  const { mode: scalingMode, percent } = getScale(printConfig);
+  const needsLayout = pagesPerSheet > 1 || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill'].includes(scalingMode);
+  if (!needsLayout) return { path: inputPath, generated: false, pageRangeApplied: false, layoutApplied: false };
+
+  const source = await PDFDocument.load(fs.readFileSync(inputPath), { ignoreEncryption: true });
+  const pageRange = printConfig.page_range || printConfig.page_range_input || '';
+  const indices = parseNumericPageRange(pageRange, source.getPageCount());
+  const embeddedPages = await source.embedPdf(source, indices);
+  const output = await PDFDocument.create();
+  const mode = scalingMode === 'custom' || scalingMode === 'fill' ? scalingMode : (pagesPerSheet > 1 ? 'fit' : scalingMode);
+
+  if (pagesPerSheet === 1) {
+    for (let index = 0; index < embeddedPages.length; index += 1) {
+      const sourcePage = source.getPage(indices[index]);
+      const width = sourcePage.getWidth();
+      const height = sourcePage.getHeight();
+      const page = output.addPage([width, height]);
+      const margin = marginsInPoints(marginsValue, width, height);
+      placeOnPage(page, embeddedPages[index], width, height, { x: 0, y: 0, width, height }, mode, percent, margin);
+    }
+  } else {
+    const [columns, rows] = NUP_GRID[pagesPerSheet];
+    const [sheetWidth, sheetHeight] = getSheetSize(printConfig, source.getPage(0));
+    const cellWidth = sheetWidth / columns;
+    const cellHeight = sheetHeight / rows;
+    const margin = marginsInPoints(marginsValue, cellWidth, cellHeight);
+    for (let offset = 0; offset < embeddedPages.length; offset += pagesPerSheet) {
+      const sheet = output.addPage([sheetWidth, sheetHeight]);
+      const sheetPages = embeddedPages.slice(offset, offset + pagesPerSheet);
+      for (let cellIndex = 0; cellIndex < sheetPages.length; cellIndex += 1) {
+        const sourcePage = source.getPage(indices[offset + cellIndex]);
+        const row = Math.floor(cellIndex / columns);
+        const column = cellIndex % columns;
+        placeOnPage(sheet, sheetPages[cellIndex], sourcePage.getWidth(), sourcePage.getHeight(), {
+          x: column * cellWidth,
+          y: sheetHeight - (row + 1) * cellHeight,
+          width: cellWidth,
+          height: cellHeight
+        }, mode === 'actual' ? 'actual' : 'fit', percent, margin);
+      }
+    }
+  }
+
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, await output.save());
+  return { path: outputPath, generated: true, pageRangeApplied: Boolean(pageRange), layoutApplied: true };
+}

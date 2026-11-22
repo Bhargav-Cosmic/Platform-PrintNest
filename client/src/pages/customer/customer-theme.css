@@ -1,0 +1,73 @@
+/* Customer-facing QR flow theme follows PrintOnlineQR: cool light surfaces, deep ink, and blue actions. */
+.customer-app {
+  min-height: 100vh;
+  color: #172033;
+  background: radial-gradient(ellipse 85% 38% at 50% 0%, rgba(37, 99, 235, .075), transparent 72%), #f5f7fb !important;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.customer-app [class*="bg-obsidian-950"] { background-color: #f5f7fb !important; background-image: none; }
+.customer-app [class*="bg-obsidian-900"] { background-color: rgba(255,255,255,.94) !important; }
+.customer-app [class*="bg-obsidian-850"],
+.customer-app [class*="bg-obsidian-800"] { background-color: #f7f9fd !important; }
+.customer-app [class*="text-white"],
+.customer-app [class*="text-slate-100"] { color: #172033 !important; }
+.customer-app [class*="text-slate-300"] { color: #596579 !important; }
+.customer-app [class*="text-slate-400"] { color: #5d697d !important; }
+.customer-app [class*="text-slate-500"] { color: #77849a !important; }
+.customer-app [class*="text-emerald-400"],
+.customer-app [class*="text-emerald-300"],
+.customer-app [class*="text-cyan-400"],
+.customer-app [class*="text-cyan-300"] { color: #315ecb !important; }
+.customer-app [class*="text-obsidian-950"] { color: #fff !important; }
+
+.customer-app [class*="bg-emerald-500"],
+.customer-app [class*="bg-cyan-500"] { background-color: #1d4ed8 !important; }
+.customer-app [class*="from-emerald-500"],
+.customer-app [class*="from-emerald-400"] {
+  background-color: #1d4ed8 !important;
+  background-image: linear-gradient(135deg, #2563eb, #1d4ed8) !important;
+}
+:root[data-theme="light"] .customer-app button[class*="from-emerald-500"],
+.customer-app.min-h-screen button[class*="from-emerald-500"] {
+  background-color: #1d4ed8 !important;
+  background-image: linear-gradient(135deg, #2563eb, #1d4ed8) !important;
+}
+:root[data-theme="light"] .customer-app button[class*="text-obsidian-950"],
+.customer-app.min-h-screen button[class*="text-obsidian-950"] { color: #fff !important; }
+.customer-app.min-h-screen button[class*="bg-emerald-500"] { background-color: #1d4ed8 !important; }
+.customer-app [class*="border-white/"] { border-color: #dce3f0 !important; }
+.customer-app [class*="border-emerald-500"] { border-color: #bfdbfe !important; }
+.customer-app [class*="shadow-glow-emerald"] { box-shadow: 0 9px 20px rgba(29, 78, 216, .2) !important; }
+
+.customer-app .glass-panel {
+  color: #172033;
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+  backdrop-filter: none !important;
+}
+
+.customer-app input,
+.customer-app select,
+.customer-app textarea {
+  color: #0f172a !important;
+  background-color: #ffffff !important;
+  border: 1.5px solid #cbd5e1 !important;
+  font-weight: 600;
+}
+
+.customer-app input::placeholder,
+.customer-app textarea::placeholder { color: #64748b !important; opacity: 1 !important; }
+.customer-app :focus-visible { outline: 3px solid #a9c8ff; outline-offset: 2px; }
+.customer-app button { -webkit-tap-highlight-color: transparent; }
+.customer-app button:disabled { filter: saturate(.65); }
+
+@media (prefers-reduced-motion: reduce) {
+  .customer-app *, .customer-app *::before, .customer-app *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

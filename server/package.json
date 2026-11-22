@@ -1,0 +1,22 @@
+{
+  "name": "printnest-server",
+  "version": "1.0.0",
+  "description": "PrintNest SaaS Backend Engine & Realtime Print Dispatcher",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1",
+    "pdf-lib": "^1.17.1",
+    "socket.io": "^4.7.5",
+    "uuid": "^10.0.0"
+  }
+}

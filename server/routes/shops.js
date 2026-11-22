@@ -1,0 +1,66 @@
+import express from 'express';
+import { store } from '../data/store.js';
+import { getShopAvailability } from '../services/shopAvailability.js';
+
+const router = express.Router();
+
+/**
+ * Public Endpoint: Used by customers scanning the QR code at the shop.
+ * E.g., /api/shops/smart-printing
+ */
+router.get('/:slug', (req, res) => {
+  const { slug } = req.params;
+  const shop = store.getShopBySlug(slug);
+
+  if (!shop) {
+    return res.status(404).json({
+      success: false,
+      message: `Shop '${slug}' not found. Please verify the QR code.`
+    });
+  }
+
+  // Return public-safe information (exclude internal tokens & secrets)
+  const availability = getShopAvailability(shop);
+  const publicData = {
+    id: shop.id,
+    name: shop.name,
+    slug: shop.slug,
+    address: shop.address,
+    city: shop.city,
+    phone: shop.phone,
+    email: shop.email || null,
+    logo: shop.logo || shop.logo_url || null,
+    tagline: shop.tagline || shop.settings?.tagline || null,
+    agent_online: availability.available,
+    availability_reason: availability.reason,
+    availability: {
+      open: availability.open,
+      available: availability.available,
+      accepting_orders: availability.accepting_orders,
+      reason: availability.reason,
+      status_banner: availability.status_banner,
+      hours_today: availability.hours_today,
+      next_open_day: availability.next_open_day,
+      next_open_time: availability.next_open_time,
+    },
+    working_hours: shop.settings?.working_hours || null,
+    accept_online_payments: Boolean(shop.settings?.accept_online_payments),
+    accept_cash_at_counter: shop.settings?.accept_cash_at_counter !== false,
+    pricing: shop.pricing,
+    services: Array.isArray(shop.services) ? shop.services.filter(s => s.enabled) : []
+  };
+
+  return res.json({ success: true, data: publicData });
+});
+
+/**
+ * Shop owners must register with credentials through /api/auth/register.
+ * This endpoint must never create a tenant without an owner account.
+ */
+router.post('/register', (req, res) => res.status(410).json({
+  success: false,
+  message: 'Use /api/auth/register to create a shop owner account.'
+}));
+
+export default router;
+

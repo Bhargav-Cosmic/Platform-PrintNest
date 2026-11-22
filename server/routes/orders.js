@@ -1,0 +1,1100 @@
+import express from 'express';
+import multer from 'multer';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { execFileSync } from 'child_process';
+import { v4 as uuidv4 } from 'uuid';
+import { PDFDocument } from 'pdf-lib';
+import { customerOrder, publicOrder, store } from '../data/store.js';
+import { createAgentJobPayload } from '../services/fileAccess.js';
+import { rateLimit } from '../middleware/rateLimit.js';
+import { getShopAvailability } from '../services/shopAvailability.js';
+import { validatePrintOptions, calculateShopOrderQuote, normalizeAndValidatePrintSettings, SUPPORTED_NUP_VALUES } from '../services/printOptions.js';
+import { localFileStorage, localStorageRoot } from '../services/storage/localFileStorage.js';
+import { shopRepository, orderRepository, customerRepository } from '../repositories/index.js';
+import { isOfficeDocument, convertOfficeDocumentToPdf } from '../services/officeConverter.js';
+import { findCustomerSession, verifyCustomerSession, verifyShopSession } from './auth.js';
+import { prepareProductOrder } from './products.js';
+import { customerOwnsOrder, customerOrderQueryMatches } from '../services/orderAccess.js';
+
+const router = express.Router();
+
+function scanPdf(filePath) {
+  const scannerPath = process.env.CLAMSCAN_PATH;
+  if (!scannerPath) {
+    if (process.env.NODE_ENV === 'production' || process.env.REQUIRE_MALWARE_SCAN === 'true') {
+      return { status: 'unavailable', error: 'A malware scanner is required but is not configured.' };
+    }
+    return { status: 'not_configured' };
+  }
+  try {
+    execFileSync(scannerPath, ['--no-summary', filePath], { stdio: 'pipe', timeout: 30_000 });
+    return { status: 'clean' };
+  } catch (error) {
+    if (error.status === 1) return { status: 'infected' };
+    return { status: 'unavailable', error: 'The malware scanner could not complete this file scan.' };
+  }
+}
+
+function removeUploadedFiles(files = []) {
+  for (const file of files) {
+    try { localFileStorage.deleteObject(`temporary/${file.filename}`); } catch { /* best-effort cleanup */ }
+  }
+}
+
+// Upload configuration for temporary uploads
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, localFileStorage.directory('temporary'));
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const uniqueName = `doc_${Date.now()}_${uuidv4().substring(0, 8)}${ext}`;
+    cb(null, uniqueName);
+  }
+});
+
+function fileFilter(req, file, callback) {
+  const ext = path.extname(file.originalname).toLowerCase();
+  const allowed = [
+    '.pdf', '.jpg', '.jpeg', '.png', '.webp',
+    '.doc', '.docx', '.dot', '.dotx', '.docm',
+    '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx',
+    '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx',
+    '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv'
+  ];
+  if (allowed.includes(ext) || isOfficeDocument(file.originalname, file.mimetype) || ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+    return callback(null, true);
+  }
+  callback(new Error('Only PDF, Word, Excel, PowerPoint, Text, and Images (JPG, PNG) are currently supported.'));
+}
+
+const upload = multer({
+  storage,
+  fileFilter,
+  limits: { fileSize: 100 * 1024 * 1024, files: 20 }
+});
+
+const legacyUpload = multer({
+  storage,
+  fileFilter: (req, file, cb) => {
+    if (path.extname(file.originalname).toLowerCase() !== '.pdf' || (file.mimetype && file.mimetype !== 'application/pdf' && file.mimetype !== 'application/octet-stream')) {
+      return cb(new Error('Only PDF documents are currently supported by the print agent.'));
+    }
+    cb(null, true);
+  },
+  limits: { fileSize: 20 * 1024 * 1024, files: 5 }
+});
+
+/**
+ * Helper to convert an image file (.jpg, .jpeg, .png) to a standard single-page PDF
+ */
+export async function ensurePdfDocument(filePath, originalName, mimeType) {
+  const ext = path.extname(originalName).toLowerCase();
+  if (ext === '.pdf') {
+    try {
+      const bytes = fs.readFileSync(filePath);
+      const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      return {
+        pdfPath: filePath,
+        pageCount: Math.max(1, pdf.getPageCount())
+      };
+    } catch (pdfErr) {
+      console.warn('[Orders] pdf-lib could not parse catalog, using regex fallback:', pdfErr.message);
+      try {
+        const raw = fs.readFileSync(filePath, 'binary');
+        const matches = raw.match(/\/Type\s*\/Page[^s]/g);
+        const count = matches ? matches.length : 1;
+        return { pdfPath: filePath, pageCount: Math.max(1, count) };
+      } catch (_) {
+        return { pdfPath: filePath, pageCount: 1 };
+      }
+    }
+  }
+
+  // Convert Office Document (Word, Excel, PowerPoint, Text, CSV)
+  if (isOfficeDocument(originalName, mimeType)) {
+    const outputDir = path.dirname(filePath);
+    const converted = await convertOfficeDocumentToPdf(filePath, originalName, outputDir);
+    try {
+      if (fs.existsSync(filePath) && filePath !== converted.pdfPath) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (_) {}
+    return {
+      pdfPath: converted.pdfPath,
+      pageCount: Math.max(1, converted.pageCount)
+    };
+  }
+
+  // Convert image to PDF
+  const imageBytes = fs.readFileSync(filePath);
+  const pdfDoc = await PDFDocument.create();
+  let img = null;
+  try {
+    if (mimeType === 'image/png' || ext === '.png') {
+      img = await pdfDoc.embedPng(imageBytes);
+    } else if (mimeType === 'image/jpeg' || mimeType === 'image/jpg' || ext === '.jpg' || ext === '.jpeg') {
+      img = await pdfDoc.embedJpg(imageBytes);
+    } else {
+      try {
+        img = await pdfDoc.embedPng(imageBytes);
+      } catch (_) {
+        img = await pdfDoc.embedJpg(imageBytes);
+      }
+    }
+  } catch (imgErr) {
+    console.warn(`[Orders] Could not directly embed image ${originalName} with pdf-lib:`, imgErr.message);
+    const outputDir = path.dirname(filePath);
+    try {
+      const converted = await convertOfficeDocumentToPdf(filePath, originalName, outputDir);
+      if (converted && converted.pdfPath && fs.existsSync(converted.pdfPath)) {
+        if (fs.existsSync(filePath) && filePath !== converted.pdfPath) {
+          try { fs.unlinkSync(filePath); } catch (_) {}
+        }
+        return converted;
+      }
+    } catch (_) {}
+
+    // Fallback: create a clean valid A4 PDF
+    const fallbackPage = pdfDoc.addPage([595.28, 841.89]);
+    fallbackPage.drawText(`Image Document: ${originalName || 'Image'}`, {
+      x: 50,
+      y: 780,
+      size: 14
+    });
+  }
+
+  if (img) {
+    const page = pdfDoc.addPage([img.width, img.height]);
+    page.drawImage(img, {
+      x: 0,
+      y: 0,
+      width: img.width,
+      height: img.height
+    });
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  // Overwrite file with PDF bytes and ensure .pdf extension
+  const baseNoExt = filePath.replace(/\.[^/.]+$/, '');
+  const newPdfPath = `${baseNoExt}.pdf`;
+  fs.writeFileSync(newPdfPath, pdfBytes);
+  if (newPdfPath !== filePath) {
+    try { fs.unlinkSync(filePath); } catch { /* cleanup */ }
+  }
+
+  return {
+    pdfPath: newPdfPath,
+    pageCount: 1
+  };
+}
+
+/**
+ * Parse a custom page range string like "1-3, 5, 8-10" safely
+ */
+export function parsePageRangeString(input = '', maxPages = 1) {
+  const pages = new Set();
+  const safeMax = Math.max(1, Number(maxPages) || 1);
+  const parts = String(input).split(',');
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (/^\d+$/.test(part)) {
+      const p = parseInt(part, 10);
+      if (p >= 1 && p <= safeMax) pages.add(p);
+    } else {
+      const match = part.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (match) {
+        const start = parseInt(match[1], 10);
+        const end = parseInt(match[2], 10);
+        if (start <= end) {
+          const clampedStart = Math.max(1, start);
+          const clampedEnd = Math.min(safeMax, end);
+          for (let i = clampedStart; i <= clampedEnd; i++) pages.add(i);
+        }
+      }
+    }
+  }
+  return pages.size > 0 ? Array.from(pages).sort((a, b) => a - b) : Array.from({ length: safeMax }, (_, i) => i + 1);
+}
+
+/**
+ * Authoritative Server-Side Pricing Engine
+ * Delegates to the centralized calculateShopOrderQuote in printOptions.js
+ */
+export function calculateOrderQuote(shop, files = []) {
+  return calculateShopOrderQuote(shop, files);
+}
+
+/**
+ * CANONICAL MULTI-FILE UPLOAD ENDPOINT
+ * POST /api/orders/upload
+ */
+router.post('/upload', upload.array('documents', 20), async (req, res) => {
+  try {
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({ success: false, message: 'No documents were uploaded.' });
+    }
+
+    const jobId = `JOB-${Date.now().toString(36).toUpperCase()}-${uuidv4().substring(0, 4).toUpperCase()}`;
+    const processedFiles = [];
+
+    for (const file of req.files) {
+      const sourceScan = scanPdf(file.path);
+      if (sourceScan.status === 'infected') {
+        localFileStorage.quarantineUpload(file.filename);
+        removeUploadedFiles(req.files.filter(item => item.filename !== file.filename));
+        return res.status(400).json({ success: false, message: `${file.originalname} was quarantined because the malware scanner detected a threat.` });
+      }
+      if (sourceScan.status === 'unavailable') {
+        localFileStorage.quarantineUpload(file.filename);
+        removeUploadedFiles(req.files.filter(item => item.filename !== file.filename));
+        return res.status(503).json({ success: false, message: sourceScan.error });
+      }
+
+      // Ensure file is converted to a PDF and count pages
+      const { pdfPath, pageCount } = await ensurePdfDocument(file.path, file.originalname, file.mimetype);
+      const storedFileName = path.basename(pdfPath);
+
+      // Validate PDF signature
+      const descriptor = fs.openSync(pdfPath, 'r');
+      const header = Buffer.alloc(5);
+      fs.readSync(descriptor, header, 0, 5, 0);
+      fs.closeSync(descriptor);
+
+      if (header.toString('ascii') !== '%PDF-') {
+        localFileStorage.quarantineUpload(storedFileName);
+        removeUploadedFiles(req.files);
+        return res.status(400).json({ success: false, message: `${file.originalname} is not a valid PDF or image document.` });
+      }
+
+      const scan = scanPdf(pdfPath);
+      if (scan.status === 'infected') {
+        localFileStorage.quarantineUpload(storedFileName);
+        removeUploadedFiles(req.files);
+        return res.status(400).json({ success: false, message: `${file.originalname} was quarantined because the malware scanner detected a threat.` });
+      }
+      if (scan.status === 'unavailable') {
+        localFileStorage.quarantineUpload(storedFileName);
+        removeUploadedFiles(req.files);
+        return res.status(503).json({ success: false, message: scan.error });
+      }
+
+      processedFiles.push({
+        storedName: storedFileName,
+        originalName: file.originalname,
+        size: fs.statSync(pdfPath).size,
+        mimeType: 'application/pdf',
+        pages: pageCount
+      });
+    }
+
+    return res.json({
+      success: true,
+      jobId,
+      files: processedFiles
+    });
+  } catch (error) {
+    console.error('[Orders] Upload error:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Error processing document upload.' });
+  }
+});
+
+export function resolvePreviewFile(storedName) {
+  if (typeof storedName !== 'string' || !storedName) return null;
+  const cleanName = path.basename(storedName);
+  if (!/^[a-zA-Z0-9_.-]+\.(pdf|jpg|jpeg|png|webp|gif|bmp)$/i.test(cleanName)) {
+    return null;
+  }
+  const tempPath = path.join(localFileStorage.directory('temporary'), cleanName);
+  if (fs.existsSync(tempPath)) return { path: tempPath, name: cleanName, bucket: 'temporary' };
+  const procPath = path.join(localFileStorage.directory('processing'), cleanName);
+  if (fs.existsSync(procPath)) return { path: procPath, name: cleanName, bucket: 'processing' };
+  const rootPath = path.join(localStorageRoot, cleanName);
+  if (fs.existsSync(rootPath)) return { path: rootPath, name: cleanName, bucket: 'root' };
+  return null;
+}
+
+export function getFileMimeType(fileName) {
+  const ext = path.extname(fileName).toLowerCase();
+  switch (ext) {
+    case '.pdf': return 'application/pdf';
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg';
+    case '.png': return 'image/png';
+    case '.webp': return 'image/webp';
+    default: return 'application/octet-stream';
+  }
+}
+
+/**
+ * TEMPORARY PREVIEW ENDPOINT FOR CUSTOMER UPLOADS
+ * GET /api/orders/preview/:storedName/info
+ */
+router.get('/preview/:storedName/info', async (req, res) => {
+  const { storedName } = req.params;
+  const fileInfo = resolvePreviewFile(storedName);
+  if (!fileInfo) {
+    return res.status(404).json({ success: false, message: 'Preview not available.' });
+  }
+
+  try {
+    const stats = fs.statSync(fileInfo.path);
+    const mimeType = getFileMimeType(fileInfo.name);
+    let pageCount = 1;
+
+    if (mimeType === 'application/pdf') {
+      try {
+        const bytes = fs.readFileSync(fileInfo.path);
+        const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
+        pageCount = Math.max(1, pdf.getPageCount());
+      } catch (err) {
+        console.warn('[Preview] PDF info read fallback:', err.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      fileName: fileInfo.name,
+      size: stats.size,
+      mimeType,
+      pageCount
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Error retrieving preview metadata.' });
+  }
+});
+
+/**
+ * EXTRACT SINGLE PAGE PREVIEW
+ * GET /api/orders/preview/:storedName/page/:pageNum
+ */
+router.get('/preview/:storedName/page/:pageNum', async (req, res) => {
+  const { storedName, pageNum } = req.params;
+  const fileInfo = resolvePreviewFile(storedName);
+  if (!fileInfo) {
+    return res.status(404).json({ success: false, message: 'Preview not available.' });
+  }
+
+  const mimeType = getFileMimeType(fileInfo.name);
+  if (mimeType !== 'application/pdf') {
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${fileInfo.name}"`);
+    return fs.createReadStream(fileInfo.path).pipe(res);
+  }
+
+  try {
+    const bytes = fs.readFileSync(fileInfo.path);
+    const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const totalPages = srcDoc.getPageCount();
+    const reqPage = parseInt(pageNum, 10);
+    const pageIdx = Math.max(0, Math.min(totalPages - 1, (isNaN(reqPage) ? 1 : reqPage) - 1));
+
+    const subDoc = await PDFDocument.create();
+    const [copiedPage] = await subDoc.copyPages(srcDoc, [pageIdx]);
+    subDoc.addPage(copiedPage);
+    const singlePdfBytes = await subDoc.save();
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="page_${pageIdx + 1}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(Buffer.from(singlePdfBytes));
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Error extracting page preview.' });
+  }
+});
+
+/**
+ * TEMPORARY PREVIEW ENDPOINT FOR CUSTOMER UPLOADS
+ * GET /api/orders/preview/:storedName
+ */
+router.get('/preview/:storedName', (req, res) => {
+  const { storedName } = req.params;
+  const fileInfo = resolvePreviewFile(storedName);
+  if (!fileInfo) {
+    return res.status(404).send('Preview not available.');
+  }
+
+  try {
+    const stats = fs.statSync(fileInfo.path);
+    const mimeType = getFileMimeType(fileInfo.name);
+    const range = req.headers.range;
+
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${fileInfo.name}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : stats.size - 1;
+
+      if (start >= stats.size || end >= stats.size) {
+        res.setHeader('Content-Range', `bytes */${stats.size}`);
+        return res.status(416).end();
+      }
+
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${stats.size}`);
+      res.setHeader('Content-Length', (end - start) + 1);
+      return fs.createReadStream(fileInfo.path, { start, end }).pipe(res);
+    }
+
+    res.setHeader('Content-Length', stats.size);
+    return fs.createReadStream(fileInfo.path).pipe(res);
+  } catch (err) {
+    return res.status(500).send('Error streaming preview.');
+  }
+});
+
+/**
+ * CANONICAL SERVER PRICING QUOTE ENDPOINT
+ * POST /api/orders/quote
+ */
+router.post('/quote', async (req, res) => {
+  try {
+    const { shopId, shopSlug, files } = req.body;
+    const shop = (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || (await shopRepository.getById('shop_smart_print'));
+
+    if (!shop) {
+      return res.status(404).json({ success: false, message: 'Shop not found' });
+    }
+
+    if (!Array.isArray(files) || files.length === 0) {
+      return res.status(400).json({ success: false, message: 'Provide at least one file to quote.' });
+    }
+
+    const quote = calculateOrderQuote(shop, files);
+    return res.json({
+      success: true,
+      data: quote,
+      quote
+    });
+  } catch (error) {
+    console.error('[Orders] Quote error:', error);
+    return res.status(500).json({ success: false, message: 'Unable to calculate quote.' });
+  }
+});
+
+/**
+ * CANONICAL ORDER CREATION ENDPOINT
+ * POST /api/orders (and alias POST /api/orders/create)
+ */
+export async function handleCanonicalOrderCreation(req, res) {
+  try {
+    const {
+      shopId,
+      shopSlug,
+      jobId,
+      customer_name,
+      customer_phone,
+      customer_email,
+      customer_id,
+      paymentMethod = 'cash',
+      files = []
+    } = req.body;
+
+    // SECURITY PRECHECK: Customer Identity Verification
+    const getHeader = (h) => (typeof req.get === 'function' ? req.get(h) : (req.headers && req.headers[h.toLowerCase()])) || '';
+    const authorization = getHeader('authorization');
+    const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : getHeader('x-customer-token');
+    const authenticatedCustomer = token ? findCustomerSession(token) : null;
+
+    if (req.body.customer_id) {
+      if (!authenticatedCustomer) {
+        return res.status(401).json({
+          success: false,
+          message: 'Unauthenticated requests cannot specify customer_id.'
+        });
+      }
+      if (req.body.customer_id !== authenticatedCustomer.id) {
+        return res.status(403).json({
+          success: false,
+          message: 'Supplied customer_id does not match the authenticated session.'
+        });
+      }
+    }
+
+    const finalCustomerId = authenticatedCustomer ? authenticatedCustomer.id : null;
+    const finalCustomerEmail = authenticatedCustomer ? (authenticatedCustomer.email || customer_email || '') : (customer_email || '');
+    const finalCustomerName = customer_name || (authenticatedCustomer ? authenticatedCustomer.name : 'Walk-in Customer');
+
+    const shop = (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || (await shopRepository.getById('shop_smart_print'));
+    if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+    // Shop availability and trial check
+    if (shop.status === 'suspended') {
+      return res.status(403).json({ success: false, message: 'This shop is currently suspended.' });
+    }
+    if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
+      return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please subscribe to continue.' });
+    }
+
+    const productsInput = req.body.products || req.body.product_items || req.body.items || [];
+    const hasFiles = Array.isArray(files) && files.length > 0;
+    const hasProducts = Array.isArray(productsInput) && productsInput.length > 0;
+
+    if (!hasFiles && !hasProducts) {
+      return res.status(400).json({ success: false, message: 'No documents or products provided for order creation.' });
+    }
+
+    let preparedProducts = null;
+    if (hasProducts) {
+      const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+      preparedProducts = prepareProductOrder(catalog, productsInput);
+      if (preparedProducts.error) {
+        return res.status(400).json({ success: false, message: preparedProducts.error });
+      }
+      for (const update of preparedProducts.inventoryUpdates) {
+        const prod = catalog.find(p => p.id === update.id);
+        if (prod) {
+          prod.stock = update.stock;
+          if (prod.stock === 0) prod.available = false;
+        }
+      }
+      store.persistShops();
+    }
+
+    // Authoritative Server-Side Quote Calculation (NEVER trust client total!)
+    const quote = hasFiles ? calculateOrderQuote(shop, files) : null;
+    const printingCharges = quote ? quote.total : 0;
+    const productCharges = preparedProducts ? preparedProducts.totalAmount : 0;
+    const authoritativeTotal = Number((printingCharges + productCharges).toFixed(2));
+
+    // Promote files from temporary to processing storage
+    const promotedFiles = [];
+    if (hasFiles) {
+      for (const f of files) {
+        const storedName = path.basename(f.storedName || '');
+        let storageKey;
+        try {
+          storageKey = localFileStorage.promoteUpload(storedName);
+        } catch (err) {
+          // If already promoted or exists in processing
+          storageKey = `processing/${storedName}`;
+        }
+
+        const filePath = localFileStorage.getPath(storageKey);
+        const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
+
+        promotedFiles.push({
+          original_name: f.originalName || 'Document.pdf',
+          stored_name: storedName,
+          storage_key: storageKey,
+          checksum_sha256: checksum,
+          pages: Number(f.pages) || 1,
+          settings: f.settings || {}
+        });
+      }
+    }
+
+    const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const isCash = paymentMethod === 'cash' || paymentMethod === 'pay_at_counter';
+    const paymentStatus = isCash ? 'pay_at_counter' : 'pending';
+
+    const primarySettings = promotedFiles[0]?.settings || {};
+
+    const newOrder = {
+      id: orderId,
+      order_number: orderNumber,
+      shop_id: shop.id,
+      customer_name: finalCustomerName,
+      customer_phone: customer_phone || '',
+      customer_email: finalCustomerEmail || '',
+      customer_id: finalCustomerId,
+      type: hasFiles && hasProducts ? 'mixed' : (hasProducts ? 'product_pickup' : 'print'),
+      files: promotedFiles.map(f => ({
+        original_name: f.original_name,
+        stored_name: f.stored_name,
+        storage_key: f.storage_key,
+        checksum_sha256: f.checksum_sha256,
+        pages: f.pages,
+        settings: f.settings
+      })),
+      products: preparedProducts ? preparedProducts.orderItems : [],
+      print_config: {
+        print_type: primarySettings.printType === 'xerox' ? 'xerox' : 'printer',
+        color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
+        sides: primarySettings.sides || 'single',
+        paper_size: primarySettings.paperSize || primarySettings.paper_size || 'A4',
+        copies: Number(primarySettings.copies) || 1,
+        orientation: primarySettings.orientation || 'portrait',
+        pages_per_sheet: Number(primarySettings.pagesPerSheet ?? primarySettings.pages_per_sheet ?? 1),
+        scaling: primarySettings.scaling || 'fit',
+        margins: primarySettings.margins || 'default',
+        paper_tray: primarySettings.paperTray || primarySettings.paper_tray || 'default'
+      },
+      pricing_version: quote?.pricing_version || shop.pricing_version || 1,
+      pricing_snapshot: structuredClone(shop.pricing || {}),
+      pricing_breakdown: {
+        printing_charges: printingCharges,
+        product_charges: productCharges,
+        total_amount: authoritativeTotal,
+        pages: quote?.totalPages || 0,
+        copies: quote?.totalCopies || 0,
+        sheets: quote?.totalSheets || quote?.totalImpressions || 0,
+        physical_sheets: quote?.totalSheets || 0,
+        gross_total: quote ? quote.grossTotal : productCharges,
+        discount_amount: quote ? quote.discountAmount : 0,
+        discount_percent: quote ? quote.discountPercent : 0,
+        service_charge: quote?.serviceCharge || 0,
+        min_order_amount: quote?.minOrderAmount || 0,
+        min_order_adjustment: quote?.minOrderAdjustment || 0,
+        items: quote?.items || [],
+        products: preparedProducts ? preparedProducts.orderItems : [],
+        pricing_version: quote?.pricing_version || shop.pricing_version || 1,
+        pricing_snapshot: structuredClone(shop.pricing || {})
+      },
+      payment: {
+        method: isCash ? 'cash' : 'upi',
+        status: paymentStatus
+      },
+      status: 'queued',
+      created_at: new Date().toISOString()
+    };
+
+    await orderRepository.create(newOrder);
+
+    // Create real notification for customer
+    try {
+      store.createNotification({
+        customer_id: newOrder.customer_id,
+        customer_phone: newOrder.customer_phone,
+        order_id: newOrder.id,
+        title: 'Order Placed Successfully',
+        message: `Your print order #${newOrder.order_number || newOrder.id} has been submitted to ${shop.name}.`,
+        type: 'order_created'
+      });
+    } catch (_) {}
+
+    // If customer phone is present, update or create customer record
+    if (customer_phone) {
+      const existingCustomer = await customerRepository.get(customer_phone);
+      if (!existingCustomer) {
+        await customerRepository.create({
+          id: `cust_${uuidv4().substring(0, 8)}`,
+          name: customer_name || 'Customer',
+          phone: customer_phone,
+          created_at: new Date().toISOString()
+        });
+      }
+    }
+
+    // Broadcast Realtime Events with CORRECT Room Names
+    const io = req.app?.get ? req.app.get('io') : null;
+    if (io) {
+      // 1. Send live order event to merchant dashboard room
+      io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
+
+      // 2. If Cash-at-counter or already paid, dispatch print job to Desktop Agent room (if print files present)
+      if (hasFiles && (newOrder.payment.status === 'pay_at_counter' || newOrder.payment.status === 'paid')) {
+        const payload = createAgentJobPayload(newOrder);
+        io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      orderId,
+      orderNumber,
+      amount: quote ? quote.total : authoritativeTotal,
+      totalPages: quote ? quote.totalPages : 0,
+      status: newOrder.status,
+      paymentStatus: newOrder.payment.status,
+      quote,
+      data: customerOrder(newOrder)
+    });
+  } catch (error) {
+    console.error('[Orders] Creation error:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Error creating order.' });
+  }
+}
+
+router.post('/', (req, res, next) => {
+  // If multipart form data from legacy tests, hand off to legacy handler
+  if (req.is('multipart/form-data')) return next();
+  return handleCanonicalOrderCreation(req, res);
+});
+
+router.post('/create', (req, res, next) => {
+  if (req.is('multipart/form-data')) return next();
+  return handleCanonicalOrderCreation(req, res);
+});
+
+/**
+ * DEVELOPMENT-ONLY PAYMENT SIMULATOR
+ * POST /api/orders/:id/simulate-payment
+ */
+router.post('/:id/simulate-payment', async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ success: false, message: 'Payment simulation is disabled in production.' });
+  }
+
+  const order = await orderRepository.getById(req.params.id);
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+
+  const updated = await orderRepository.update(order.id, {
+    status: 'queued',
+    payment: {
+      ...order.payment,
+      status: 'paid',
+      simulated: true,
+      verified_at: new Date().toISOString()
+    }
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+      io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updated));
+    io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+  }
+
+  return res.json({
+    success: true,
+    message: '[DEV ONLY] Payment simulated successfully. Order dispatched for printing.',
+    data: customerOrder(updated)
+  });
+});
+
+/**
+ * CUSTOMER PAST ORDERS LOOKUP
+ * GET /api/orders/customer/:phone
+ */
+router.get('/customer/:phone', verifyCustomerSession, async (req, res) => {
+  if (!customerOrderQueryMatches(req.customer, req.params.phone)) {
+    return res.status(403).json({ success: false, message: 'You are not authorized to view these orders.' });
+  }
+  const orders = await orderRepository.getByCustomer(req.customer.phone);
+  return res.json({
+    success: true,
+    data: orders.map(customerOrder)
+  });
+});
+
+/**
+ * Existing Legacy/Single-file multipart /create endpoint for backward compatibility with tests
+ */
+router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix: 'order-upload' }), legacyUpload.array('files', 5), async (req, res) => {
+  const promotedStorageKeys = [];
+  try {
+    const {
+      shop_id,
+      customer_name,
+      customer_phone,
+      type = "print",
+      page_count = 1,
+      copies = 1,
+      color_mode = "bw",
+      sides = "single",
+      paper_size = "A4",
+      finishing,
+      service_id
+    } = req.body;
+
+    const getHeader = (h) => (typeof req.get === 'function' ? req.get(h) : (req.headers && req.headers[h.toLowerCase()])) || '';
+    const authorization = getHeader('authorization');
+    const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : getHeader('x-customer-token');
+    const authenticatedCustomer = token ? findCustomerSession(token) : null;
+
+    if (req.body.customer_id) {
+      if (!authenticatedCustomer) {
+        removeUploadedFiles(req.files);
+        return res.status(401).json({ success: false, message: 'Unauthenticated requests cannot specify customer_id.' });
+      }
+      if (req.body.customer_id !== authenticatedCustomer.id) {
+        removeUploadedFiles(req.files);
+        return res.status(403).json({ success: false, message: 'Supplied customer_id does not match the authenticated session.' });
+      }
+    }
+    const finalCustomerId = authenticatedCustomer ? authenticatedCustomer.id : null;
+
+    const shop = await shopRepository.getById(shop_id);
+    if (!shop) {
+      removeUploadedFiles(req.files);
+      return res.status(404).json({ success: false, message: 'Shop not found' });
+    }
+
+    if (shop.status === 'suspended') {
+      removeUploadedFiles(req.files);
+      return res.status(403).json({ success: false, message: 'This shop is currently suspended by platform administrator.' });
+    }
+    if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
+      removeUploadedFiles(req.files);
+      return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please ask shop owner to activate subscription.' });
+    }
+    const availability = getShopAvailability(shop);
+    if (!availability.available) {
+      removeUploadedFiles(req.files);
+      return res.status(409).json({ success: false, message: availability.reason, code: 'SHOP_UNAVAILABLE' });
+    }
+
+    if (!['print', 'service'].includes(type)) {
+      removeUploadedFiles(req.files);
+      return res.status(400).json({ success: false, message: 'Choose a supported order type.' });
+    }
+
+    let parsedFinishing = finishing ?? [];
+    if (typeof parsedFinishing === 'string') {
+      try { parsedFinishing = JSON.parse(parsedFinishing); } catch {
+        removeUploadedFiles(req.files);
+        return res.status(400).json({ success: false, message: 'Invalid finishing options.' });
+      }
+    }
+
+    let validatedOptions = null;
+    if (type === 'print') {
+      const result = validatePrintOptions(shop, { page_count, copies, color_mode, sides, paper_size, finishing: parsedFinishing });
+      if (result.error) {
+        removeUploadedFiles(req.files);
+        return res.status(400).json({ success: false, message: result.error });
+      }
+      validatedOptions = result.value;
+    }
+    const selectedService = type === 'service' ? (shop.services || []).find(service => service.id === service_id && service.enabled) : null;
+    if (type === 'service' && !selectedService) {
+      removeUploadedFiles(req.files);
+      return res.status(400).json({ success: false, message: 'That service is unavailable.' });
+    }
+
+    if (type === 'print' && (!req.files || req.files.length === 0)) {
+      return res.status(400).json({ success: false, message: 'Upload at least one PDF to create a print order.' });
+    }
+
+    for (const file of req.files || []) {
+      const descriptor = fs.openSync(file.path, 'r');
+      const header = Buffer.alloc(5);
+      fs.readSync(descriptor, header, 0, 5, 0);
+      fs.closeSync(descriptor);
+      if (header.toString('ascii') !== '%PDF-') {
+        const quarantined = localFileStorage.quarantineUpload(file.filename);
+        removeUploadedFiles((req.files || []).filter(item => item.filename !== file.filename));
+        return res.status(400).json({ success: false, message: `${file.originalname} is not a valid PDF.` });
+      }
+      const scan = scanPdf(file.path);
+      if (scan.status === 'infected') {
+        localFileStorage.quarantineUpload(file.filename);
+        removeUploadedFiles((req.files || []).filter(item => item.filename !== file.filename));
+        return res.status(400).json({ success: false, message: `${file.originalname} was quarantined because the malware scanner detected a threat.` });
+      }
+      if (scan.status === 'unavailable') {
+        removeUploadedFiles(req.files);
+        return res.status(503).json({ success: false, message: scan.error });
+      }
+      file.malwareScanStatus = scan.status;
+    }
+
+    const acceptedFiles = (req.files || []).map(file => {
+      const storageKey = localFileStorage.promoteUpload(file.filename);
+      promotedStorageKeys.push(storageKey);
+      return { file, storageKey, checksum: localFileStorage.checksumFile(localFileStorage.getPath(storageKey)) };
+    });
+
+    const orderId = `ORD-${uuidv4().replaceAll('-', '').toUpperCase()}`;
+    const uploadedFiles = acceptedFiles.map(({ file: f, storageKey, checksum }) => ({
+      original_name: f.originalname,
+      stored_name: f.filename,
+      storage_key: storageKey,
+      checksum_sha256: checksum,
+      malware_scan_status: f.malwareScanStatus,
+      size_kb: Math.round(f.size / 1024),
+      page_count: Number(page_count),
+      expires_at: new Date(Date.now() + Number(process.env.UNPAID_FILE_RETENTION_HOURS || 24) * 60 * 60 * 1000).toISOString()
+    }));
+
+    let pricingBreakdown = {};
+    if (type === "service") {
+      pricingBreakdown = { total_amount: selectedService.price };
+    } else {
+      const quote = store.calculatePrice(shop, {
+        pageCount: validatedOptions.page_count,
+        copies: validatedOptions.copies,
+        colorMode: validatedOptions.color_mode,
+        sides: validatedOptions.sides,
+        paperSize: validatedOptions.paper_size,
+        finishing: validatedOptions.finishing
+      });
+
+      pricingBreakdown = {
+        pages: validatedOptions.page_count,
+        copies: validatedOptions.copies,
+        effective_rate: quote.effectivePerPageRate,
+        print_cost: quote.grossPrintCost,
+        discount_amount: quote.discountAmount,
+        finishing_cost: quote.finishingCost,
+        total_amount: quote.finalTotal,
+        pricing_version: shop.pricing_version || 1
+      };
+    }
+
+    const newOrder = {
+      id: orderId,
+      shop_id: shop.id,
+      customer_name: customer_name || "Walk-in Customer",
+      customer_phone: customer_phone || "",
+      customer_id: finalCustomerId,
+      type,
+      files: uploadedFiles,
+      print_config: validatedOptions || {},
+      pricing_version: shop.pricing_version || 1,
+      pricing_snapshot: structuredClone(shop.pricing || {}),
+      pricing_breakdown: {
+        ...pricingBreakdown,
+        pricing_version: shop.pricing_version || 1,
+        pricing_snapshot: structuredClone(shop.pricing || {})
+      },
+      payment: { method: "pending", status: "pending" },
+      status: "queued",
+      created_at: new Date().toISOString()
+    };
+
+    await orderRepository.create(newOrder);
+
+    // Create real notification for customer
+    try {
+      store.createNotification({
+        customer_id: newOrder.customer_id,
+        customer_phone: newOrder.customer_phone,
+        order_id: newOrder.id,
+        title: 'Order Placed Successfully',
+        message: `Your print order #${newOrder.order_number || newOrder.id} has been submitted to ${shop.name}.`,
+        type: 'order_created'
+      });
+    } catch (_) {}
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: 'Order created successfully',
+      data: customerOrder(newOrder)
+    });
+  } catch (error) {
+    for (const key of promotedStorageKeys) {
+      try { localFileStorage.deleteObject(key); } catch { /* best effort */ }
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+/**
+ * Price Estimator endpoint
+ * POST /api/orders/calculate
+ */
+router.post('/calculate', async (req, res) => {
+  const { shop_id } = req.body;
+  const shop = await shopRepository.getById(shop_id);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  let finishing = req.body.finishing ?? [];
+  if (typeof finishing === 'string') {
+    try { finishing = JSON.parse(finishing); } catch { return res.status(400).json({ success: false, message: 'Invalid finishing options.' }); }
+  }
+  const validated = validatePrintOptions(shop, { ...req.body, finishing });
+  if (validated.error) return res.status(400).json({ success: false, message: validated.error });
+
+  const quote = store.calculatePrice(shop, {
+    pageCount: validated.value.page_count,
+    copies: validated.value.copies,
+    colorMode: validated.value.color_mode,
+    sides: validated.value.sides,
+    paperSize: validated.value.paper_size,
+    finishing: validated.value.finishing
+  });
+
+  return res.json({ success: true, data: { ...quote, pricing_version: shop.pricing_version || 1 } });
+});
+
+/**
+ * Pay / Confirm endpoint
+ * POST /api/orders/:id/pay
+ */
+router.post('/:id/pay', async (req, res) => {
+  const { id } = req.params;
+  const { payment_method = "upi", transaction_id } = req.body;
+
+  const order = await orderRepository.getById(id);
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+
+  if (['paid', 'pay_at_counter'].includes(order.payment?.status) || ['queued', 'printing', 'ready', 'completed'].includes(order.status)) {
+    return res.json({ success: true, data: customerOrder(order), already_processed: true });
+  }
+
+  const isCash = payment_method === "cash";
+  const shop = await shopRepository.getById(order.shop_id);
+  const availability = getShopAvailability(shop);
+  if (!availability.available) return res.status(409).json({ success: false, message: availability.reason, code: 'SHOP_UNAVAILABLE' });
+  if (!isCash) return res.status(503).json({ success: false, message: 'Online payments are not configured yet. Choose pay at counter or connect a payment provider.' });
+  if (order.type === 'print' && (order.file_expired || !order.files?.length)) return res.status(410).json({ success: false, message: 'The uploaded document has expired. Please create a new order.' });
+  if (!shop?.settings?.accept_cash_at_counter) return res.status(400).json({ success: false, message: 'Pay at counter is disabled for this shop.' });
+
+  const updatedOrder = await orderRepository.update(id, {
+    status: "queued",
+    payment: {
+      method: payment_method,
+      status: "pay_at_counter",
+      transaction_id: transaction_id || `TXN_${Date.now()}`
+    }
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updatedOrder));
+    if (updatedOrder.type === 'print') {
+      io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updatedOrder));
+    }
+  }
+
+  return res.json({ success: true, data: customerOrder(updatedOrder) });
+});
+
+/**
+ * Customer Live Order Tracking
+ * GET /api/orders/:id/track
+ */
+router.get('/:id/track', verifyCustomerSession, async (req, res) => {
+  const { id } = req.params;
+  const order = await orderRepository.getById(id);
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+  if (!customerOwnsOrder(order, req.customer.id)) return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
+
+  const shop = await shopRepository.getById(order.shop_id);
+  return res.json({
+    success: true,
+    data: {
+      ...customerOrder(order),
+      shop_name: shop ? shop.name : 'Print Shop',
+      shop_phone: shop ? shop.phone : ''
+    }
+  });
+});
+
+/**
+ * Single Order Fetch
+ * GET /api/orders/:id
+ */
+router.get('/:id', verifyCustomerSession, async (req, res) => {
+  const order = await orderRepository.getById(req.params.id);
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+  if (!customerOwnsOrder(order, req.customer.id)) return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
+  return res.json({ success: true, data: customerOrder(order) });
+});
+
+/**
+ * Shop Orders List
+ * GET /api/orders/shop/:shop_id
+ */
+router.get('/shop/:shop_id', (req, res, next) => verifyShopSession(req, res, next, req.params.shop_id), async (req, res) => {
+  const orders = await orderRepository.getByShopId(req.params.shop_id);
+  return res.json({ success: true, data: orders.map(publicOrder) });
+});
+
+export default router;

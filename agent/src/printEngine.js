@@ -1,0 +1,275 @@
+import fs from 'fs';
+import path from 'path';
+import http from 'http';
+import https from 'https';
+import { spawn } from 'child_process';
+import { randomUUID } from 'crypto';
+import { PDFDocument } from 'pdf-lib';
+import { mapPrintSettingsToCli } from './capabilityMapper.js';
+import { preparePrintPdf } from './pdfLayout.js';
+
+/**
+ * Download a file from the server via private file grant URL
+ */
+export function downloadDocument(fileUrl, destPath, serverUrl = 'http://localhost:5000') {
+  return new Promise((resolve, reject) => {
+    const fullUrl = fileUrl.startsWith('http') ? fileUrl : `${serverUrl.replace(/\/+$/, '')}${fileUrl}`;
+    const client = fullUrl.startsWith('https') ? https : http;
+    let settled = false;
+
+    const fail = (error, response, stream) => {
+      if (settled) return;
+      settled = true;
+      response?.destroy();
+      stream?.destroy();
+      if (fs.existsSync(destPath)) {
+        try { fs.unlinkSync(destPath); } catch (_) {}
+      }
+      reject(error);
+    };
+
+    const stream = fs.createWriteStream(destPath);
+    const request = client.get(fullUrl, (response) => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        return fail(new Error(`Download failed with HTTP ${response.statusCode}`), response, stream);
+      }
+
+      const maxBytes = 100 * 1024 * 1024;
+      const contentLength = Number(response.headers['content-length'] || 0);
+      if (contentLength > maxBytes) {
+        return fail(new Error('Document exceeds maximum agent size limit (100 MB).'), response, stream);
+      }
+
+      let receivedBytes = 0;
+      response.on('data', chunk => {
+        receivedBytes += chunk.length;
+        if (receivedBytes > maxBytes) fail(new Error('Document exceeds maximum agent size limit (100 MB).'), response, stream);
+      });
+      response.pipe(stream);
+      stream.on('finish', () => {
+        stream.close(() => {
+          if (settled) return;
+          settled = true;
+          resolve(destPath);
+        });
+      });
+    });
+
+    request.setTimeout(60000, () => request.destroy(new Error('Document download timed out.')));
+    request.on('error', (err) => fail(err, null, stream));
+    stream.on('error', (err) => fail(err, null, stream));
+  });
+}
+
+/**
+ * Convert standard image files (JPG, PNG) to a single-page PDF if not already converted
+ */
+export async function ensurePrintablePdf(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.pdf') {
+    // Validate PDF header signature
+    const descriptor = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(5);
+    fs.readSync(descriptor, header, 0, 5, 0);
+    fs.closeSync(descriptor);
+    if (header.toString('ascii') !== '%PDF-') {
+      throw new Error('Downloaded document is not a valid PDF file.');
+    }
+    return filePath;
+  }
+
+  // If image, convert to PDF using pure JS pdf-lib
+  if (['.jpg', '.jpeg', '.png'].includes(ext)) {
+    const imageBytes = fs.readFileSync(filePath);
+    const pdfDoc = await PDFDocument.create();
+    let img = null;
+    if (ext === '.png') {
+      img = await pdfDoc.embedPng(imageBytes);
+    } else {
+      img = await pdfDoc.embedJpg(imageBytes);
+    }
+
+    const page = pdfDoc.addPage([img.width, img.height]);
+    page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
+    const pdfBytes = await pdfDoc.save();
+
+    const pdfPath = filePath.replace(/\.[^/.]+$/, '.pdf');
+    fs.writeFileSync(pdfPath, pdfBytes);
+    if (pdfPath !== filePath && fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch (_) {}
+    }
+    return pdfPath;
+  }
+
+  throw new Error(`Unsupported document extension for local printing: ${ext}`);
+}
+
+/**
+ * Print a PDF document using SumatraPDF
+ */
+export class PrintExecutionError extends Error {
+  constructor(message, { code = null, stdout = '', stderr = '', submitted = false, cause = null } = {}) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'PrintExecutionError';
+    this.code = code;
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.submitted = submitted;
+  }
+}
+
+function resolveExecutable(executable, pathExists = fs.existsSync) {
+  if (!executable || typeof executable !== 'string') throw new Error('SumatraPDF executable path is not configured.');
+  if (path.isAbsolute(executable) || executable.includes(path.sep) || executable.includes('/')) {
+    if (!pathExists(executable)) throw new Error(`SumatraPDF was not found at "${executable}".`);
+    return executable;
+  }
+  if (process.platform === 'win32' && /sumatrapdf(?:\.exe)?$/i.test(executable)) {
+    const installedCopies = [
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'SumatraPDF', 'SumatraPDF.exe')
+    ].filter(Boolean);
+    const installedCopy = installedCopies.find(candidate => pathExists(candidate));
+    if (installedCopy) return installedCopy;
+  }
+  const pathEntries = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const executableNames = process.platform === 'win32' && !/\.exe$/i.test(executable)
+    ? [executable, `${executable}.exe`]
+    : [executable];
+  for (const entry of pathEntries) {
+    for (const candidate of executableNames) {
+      const candidatePath = path.join(entry, candidate);
+      if (pathExists(candidatePath)) return candidatePath;
+    }
+  }
+  throw new Error(`SumatraPDF executable "${executable}" was not found on PATH. Install SumatraPDF or configure its full path.`);
+}
+
+const SUMATRA_EXIT_MESSAGES = {
+  2: 'SumatraPDF could not open the print file.',
+  3: 'The document does not allow printing.',
+  4: 'The selected printer does not exist.',
+  5: 'The printer driver or device reported a failure.',
+  6: 'Printing is disabled by Windows policy.'
+};
+
+export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
+  const {
+    sumatraPath = 'SumatraPDF.exe',
+    printerCapabilities = {},
+    printers = null,
+    mockSpooler = null,
+    timeout = 120000,
+    spawnProcess = spawn,
+    pathExists = fs.existsSync,
+    onSubmitted = () => {},
+    layoutApplied = false,
+    pageRangeApplied = false
+  } = options;
+
+  if (!fs.existsSync(filePath)) throw new Error(`Print file does not exist: ${filePath}`);
+  const descriptor = fs.openSync(filePath, 'r');
+  const header = Buffer.alloc(5);
+  try { fs.readSync(descriptor, header, 0, 5, 0); } finally { fs.closeSync(descriptor); }
+  if (header.toString('ascii') !== '%PDF-') throw new Error('Print engine accepts only validated PDF documents.');
+
+  const printerName = String(printConfig.printer_name || '').trim();
+  if (Array.isArray(printers) && !printers.some(printer => printer.name === printerName)) {
+    throw new Error(`Selected printer "${printerName || '(none)'}" is not installed.`);
+  }
+  if (Array.isArray(printers)) {
+    const selected = printers.find(printer => printer.name === printerName);
+    if (!selected || selected.is_online === false || selected.status?.state === 'offline' || selected.status?.state === 'error') {
+      throw new Error(`Selected printer "${printerName}" is offline or unavailable.`);
+    }
+  }
+  const mapping = mapPrintSettingsToCli(printConfig, printerCapabilities, { layoutApplied, pageRangeApplied });
+  if (typeof mockSpooler === 'function') {
+    return Promise.resolve(mockSpooler(filePath, printConfig, mapping)).then(result => ({
+      success: true, status: 'submitted', spoolerCompletion: 'not_observable', exitCode: 0,
+      stdout: '', stderr: '', warnings: mapping.warnings, mock: true, ...result
+    }));
+  }
+
+  let resolvedExecutable;
+  try { resolvedExecutable = resolveExecutable(sumatraPath, pathExists); }
+  catch (error) {
+    throw new PrintExecutionError(error.message, { code: 'SUMATRA_NOT_FOUND', submitted: false, cause: error });
+  }
+  const args = [...mapping.cliArgs, filePath];
+
+  return new Promise((resolve, reject) => {
+    let child;
+    let spawned = false;
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let timer = null;
+    const finish = (handler, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      handler(value);
+    };
+
+    try { child = spawnProcess(resolvedExecutable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) {
+      finish(reject, new PrintExecutionError(`Could not start SumatraPDF: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
+      return;
+    }
+    child.stdout?.setEncoding?.('utf8');
+    child.stderr?.setEncoding?.('utf8');
+    child.stdout?.on('data', chunk => { stdout += chunk; });
+    child.stderr?.on('data', chunk => { stderr += chunk; });
+    child.once('spawn', () => {
+      spawned = true;
+      onSubmitted({ printer: printerName, processStarted: true });
+    });
+    child.once('error', error => finish(reject, new PrintExecutionError(
+      error.code === 'ENOENT' ? `SumatraPDF executable "${resolvedExecutable}" could not be started.` : `Could not start SumatraPDF: ${error.message}`,
+      { code: error.code || 'SPAWN_FAILED', stdout, stderr, submitted: spawned, cause: error }
+    )));
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        finish(resolve, {
+          success: true, status: 'submitted', spoolerCompletion: 'not_observable', exitCode: code,
+          signal: signal || null, stdout, stderr, warnings: mapping.warnings, printer: printerName
+        });
+        return;
+      }
+      const message = SUMATRA_EXIT_MESSAGES[code] || `SumatraPDF exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
+      finish(reject, new PrintExecutionError(`${message}${stderr ? ` ${stderr.trim()}` : ''}`, {
+        code: code ?? signal ?? 'UNKNOWN_EXIT', stdout, stderr, submitted: spawned
+      }));
+    });
+
+    timer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch (_) { /* process may already have exited */ }
+      finish(reject, new PrintExecutionError(`SumatraPDF timed out after ${timeout} ms.`, {
+        code: 'TIMEOUT', stdout, stderr, submitted: spawned
+      }));
+    }, timeout);
+  });
+}
+
+/** Applies N-up/margins/custom scale in a temporary PDF, then invokes Sumatra. */
+export async function printPdfWithSettings(filePath, printConfig = {}, options = {}) {
+  const ext = path.extname(filePath);
+  const preparedPath = path.join(options.tempDirectory || path.dirname(filePath), `${path.basename(filePath, ext)}_${randomUUID()}_layout.pdf`);
+  let prepared;
+  try {
+    prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
+    return await executeSumatraPrint(prepared.path, printConfig, {
+      ...options,
+      layoutApplied: prepared.layoutApplied,
+      pageRangeApplied: prepared.pageRangeApplied
+    });
+  } finally {
+    if (prepared?.generated && fs.existsSync(prepared.path)) {
+      try { fs.unlinkSync(prepared.path); } catch (_) { /* best-effort cleanup of generated temporary output */ }
+    }
+  }
+}

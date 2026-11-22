@@ -1,0 +1,343 @@
+import React, { useState, useEffect } from 'react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { 
+  Printer, Store, User, Mail, Lock, Phone, 
+  ArrowRight, ShieldCheck, CheckCircle2, AlertCircle, ArrowLeft,
+  Eye, EyeOff, Sparkles
+} from 'lucide-react';
+
+export default function AuthPage({ mode: initialMode = 'login' }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [role, setRole] = useState(() => {
+    if (location.state?.from?.pathname?.startsWith('/customer') || location.search.includes('role=customer')) {
+      return 'customer';
+    }
+    return 'merchant';
+  });
+  const [mode, setMode] = useState(initialMode); // 'login' or 'register'
+  const isRegister = mode === 'register';
+
+  // Form State
+  const [form, setForm] = useState({ 
+    shop_name: '', 
+    owner_name: '', 
+    name: '',
+    email: '', 
+    phone: '', 
+    password: '' 
+  });
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setMode(initialMode);
+    setError('');
+  }, [initialMode]);
+
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      let endpoint = '';
+      let body = {};
+
+      if (role === 'merchant') {
+        endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
+        body = {
+          shop_name: form.shop_name,
+          owner_name: form.owner_name,
+          email: form.email,
+          phone: form.phone,
+          password: form.password
+        };
+      } else {
+        // Customer Auth
+        endpoint = isRegister ? '/api/auth/customer/register' : '/api/auth/customer/login';
+        body = isRegister
+          ? { name: form.name || form.owner_name, phone: form.phone || form.email, email: form.email, password: form.password }
+          : { identifier: form.phone || form.email, password: form.password };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Authentication failed. Please check your credentials.');
+      }
+
+      if (role === 'merchant') {
+        localStorage.setItem('printnest_admin_token', data.data.session_token);
+        localStorage.setItem('printqr_admin_token', data.data.session_token);
+        sessionStorage.setItem('printqr_admin_token', data.data.session_token);
+        localStorage.setItem('printniq_session', JSON.stringify(data.data));
+        navigate('/admin');
+      } else {
+        localStorage.setItem('printonlineqr_customer', JSON.stringify(data.data.customer));
+        localStorage.setItem('printonlineqr_customer_token', data.data.session_token);
+        const destination = location.state?.from?.pathname || '/customer/dashboard';
+        navigate(destination);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const update = (k) => (e) => setForm(prev => ({ ...prev, [k]: e.target.value }));
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 sm:px-6 lg:px-8 text-slate-900 selection:bg-blue-600 selection:text-white">
+      {/* Brand Header */}
+      <div className="sm:mx-auto sm:w-full sm:max-w-md text-center px-4">
+        <Link to="/" className="inline-flex items-center gap-2.5 mb-3 group">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform">
+            <Printer className="w-5 h-5" />
+          </div>
+          <span className="text-2xl font-black text-slate-900 tracking-tight">
+            Print<span className="text-blue-600">Nest</span>
+          </span>
+        </Link>
+        <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+          {role === 'merchant'
+            ? (isRegister ? 'Register Your Print Shop' : 'Merchant Admin Sign In')
+            : (isRegister ? 'Create Customer Account' : 'Customer Sign In')}
+        </h1>
+        <p className="mt-1 text-xs sm:text-sm font-medium text-slate-600">
+          {role === 'merchant'
+            ? (isRegister ? '3-Day Free Trial included. Automatic QR & desktop agent setup.' : 'Access your live queue, orders, pricing, and print agent.')
+            : (isRegister ? 'Save your print orders and download receipts anytime.' : 'Access your print jobs, order history, and receipts.')}
+        </p>
+      </div>
+
+      <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-md px-4">
+        <div className="bg-white py-8 px-6 sm:px-8 shadow-xl border border-slate-200/90 rounded-3xl">
+          {/* Account Type Selector (Merchant vs Customer) */}
+          <div className="flex items-center justify-center gap-2 mb-4 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => { setRole('merchant'); setError(''); }}
+              className={`flex-1 py-1.5 rounded-lg transition ${
+                role === 'merchant' ? 'bg-white text-blue-700 shadow-xs border border-slate-200' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Shop Merchant
+            </button>
+            <button
+              type="button"
+              onClick={() => { setRole('customer'); setError(''); }}
+              className={`flex-1 py-1.5 rounded-lg transition ${
+                role === 'customer' ? 'bg-white text-blue-700 shadow-xs border border-slate-200' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Print Customer
+            </button>
+          </div>
+
+          {/* Mode Selector Tabs (Sign In vs Register) */}
+          <div className="flex p-1 bg-slate-100 rounded-xl mb-6 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => { setMode('login'); setError(''); }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
+                mode === 'login'
+                  ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => { setMode('register'); setError(''); }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
+                mode === 'register'
+                  ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {role === 'merchant' ? 'Register Shop (Trial)' : 'Create Account'}
+            </button>
+          </div>
+
+          {error && (
+            <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2.5 text-xs text-red-700 font-bold">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={onSubmit} className="space-y-4">
+            {/* Merchant-only shop name */}
+            {isRegister && role === 'merchant' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
+                  Print Shop Name
+                </label>
+                <div className="relative">
+                  <Store className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Vinayaka Xerox &amp; Prints"
+                    value={form.shop_name}
+                    onChange={update('shop_name')}
+                    className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Name field for Register */}
+            {isRegister && (
+              <div>
+                <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
+                  {role === 'merchant' ? 'Owner Full Name' : 'Customer Name'}
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Nani Kumar"
+                    value={role === 'merchant' ? form.owner_name : form.name}
+                    onChange={update(role === 'merchant' ? 'owner_name' : 'name')}
+                    className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Email or Phone field */}
+            <div>
+              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
+                {role === 'merchant' ? 'Email Address' : 'Phone Number or Email'}
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={role === 'merchant' ? 'email' : 'text'}
+                  required
+                  placeholder={role === 'merchant' ? 'merchant@yourshop.com' : '9876543210 or email@domain.com'}
+                  value={form.email}
+                  onChange={update('email')}
+                  className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                />
+              </div>
+            </div>
+
+            {/* Merchant phone on register */}
+            {isRegister && role === 'merchant' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
+                  Mobile Phone (For WhatsApp Orders)
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="tel"
+                    placeholder="9876543210"
+                    value={form.phone}
+                    onChange={update('phone')}
+                    className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Password with Eye Toggle */}
+            <div>
+              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  placeholder="••••••••"
+                  value={form.password}
+                  onChange={update('password')}
+                  className="w-full pl-10 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                  tabIndex={-1}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm rounded-xl shadow-md flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer mt-2"
+            >
+              {loading ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <span>Authenticating...</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {role === 'merchant'
+                      ? (isRegister ? 'Start 3-Day Free Trial' : 'Sign In to Dashboard')
+                      : (isRegister ? 'Create Customer Account' : 'Sign In to PrintNest')}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </form>
+
+          {/* Bottom helper */}
+          <div className="mt-6 text-center pt-4 border-t border-slate-200 text-xs text-slate-600 font-medium">
+            {isRegister ? (
+              <span>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => { setMode('login'); setError(''); }}
+                  className="font-bold text-blue-700 hover:underline"
+                >
+                  Sign In
+                </button>
+              </span>
+            ) : (
+              <span>
+                Don't have an account yet?{' '}
+                <button
+                  type="button"
+                  onClick={() => { setMode('register'); setError(''); }}
+                  className="font-bold text-blue-700 hover:underline"
+                >
+                  Create one here
+                </button>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-5 text-center">
+          <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-700 transition">
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to PrintNest Home
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,265 @@
+import express from 'express';
+import multer from 'multer';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import crypto from 'crypto';
+import { PDFDocument } from 'pdf-lib';
+import { store, publicOrder } from '../data/store.js';
+import { createAgentJobPayload } from '../services/fileAccess.js';
+import { localFileStorage } from '../services/storage/localFileStorage.js';
+import { calculateOrderQuote } from './orders.js';
+
+const router = express.Router();
+
+// Upload to temporary bucket using localFileStorage
+const storage = multer.diskStorage({
+  destination(req, file, callback) {
+    callback(null, localFileStorage.directory('temporary'));
+  },
+  filename(req, file, callback) {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const uniqueName = `doc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+    callback(null, uniqueName);
+  }
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024, files: 20 },
+  fileFilter(req, file, callback) {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'];
+    if (allowed.includes(file.mimetype) || file.originalname.match(/\.(pdf|jpe?g|png)$/i)) {
+      return callback(null, true);
+    }
+    callback(new Error('Only PDF, JPG, JPEG and PNG files are allowed.'));
+  }
+});
+
+/**
+ * Convert image to PDF if necessary
+ */
+async function ensurePdf(filePath, originalName, mimeType) {
+  const ext = path.extname(originalName).toLowerCase();
+  if (ext === '.pdf') {
+    try {
+      const bytes = fs.readFileSync(filePath);
+      const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      return {
+        pdfPath: filePath,
+        pageCount: Math.max(1, pdf.getPageCount())
+      };
+    } catch (pdfErr) {
+      console.warn('[Jobs] pdf-lib could not parse catalog, using regex fallback:', pdfErr.message);
+      try {
+        const raw = fs.readFileSync(filePath, 'binary');
+        const matches = raw.match(/\/Type\s*\/Page[^s]/g);
+        const count = matches ? matches.length : 1;
+        return { pdfPath: filePath, pageCount: Math.max(1, count) };
+      } catch (_) {
+        return { pdfPath: filePath, pageCount: 1 };
+      }
+    }
+  }
+
+  const imageBytes = fs.readFileSync(filePath);
+  const pdfDoc = await PDFDocument.create();
+  let img;
+  if (mimeType === 'image/png' || ext === '.png') {
+    img = await pdfDoc.embedPng(imageBytes);
+  } else {
+    img = await pdfDoc.embedJpg(imageBytes);
+  }
+  const page = pdfDoc.addPage([img.width, img.height]);
+  page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
+  const pdfBytes = await pdfDoc.save();
+  const newPdfPath = filePath.replace(/\.[^/.]+$/, '') + '.pdf';
+  fs.writeFileSync(newPdfPath, pdfBytes);
+  if (newPdfPath !== filePath) {
+    try { fs.unlinkSync(filePath); } catch {}
+  }
+  return { pdfPath: newPdfPath, pageCount: 1 };
+}
+
+/**
+ * Legacy Document Upload Endpoint
+ * POST /api/jobs -> redirects into canonical temporary storage
+ */
+router.post('/jobs', upload.array('documents', 20), async (req, res) => {
+  try {
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({ success: false, message: 'No documents were uploaded.' });
+    }
+
+    const jobId = `JOB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const processedFiles = [];
+
+    for (const file of req.files) {
+      const { pdfPath, pageCount } = await ensurePdf(file.path, file.originalname, file.mimetype);
+      const storedFileName = path.basename(pdfPath);
+
+      processedFiles.push({
+        storedName: storedFileName,
+        originalName: file.originalname,
+        size: fs.statSync(pdfPath).size,
+        mimeType: 'application/pdf',
+        pages: pageCount
+      });
+    }
+
+    return res.json({
+      success: true,
+      jobId,
+      files: processedFiles
+    });
+  } catch (error) {
+    console.error('[Jobs] Upload error:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Error processing upload.' });
+  }
+});
+
+/**
+ * Legacy Pay-at-counter endpoint
+ * POST /api/payment/cash
+ */
+router.post('/payment/cash', (req, res) => {
+  return handleOrderSubmission(req, res, 'pay_at_counter');
+});
+
+/**
+ * Legacy Online confirmation endpoint
+ * POST /api/payment/confirm
+ */
+router.post('/payment/confirm', (req, res) => {
+  // Safe payment transition: online payments without real gateway are marked pending verification
+  return handleOrderSubmission(req, res, 'pending');
+});
+
+function handleOrderSubmission(req, res, paymentStatus) {
+  const {
+    shopId,
+    shopSlug,
+    jobId,
+    customer_name,
+    customer_phone,
+    paymentMethod,
+    files = []
+  } = req.body;
+
+  let shop = store.getShopById(shopId) || store.getShopBySlug(shopSlug) || store.getShopById('shop_smart_print');
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  if (shop.status === 'suspended' || ((shop.trial_days_left <= 0) && (shop.subscription_status !== 'active'))) {
+    return res.status(403).json({
+      success: false,
+      message: 'This shop cannot accept orders because its subscription or free trial has expired.'
+    });
+  }
+
+  // Authoritative server-side price calculation
+  const quote = calculateOrderQuote(shop, files);
+
+  // Promote files to processing bucket
+  const orderFiles = files.map((file, idx) => {
+    const storedName = path.basename(file.storedName || '');
+    let storageKey;
+    try {
+      storageKey = localFileStorage.promoteUpload(storedName);
+    } catch {
+      storageKey = `processing/${storedName}`;
+    }
+    const fullPath = localFileStorage.getPath(storageKey);
+    const checksum = fs.existsSync(fullPath) ? localFileStorage.checksumFile(fullPath) : null;
+
+    return {
+      stored_name: storedName,
+      original_name: file.originalName || `Document-${idx + 1}`,
+      storage_key: storageKey,
+      checksum_sha256: checksum,
+      pages: file.pages || 1,
+      settings: file.settings || {}
+    };
+  });
+
+  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const orderNumber = `PN-${orderId.split('-')[1] || Math.floor(1000 + Math.random() * 9000)}`;
+  const primarySettings = orderFiles[0]?.settings || {};
+
+  const isCash = paymentStatus === 'pay_at_counter' || paymentMethod === 'cash';
+  const effectivePaymentStatus = isCash ? 'pay_at_counter' : 'pending';
+
+  const newOrder = {
+    id: orderId,
+    order_number: orderNumber,
+    shop_id: shop.id,
+    customer_name: customer_name || 'Walk-in Customer',
+    customer_phone: customer_phone || '',
+    type: 'print',
+    files: orderFiles,
+    print_config: {
+      print_type: primarySettings.printType === 'xerox' ? 'xerox' : 'printer',
+      color_mode: primarySettings.color || 'bw',
+      sides: primarySettings.sides || 'single',
+      paper_size: primarySettings.paperSize || 'A4',
+      copies: primarySettings.copies || 1,
+      orientation: primarySettings.orientation || 'portrait'
+    },
+    pricing_breakdown: {
+      pages: quote.totalPages,
+      copies: quote.totalCopies,
+      total_amount: quote.total,
+      discount_amount: quote.discountAmount,
+      discount_percent: quote.discountPercent,
+      items: quote.items,
+      pricing_version: quote.pricing_version
+    },
+    payment: {
+      method: isCash ? 'cash' : 'upi',
+      status: effectivePaymentStatus
+    },
+    status: 'queued',
+    created_at: new Date().toISOString()
+  };
+
+  store.createOrder(newOrder);
+
+  // Broadcast WebSocket events to CORRECT rooms
+  const io = req.app.get('io');
+  if (io) {
+    // 1. Send live order event to merchant dashboard room
+    io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
+
+    // 2. If Cash-at-counter or Paid, send to Desktop Print Agent room
+    if (newOrder.payment.status === 'pay_at_counter' || newOrder.payment.status === 'paid') {
+      const payload = createAgentJobPayload(newOrder);
+      io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
+    }
+  }
+
+  return res.json({
+    success: true,
+    orderId,
+    orderNumber,
+    amount: quote.total,
+    totalPages: quote.totalPages,
+    status: 'queued',
+    paymentStatus: effectivePaymentStatus,
+    quote
+  });
+}
+
+/**
+ * Legacy agent file download redirecting through private storage
+ */
+router.get('/agent/jobs/:jobId/files/:storedName', (req, res) => {
+  const { storedName } = req.params;
+  const safeName = path.basename(storedName || '');
+  try {
+    const filePath = localFileStorage.resolveForRead(null, safeName);
+    res.sendFile(filePath);
+  } catch {
+    return res.status(404).json({ success: false, message: 'File not found on server.' });
+  }
+});
+
+export default router;
