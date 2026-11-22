@@ -76,7 +76,15 @@ export function createLocalFileStorage(root = localStorageRoot) {
       const target = key ? objectPath(key) : legacyPath(legacyName);
       try { fs.unlinkSync(target); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     },
-    reapTemporaryFiles({ olderThanMs = 60 * 60 * 1000, now = Date.now() } = {}) {
+    createSignedDownloadUrl(storageKey, expiresInSeconds = 1800) {
+      return `/api/files/download?key=${encodeURIComponent(storageKey)}`;
+    },
+    uploadBuffer(storageKey, buffer) {
+      const target = objectPath(storageKey);
+      fs.writeFileSync(target, buffer);
+      return { path: target };
+    },
+    reapTemporaryFiles({ olderThanMs = 30 * 60 * 1000, now = Date.now() } = {}) {
       let removed = 0;
       for (const name of fs.readdirSync(directories.temporary)) {
         if (!safeFileName.test(name)) continue;

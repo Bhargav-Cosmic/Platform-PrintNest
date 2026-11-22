@@ -1,18 +1,71 @@
 import { ICustomerRepository } from '../interfaces/ICustomerRepository.js';
+import { dbClient } from '../../database/dbClient.js';
 
 export class PostgresCustomerRepository extends ICustomerRepository {
   constructor() {
     super();
-    const dbUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
-    if (!dbUrl) {
-      throw new Error(
-        "[Database Configuration Error] DATABASE_MODE='postgres' requires a valid DATABASE_URL or SUPABASE_DB_URL in your .env file. For local testing without PostgreSQL, set DATABASE_MODE=local."
-      );
-    }
-    this.dbUrl = dbUrl;
   }
 
-  async get(phoneOrEmail) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async create(data) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async getAll() { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
+  async get(phoneOrEmail) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb
+        .from('customers')
+        .select('*')
+        .or(`phone.eq.${phoneOrEmail},email.eq.${phoneOrEmail}`)
+        .maybeSingle();
+      if (error) throw new Error(`[PostgresCustomerRepository] get failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query(
+      'SELECT * FROM customers WHERE phone = $1 OR email = $1 LIMIT 1',
+      [phoneOrEmail]
+    );
+    return res.rows[0] || null;
+  }
+
+  async create(customerData) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('customers').insert([customerData]).select().single();
+      if (error) throw new Error(`[PostgresCustomerRepository] create failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const fields = Object.keys(customerData);
+    const values = Object.values(customerData);
+    const placeholders = fields.map((_, i) => `$${i + 1}`).join(', ');
+    const query = `INSERT INTO customers (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
+    const res = await pool.query(query, values);
+    return res.rows[0];
+  }
+
+  async update(id, updates) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('customers').update(updates).eq('id', id).select().single();
+      if (error) throw new Error(`[PostgresCustomerRepository] update failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const fields = Object.keys(updates);
+    const values = Object.values(updates);
+    const setClause = fields.map((f, i) => `${f} = $${i + 1}`).join(', ');
+    const query = `UPDATE customers SET ${setClause}, updated_at = NOW() WHERE id = $${fields.length + 1} RETURNING *`;
+    const res = await pool.query(query, [...values, id]);
+    return res.rows[0] || null;
+  }
+
+  async getAll() {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('customers').select('*').order('created_at', { ascending: false });
+      if (error) throw new Error(`[PostgresCustomerRepository] getAll failed: ${error.message}`);
+      return data || [];
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query('SELECT * FROM customers ORDER BY created_at DESC');
+    return res.rows;
+  }
 }

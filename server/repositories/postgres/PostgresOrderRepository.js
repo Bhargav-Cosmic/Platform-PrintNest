@@ -1,10 +1,12 @@
 import { IOrderRepository } from '../interfaces/IOrderRepository.js';
+import { dbClient } from '../../database/dbClient.js';
 
 export class PostgresOrderRepository extends IOrderRepository {
   constructor() {
     super();
     const dbUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
-    if (!dbUrl) {
+    const isPlaceholder = (val) => !val || val.includes('<I_WILL_ADD') || val.includes('[YOUR-');
+    if (!dbUrl || isPlaceholder(dbUrl)) {
       throw new Error(
         "[Database Configuration Error] DATABASE_MODE='postgres' requires a valid DATABASE_URL or SUPABASE_DB_URL in your .env file. For local testing without PostgreSQL, set DATABASE_MODE=local."
       );
@@ -12,10 +14,90 @@ export class PostgresOrderRepository extends IOrderRepository {
     this.dbUrl = dbUrl;
   }
 
-  async getById(id) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async getByShopId(shopId) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async getByCustomer(phoneOrEmail) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async create(data) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async update(id, updates) { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
-  async getAll() { throw new Error('PostgreSQL adapter connection will be activated in the Database Migration Phase.'); }
+  async getById(id) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('orders').select('*').eq('id', id).maybeSingle();
+      if (error) throw new Error(`[PostgresOrderRepository] getById failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query('SELECT * FROM orders WHERE id = $1', [id]);
+    return res.rows[0] || null;
+  }
+
+  async getByShopId(shopId) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('orders').select('*').eq('shop_id', shopId).order('created_at', { ascending: false });
+      if (error) throw new Error(`[PostgresOrderRepository] getByShopId failed: ${error.message}`);
+      return data || [];
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query('SELECT * FROM orders WHERE shop_id = $1 ORDER BY created_at DESC', [shopId]);
+    return res.rows;
+  }
+
+  async getByCustomer(phoneOrEmail) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb
+        .from('orders')
+        .select('*')
+        .or(`customer_phone.eq.${phoneOrEmail},customer_email.eq.${phoneOrEmail}`)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(`[PostgresOrderRepository] getByCustomer failed: ${error.message}`);
+      return data || [];
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query(
+      'SELECT * FROM orders WHERE customer_phone = $1 OR customer_email = $1 ORDER BY created_at DESC',
+      [phoneOrEmail]
+    );
+    return res.rows;
+  }
+
+  async create(orderData) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('orders').insert([orderData]).select().single();
+      if (error) throw new Error(`[PostgresOrderRepository] create failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const fields = Object.keys(orderData);
+    const values = Object.values(orderData);
+    const placeholders = fields.map((_, i) => `$${i + 1}`).join(', ');
+    const query = `INSERT INTO orders (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
+    const res = await pool.query(query, values);
+    return res.rows[0];
+  }
+
+  async update(id, updates) {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('orders').update(updates).eq('id', id).select().single();
+      if (error) throw new Error(`[PostgresOrderRepository] update failed: ${error.message}`);
+      return data;
+    }
+    const pool = dbClient.getPool();
+    const fields = Object.keys(updates);
+    const values = Object.values(updates);
+    const setClause = fields.map((f, i) => `${f} = $${i + 1}`).join(', ');
+    const query = `UPDATE orders SET ${setClause}, updated_at = NOW() WHERE id = $${fields.length + 1} RETURNING *`;
+    const res = await pool.query(query, [...values, id]);
+    return res.rows[0] || null;
+  }
+
+  async getAll() {
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const { data, error } = await sb.from('orders').select('*').order('created_at', { ascending: false });
+      if (error) throw new Error(`[PostgresOrderRepository] getAll failed: ${error.message}`);
+      return data || [];
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query('SELECT * FROM orders ORDER BY created_at DESC');
+    return res.rows;
+  }
 }

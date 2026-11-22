@@ -10,4 +10,6 @@ export class IFileStorage {
   deleteObject(key, legacyName) { throw new Error('Not implemented'); }
   checksumFile(filePath) { throw new Error('Not implemented'); }
   reapTemporaryFiles(options) { throw new Error('Not implemented'); }
+  createSignedDownloadUrl(storageKey, expiresInSeconds) { throw new Error('Not implemented'); }
+  uploadBuffer(storageKey, buffer, contentType) { throw new Error('Not implemented'); }
 }
