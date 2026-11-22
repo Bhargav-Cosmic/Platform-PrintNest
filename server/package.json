@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "migrate:db": "node database/migrateJsonToPostgres.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.1",
