@@ -1,8 +1,7 @@
 services:
   - type: web
-    name: printnest-platform
+    name: printnest
     env: node
-    plan: starter
     buildCommand: npm --prefix client install && npm --prefix client run build && npm --prefix server install
     startCommand: node server/server.js
     envVars:
@@ -12,7 +11,3 @@ services:
         value: local
       - key: STORAGE_MODE
         value: local
-    disk:
-      name: printnest-disk
-      mountPath: /app/server/uploads
-      sizeGB: 10
