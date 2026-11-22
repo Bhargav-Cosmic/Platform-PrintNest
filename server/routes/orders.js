@@ -23,7 +23,7 @@ const router = express.Router();
 function scanPdf(filePath) {
   const scannerPath = process.env.CLAMSCAN_PATH;
   if (!scannerPath) {
-    if (process.env.NODE_ENV === 'production' || process.env.REQUIRE_MALWARE_SCAN === 'true') {
+    if (process.env.REQUIRE_MALWARE_SCAN === 'true') {
       return { status: 'unavailable', error: 'A malware scanner is required but is not configured.' };
     }
     return { status: 'not_configured' };

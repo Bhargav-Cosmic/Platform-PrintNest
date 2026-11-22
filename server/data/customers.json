@@ -2308,5 +2308,61 @@
     "name": "Phase3 Verified Customer",
     "phone": "9888877777",
     "email": "phase3@test.com"
+  },
+  {
+    "id": "cust_attacker_1795356351478",
+    "name": "Attacker Account",
+    "phone": "9900011122",
+    "email": "attacker@evil.local"
+  },
+  {
+    "id": "cust_A_1795356351504",
+    "name": "Alice Customer",
+    "phone": "9111111111",
+    "email": "alice@example.local"
+  },
+  {
+    "id": "cust_B_1795356351511",
+    "name": "Bob Customer",
+    "phone": "9222222222",
+    "email": "bob@example.local"
+  },
+  {
+    "id": "cust_NA_1795356351534",
+    "name": "Notif Customer A"
+  },
+  {
+    "id": "cust_NB_1795356351534",
+    "name": "Notif Customer B"
+  },
+  {
+    "id": "cust_auth_1795356351551",
+    "name": "Auth Test User",
+    "phone": "9333333333",
+    "email": "authtest_1795356351551@example.local",
+    "salt": "e1a62b5c220a9ce0231de7c45b5d630b",
+    "hash": "ef07735849c1618ee8be22211ba3563b2eafd2e6934bc841a656cb6e62e62523a0fd66a2609b0aa4d8acbe67239382811be263c0b4795ea906ed6b4f2e140efc"
+  },
+  {
+    "id": "cust_iso_1795356351703",
+    "name": "Iso Customer"
+  },
+  {
+    "id": "cust_1fa7e494",
+    "name": "Repository Test User",
+    "phone": "9839556947",
+    "created_at": "2026-11-22T14:05:54.226Z"
+  },
+  {
+    "id": "cust_phase3_test_123",
+    "name": "Phase3 Verified Customer",
+    "phone": "9888877777",
+    "email": "phase3@test.com"
+  },
+  {
+    "id": "cust_5548439a",
+    "name": "Repository Test User",
+    "phone": "9848347885",
+    "created_at": "2026-11-22T14:06:46.444Z"
   }
 ]
