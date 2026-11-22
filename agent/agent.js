@@ -4,7 +4,7 @@ import path from 'path';
 import os from 'os';
 import dotenv from 'dotenv';
 
-import { readProtectedToken, storeProtectedToken, pairAgent } from './src/security.js';
+import { readProtectedToken, storeProtectedToken, removeProtectedToken, pairAgent } from './src/security.js';
 import { discoverWindowsPrinters, findCompatiblePrinter } from './src/printerDiscovery.js';
 import { DurableJobQueue } from './src/jobQueue.js';
 import { downloadDocument, ensurePrintablePdf, printPdfWithSettings } from './src/printEngine.js';
@@ -126,6 +126,20 @@ const agentContext = {
     shopName = res.shop_name;
     setupSocket();
     return res;
+  },
+  async unpair() {
+    shopToken = '';
+    shopName = '';
+    config.shopToken = '';
+    removeProtectedToken();
+    saveConfig();
+    if (socket) {
+      try {
+        socket.removeAllListeners();
+        socket.disconnect();
+      } catch {}
+    }
+    return { success: true };
   },
   async setServerUrl(newUrl) {
     if (!newUrl || !String(newUrl).trim()) throw new Error('Provide a valid server URL');

@@ -323,7 +323,7 @@ export function calculateOrderQuoteDetails(filePricesOrFiles, shopPricing = null
 
   let calculatedTotal = Math.max(0, grossTotal - discountAmount + serviceCharge);
   let minOrderAdjustment = 0;
-  if (calculatedTotal < minOrderAmount) {
+  if (minOrderAmount > 0 && calculatedTotal < minOrderAmount) {
     minOrderAdjustment = Math.round((minOrderAmount - calculatedTotal) * 100) / 100;
     calculatedTotal = minOrderAmount;
   }

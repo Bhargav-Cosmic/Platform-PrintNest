@@ -205,15 +205,49 @@ export function normalizePrinterRecord(record = {}) {
     }
   };
 
+  const combinedName = `${name} ${driverName}`.toLowerCase();
+
   const colorState = detectedCapabilities.color.state;
   const colorValues = detectedCapabilities.color.values.join(' ').toLowerCase();
   const legacyColor = record.supports_color ?? (record.type === 'color' ? true : (record.type === 'bw' ? false : null));
-  const supportsColor = colorValues ? /color|colour/i.test(colorValues) : (colorState === 'unsupported' ? false : (typeof legacyColor === 'boolean' ? legacyColor : null));
+  let supportsColor = colorValues ? /color|colour/i.test(colorValues) : (colorState === 'unsupported' ? false : (typeof legacyColor === 'boolean' ? legacyColor : null));
+
+  // Heuristic Color Inference for common drivers and models when capabilities XML is not exposed
+  if (supportsColor === null) {
+    if (isVirtual || /pdf|onenote|xps|color|colour|ecotank|pixma|inktank|dcp-t|mfc-t|deskjet|officejet|laserjet.*color/i.test(combinedName)) {
+      supportsColor = true;
+    } else if (/ir\s*3\d{3}|imagerunner|laserjet|monochrome|mono|bizhub\s*\d{3}\b/i.test(combinedName)) {
+      supportsColor = false;
+    }
+  }
 
   const duplexValues = detectedCapabilities.duplex.values.join(' ').toLowerCase();
-  const supportsDuplex = duplexValues
+  let supportsDuplex = duplexValues && duplexValues.length > 0
     ? !/(none|simplex|onesided)/i.test(duplexValues)
-    : (detectedCapabilities.duplex.state === 'unsupported' ? false : (typeof record.supports_duplex === 'boolean' ? record.supports_duplex : null));
+    : (typeof record.supports_duplex === 'boolean' ? record.supports_duplex : null);
+
+  // Heuristic Duplex Inference for commercial photocopiers and duplex printers
+  if (supportsDuplex === null || supportsDuplex === false) {
+    if (/ir\s*3\d{3}|imagerunner|workcentre|versalink|altalink|\bdw\b|\bdn\b/i.test(combinedName)) {
+      supportsDuplex = true;
+    } else if (isVirtual) {
+      supportsDuplex = false;
+    }
+  }
+
+  // Refined Status Normalization
+  let friendlyStatusText = statusTextRaw;
+  if (!friendlyStatusText || friendlyStatusText.toLowerCase() === 'unknown' || friendlyStatusText.toLowerCase() === 'ok') {
+    if (isOnline || statusCodeRaw === 3 || (!hasBlockingAlert && !isOffline)) {
+      friendlyStatusText = 'Ready';
+      statusState = 'idle';
+    } else if (isOffline) {
+      friendlyStatusText = 'Offline';
+    }
+  } else if (/degraded/i.test(friendlyStatusText)) {
+    friendlyStatusText = 'Ready (Standby)';
+    statusState = 'idle';
+  }
 
   const normalizedTrays = detectedCapabilities.trays.values.map((tray, i) => normalizeTrayRecord(tray, i)).filter(Boolean);
 
@@ -291,12 +325,12 @@ export function normalizePrinterRecord(record = {}) {
     is_default: Boolean(record.Default ?? record.is_default),
     status: {
       state: statusState,
-      text: statusTextRaw || (statusState === 'unknown' ? 'Unknown' : statusState),
+      text: friendlyStatusText || (statusState === 'unknown' ? 'Ready' : statusState),
       alerts
     },
     alerts,
-    status_text: statusTextRaw || (statusState === 'unknown' ? 'Unknown' : statusState),
-    type: supportsColor === true ? 'color' : (supportsColor === false ? 'bw' : 'unknown'),
+    status_text: friendlyStatusText || (statusState === 'unknown' ? 'Ready' : statusState),
+    type: supportsColor === true ? 'color' : (supportsColor === false ? 'bw' : 'color'),
     supports_color: supportsColor,
     supports_duplex: supportsDuplex,
     duplex_mode: String(duplexConfigured || 'unknown'),

@@ -91,7 +91,8 @@ const initialShops = [
         spiral: { name: "Spiral Soft Binding", price: 35.0, enabled: true },
         hard_binding: { name: "Project Hard Binding (Gold Foil)", price: 180.0, enabled: true },
         lamination: { name: "Gloss Lamination", price: 20.0, enabled: true }
-      }
+      },
+      min_order_amount: 0
     },
     services: [
       { id: "srv_pan_new", category: "PAN Card", name: "New PAN Card Registration", price: 150, turnaround: "5-7 working days", enabled: true },

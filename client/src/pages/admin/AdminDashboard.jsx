@@ -1475,7 +1475,7 @@ export default function AdminDashboard() {
                         type="number"
                         min="0"
                         step="1"
-                        value={pricingData.pricing.services?.min_order_amount ?? pricingData.pricing.min_order_amount ?? 5.0}
+                        value={pricingData.pricing.services?.min_order_amount ?? pricingData.pricing.min_order_amount ?? 0}
                         onChange={(e) => {
                           const val = Math.max(0, Number(e.target.value));
                           setPricingData({
@@ -1490,7 +1490,7 @@ export default function AdminDashboard() {
                         className="bg-transparent text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
                       />
                     </div>
-                    <span className="text-[10px] text-slate-400">minimum cart total</span>
+                    <span className="text-[10px] text-slate-400">set to 0 for no minimum order</span>
                   </div>
 
                   <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">

@@ -68,7 +68,7 @@ export function getDefaultShopPricing() {
       hard_binding: { name: "Project Hard Binding (Gold Foil)", price: 180.0, enabled: true },
       lamination: { name: "Gloss Lamination", price: 20.0, enabled: true }
     },
-    min_order_amount: 5.0
+    min_order_amount: 0
   };
 }
 
@@ -633,10 +633,10 @@ export function calculateShopOrderQuote(shop = {}, files = []) {
 
   let calculatedTotal = Number((grossTotal - discountAmount + serviceCharge).toFixed(2));
 
-  // Minimum Order Amount Check
-  const minOrderAmount = Number(pricing.services?.min_order_amount ?? pricing.min_order_amount ?? settings.min_order_amount ?? 1.0);
+  // Minimum Order Amount Check (0 disables minimum order)
+  const minOrderAmount = Number(pricing.services?.min_order_amount ?? pricing.min_order_amount ?? settings.min_order_amount ?? 0);
   let minOrderAdjustment = 0;
-  if (calculatedTotal < minOrderAmount) {
+  if (minOrderAmount > 0 && calculatedTotal < minOrderAmount) {
     minOrderAdjustment = Number((minOrderAmount - calculatedTotal).toFixed(2));
     calculatedTotal = minOrderAmount;
   }
