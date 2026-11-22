@@ -80,40 +80,59 @@ export async function migrateJsonToPostgres() {
       console.log('[Migration] Shops migrated successfully.');
     }
 
-    // 2. Migrate Customers
+    // 2. Migrate Customers (deduplicating by phone)
     const customersPath = path.join(serverRoot, 'data/customers.json');
     if (fs.existsSync(customersPath)) {
       const customers = JSON.parse(fs.readFileSync(customersPath, 'utf8'));
-      console.log(`[Migration] Migrating ${customers.length} customers...`);
+      console.log(`[Migration] Processing ${customers.length} customer records...`);
+      const seenPhones = new Set();
+      let customerMigratedCount = 0;
+
       for (const cust of customers) {
+        const phone = (cust.phone || '').trim();
+        if (!phone || seenPhones.has(phone)) continue;
+        seenPhones.add(phone);
+
+        const custId = cust.id || `cust_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         await client.query(`
           INSERT INTO customers (
             id, name, phone, email, password_hash, preferences, created_at, updated_at
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          ON CONFLICT (id) DO UPDATE SET
+          ON CONFLICT (phone) DO UPDATE SET
             name = EXCLUDED.name,
             email = EXCLUDED.email,
             updated_at = NOW();
         `, [
-          cust.id,
+          custId,
           cust.name || 'Customer',
-          cust.phone,
+          phone,
           cust.email || null,
           cust.hash || cust.password_hash || 'migrated_hash',
           JSON.stringify(cust.preferences || {}),
           cust.created_at || new Date().toISOString(),
           cust.updated_at || new Date().toISOString()
         ]);
+        customerMigratedCount++;
       }
-      console.log('[Migration] Customers migrated successfully.');
+      console.log(`[Migration] ${customerMigratedCount} unique customers migrated successfully.`);
     }
 
     // 3. Migrate Orders
     const ordersPath = path.join(serverRoot, 'data/orders.json');
     if (fs.existsSync(ordersPath)) {
       const orders = JSON.parse(fs.readFileSync(ordersPath, 'utf8'));
+      const validShopsRes = await client.query('SELECT id FROM shops');
+      const validShopIds = new Set(validShopsRes.rows.map(r => r.id));
+
       console.log(`[Migration] Migrating ${orders.length} orders...`);
+      let ordersMigratedCount = 0;
+
       for (const order of orders) {
+        let shopId = order.shop_id;
+        if (!validShopIds.has(shopId)) {
+          shopId = 'shop_smart_print';
+        }
+
         await client.query(`
           INSERT INTO orders (
             id, shop_id, customer_id, customer_name, customer_phone, customer_email,
@@ -126,8 +145,8 @@ export async function migrateJsonToPostgres() {
             updated_at = NOW();
         `, [
           order.id,
-          order.shop_id || 'shop_smart_print',
-          order.customer_id || null,
+          shopId,
+          null, // avoid foreign key mismatch if guest customer ID not in customers table
           order.customer_name || 'Guest',
           order.customer_phone || null,
           order.customer_email || null,
@@ -142,8 +161,9 @@ export async function migrateJsonToPostgres() {
           order.created_at || new Date().toISOString(),
           order.updated_at || new Date().toISOString()
         ]);
+        ordersMigratedCount++;
       }
-      console.log('[Migration] Orders migrated successfully.');
+      console.log(`[Migration] ${ordersMigratedCount} orders migrated successfully.`);
     }
 
     console.log('[Migration] All data migrated successfully to Supabase PostgreSQL!');
@@ -153,7 +173,7 @@ export async function migrateJsonToPostgres() {
   }
 }
 
-// Allow running from command line: node server/database/migrateJsonToPostgres.js
+// Allow running from command line
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   migrateJsonToPostgres().catch(err => {
     console.error('[Migration Error]', err);

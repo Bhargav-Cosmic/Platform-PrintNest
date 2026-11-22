@@ -33,12 +33,7 @@ ON CONFLICT (id) DO UPDATE SET
     allowed_mime_types = EXCLUDED.allowed_mime_types;
 
 -- ------------------------------------------------------------------------------
--- 2. ENSURE RLS IS ENABLED ON STORAGE.OBJECTS
--- ------------------------------------------------------------------------------
-ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
-
--- ------------------------------------------------------------------------------
--- 3. POLICIES FOR STORAGE OBJECTS
+-- 2. POLICIES FOR STORAGE OBJECTS (RLS is enabled by default in Supabase Storage)
 -- ------------------------------------------------------------------------------
 
 -- Service Role Policy: Backend API has full control over all files

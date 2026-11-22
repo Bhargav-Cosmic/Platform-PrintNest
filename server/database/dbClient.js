@@ -1,35 +1,45 @@
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config();
 
 const { Pool } = pg;
 
 export class DatabaseClient {
   constructor() {
+    this.pool = null;
+    this.supabaseClient = null;
+    this._ensureInit();
+  }
+
+  _ensureInit() {
     this.mode = (process.env.DATABASE_MODE || 'local').toLowerCase().trim();
     this.supabaseUrl = process.env.SUPABASE_URL;
     this.supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
     this.databaseUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
-    this.pool = null;
-    this.supabaseClient = null;
 
-    if (this.mode === 'postgres' || this.mode === 'supabase') {
-      this._init();
+    if (this.mode !== 'postgres' && this.mode !== 'supabase') {
+      return;
     }
-  }
 
-  _init() {
     const isPlaceholder = (val) => !val || val.includes('<I_WILL_ADD') || val.includes('[YOUR-DATABASE-PASSWORD]');
 
-    if (this.databaseUrl && !isPlaceholder(this.databaseUrl)) {
+    if (!this.pool && this.databaseUrl && !isPlaceholder(this.databaseUrl)) {
       this.pool = new Pool({
         connectionString: this.databaseUrl,
         ssl: { rejectUnauthorized: false },
-        connectionTimeoutMillis: 5000,
-        idleTimeoutMillis: 10000
+        connectionTimeoutMillis: 10000,
+        idleTimeoutMillis: 30000
       });
     }
 
-    if (this.supabaseUrl && this.supabaseKey && !isPlaceholder(this.supabaseUrl) && !isPlaceholder(this.supabaseKey)) {
+    if (!this.supabaseClient && this.supabaseUrl && this.supabaseKey && !isPlaceholder(this.supabaseUrl) && !isPlaceholder(this.supabaseKey)) {
       this.supabaseClient = createClient(this.supabaseUrl, this.supabaseKey, {
         auth: { persistSession: false, autoRefreshToken: false }
       });
@@ -48,22 +58,17 @@ export class DatabaseClient {
   }
 
   getSupabase() {
-    if (!this.supabaseClient) {
-      if (this.mode === 'local') return null;
-      throw new Error('[Database Client] Supabase client is not initialized. Ensure SUPABASE_URL and SUPABASE_SECRET_KEY are set.');
-    }
+    this._ensureInit();
     return this.supabaseClient;
   }
 
   getPool() {
-    if (!this.pool) {
-      if (this.mode === 'local') return null;
-      throw new Error('[Database Client] PostgreSQL pool is not initialized. Ensure DATABASE_URL is set.');
-    }
+    this._ensureInit();
     return this.pool;
   }
 
   async query(text, params = []) {
+    this._ensureInit();
     if (this.pool) {
       return this.pool.query(text, params);
     }
@@ -71,6 +76,7 @@ export class DatabaseClient {
   }
 
   async validateConnection() {
+    this._ensureInit();
     if (this.mode === 'local') {
       return { status: 'healthy', mode: 'local', message: 'Local JSON storage active.' };
     }

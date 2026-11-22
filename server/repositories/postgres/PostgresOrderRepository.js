@@ -1,6 +1,23 @@
 import { IOrderRepository } from '../interfaces/IOrderRepository.js';
 import { dbClient } from '../../database/dbClient.js';
 
+const VALID_ORDER_COLUMNS = new Set([
+  'id', 'order_number', 'shop_id', 'customer_id', 'customer_name', 'customer_phone',
+  'customer_email', 'type', 'status', 'payment', 'files', 'summary', 'pickup_code',
+  'notes', 'file_expired', 'print_config', 'pricing_breakdown', 'pricing_snapshot',
+  'pricing_version', 'created_at', 'updated_at'
+]);
+
+function sanitizeOrderPayload(payload) {
+  const sanitized = {};
+  for (const [key, val] of Object.entries(payload)) {
+    if (VALID_ORDER_COLUMNS.has(key)) {
+      sanitized[key] = val;
+    }
+  }
+  return sanitized;
+}
+
 export class PostgresOrderRepository extends IOrderRepository {
   constructor() {
     super();
@@ -58,15 +75,16 @@ export class PostgresOrderRepository extends IOrderRepository {
   }
 
   async create(orderData) {
+    const payload = sanitizeOrderPayload(orderData);
     const sb = dbClient.supabaseClient;
     if (sb) {
-      const { data, error } = await sb.from('orders').insert([orderData]).select().single();
+      const { data, error } = await sb.from('orders').insert([payload]).select().single();
       if (error) throw new Error(`[PostgresOrderRepository] create failed: ${error.message}`);
       return data;
     }
     const pool = dbClient.getPool();
-    const fields = Object.keys(orderData);
-    const values = Object.values(orderData);
+    const fields = Object.keys(payload);
+    const values = Object.values(payload);
     const placeholders = fields.map((_, i) => `$${i + 1}`).join(', ');
     const query = `INSERT INTO orders (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
     const res = await pool.query(query, values);
@@ -74,15 +92,16 @@ export class PostgresOrderRepository extends IOrderRepository {
   }
 
   async update(id, updates) {
+    const payload = sanitizeOrderPayload(updates);
     const sb = dbClient.supabaseClient;
     if (sb) {
-      const { data, error } = await sb.from('orders').update(updates).eq('id', id).select().single();
+      const { data, error } = await sb.from('orders').update(payload).eq('id', id).select().single();
       if (error) throw new Error(`[PostgresOrderRepository] update failed: ${error.message}`);
       return data;
     }
     const pool = dbClient.getPool();
-    const fields = Object.keys(updates);
-    const values = Object.values(updates);
+    const fields = Object.keys(payload);
+    const values = Object.values(payload);
     const setClause = fields.map((f, i) => `${f} = $${i + 1}`).join(', ');
     const query = `UPDATE orders SET ${setClause}, updated_at = NOW() WHERE id = $${fields.length + 1} RETURNING *`;
     const res = await pool.query(query, [...values, id]);

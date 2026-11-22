@@ -1,6 +1,22 @@
 import { IShopRepository } from '../interfaces/IShopRepository.js';
 import { dbClient } from '../../database/dbClient.js';
 
+const VALID_SHOP_COLUMNS = new Set([
+  'id', 'name', 'slug', 'owner_name', 'email', 'phone', 'address', 'city', 'state', 'pincode',
+  'status', 'pricing_version', 'subscription_plan', 'subscription_status', 'trial_days_left',
+  'agent_token', 'agent_status', 'settings', 'pricing', 'services', 'created_at', 'updated_at'
+]);
+
+function sanitizeShopPayload(payload) {
+  const sanitized = {};
+  for (const [key, val] of Object.entries(payload)) {
+    if (VALID_SHOP_COLUMNS.has(key)) {
+      sanitized[key] = val;
+    }
+  }
+  return sanitized;
+}
+
 export class PostgresShopRepository extends IShopRepository {
   constructor() {
     super();
@@ -63,15 +79,16 @@ export class PostgresShopRepository extends IShopRepository {
   }
 
   async create(shopData) {
+    const payload = sanitizeShopPayload(shopData);
     const sb = dbClient.supabaseClient;
     if (sb) {
-      const { data, error } = await sb.from('shops').insert([shopData]).select().single();
+      const { data, error } = await sb.from('shops').insert([payload]).select().single();
       if (error) throw new Error(`[PostgresShopRepository] create failed: ${error.message}`);
       return data;
     }
     const pool = dbClient.getPool();
-    const fields = Object.keys(shopData);
-    const values = Object.values(shopData);
+    const fields = Object.keys(payload);
+    const values = Object.values(payload);
     const placeholders = fields.map((_, i) => `$${i + 1}`).join(', ');
     const query = `INSERT INTO shops (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`;
     const res = await pool.query(query, values);
@@ -79,15 +96,16 @@ export class PostgresShopRepository extends IShopRepository {
   }
 
   async update(id, updates) {
+    const payload = sanitizeShopPayload(updates);
     const sb = dbClient.supabaseClient;
     if (sb) {
-      const { data, error } = await sb.from('shops').update(updates).eq('id', id).select().single();
+      const { data, error } = await sb.from('shops').update(payload).eq('id', id).select().single();
       if (error) throw new Error(`[PostgresShopRepository] update failed: ${error.message}`);
       return data;
     }
     const pool = dbClient.getPool();
-    const fields = Object.keys(updates);
-    const values = Object.values(updates);
+    const fields = Object.keys(payload);
+    const values = Object.values(payload);
     const setClause = fields.map((f, i) => `${f} = $${i + 1}`).join(', ');
     const query = `UPDATE shops SET ${setClause}, updated_at = NOW() WHERE id = $${fields.length + 1} RETURNING *`;
     const res = await pool.query(query, [...values, id]);

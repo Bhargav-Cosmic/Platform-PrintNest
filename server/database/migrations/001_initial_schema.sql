@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS customers (
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(64) UNIQUE NOT NULL,
     email VARCHAR(255) UNIQUE,
-    password_hash VARCHAR(255) NOT NULL,
+    password_hash VARCHAR(255),
     avatar_url TEXT,
     preferences JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -94,6 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_customer_sessions_expires_at ON customer_sessions
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS orders (
     id VARCHAR(64) PRIMARY KEY,
+    order_number VARCHAR(64),
     shop_id VARCHAR(64) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
     customer_id VARCHAR(64) REFERENCES customers(id) ON DELETE SET NULL,
     customer_name VARCHAR(255) NOT NULL,
@@ -107,6 +108,10 @@ CREATE TABLE IF NOT EXISTS orders (
     pickup_code VARCHAR(32),
     notes TEXT,
     file_expired BOOLEAN NOT NULL DEFAULT FALSE,
+    print_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pricing_breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pricing_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    pricing_version INT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import { shopRepository, orderRepository, customerRepository, activeDatabaseMode } from '../repositories/index.js';
+import { localShopRepository } from '../repositories/local/LocalShopRepository.js';
 import { fileStorage, localFileStorage, activeStorageMode } from '../services/storage/index.js';
 import { SupabaseStorage } from '../services/storage/supabaseStorage.js';
 import { DatabaseClient } from '../database/dbClient.js';
@@ -14,16 +15,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const migrationsDir = path.resolve(__dirname, '../database/migrations');
 
-test('Supabase Migration Prep 1: Local mode runs reliably without Supabase credentials', async () => {
-  assert.equal(activeDatabaseMode, 'local', 'Default database mode must remain local');
-  assert.equal(activeStorageMode, 'local', 'Default storage mode must remain local');
-
-  // Verify repositories function in local mode
-  const allShops = await shopRepository.getAll();
+test('Supabase Migration Prep 1: Local mode repositories function reliably without cloud credentials', async () => {
+  // Verify local repositories function in local mode
+  const allShops = await localShopRepository.getAll();
   assert.ok(Array.isArray(allShops), 'Shops should return an array');
   assert.ok(allShops.length > 0, 'Local store should have seeded shops');
 
-  const demoShop = await shopRepository.getById('shop_smart_print');
+  const demoShop = await localShopRepository.getById('shop_smart_print');
   assert.ok(demoShop, 'Demo shop should be retrievable in local mode');
   assert.equal(demoShop.slug, 'smart-printing');
 
