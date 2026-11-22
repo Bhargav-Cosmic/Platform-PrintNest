@@ -603,7 +603,7 @@ export default function PrinterAndAgentSetup({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-0.5">
-                    Current Agent Target: <code className="font-mono text-blue-900 bg-white px-1.5 py-0.5 rounded border border-blue-100">{localAgentInfo?.server_url || 'http://localhost:5000'}</code>
+                    Current Agent Target: <code className="font-mono text-blue-900 bg-white px-1.5 py-0.5 rounded border border-blue-100">{localAgentInfo?.server_url || (typeof window !== 'undefined' ? window.location.origin : 'https://printnest-a56o.onrender.com')}</code>
                     {localAgentInfo?.connected ? ' · Live Connected' : ' · Ready for Cloud Pairing'}
                   </p>
                 </div>

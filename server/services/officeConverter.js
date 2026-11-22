@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import { execFileSync } from 'child_process';

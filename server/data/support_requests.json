@@ -1,5 +1,17 @@
 [
   {
+    "id": "TKT-MWRY6RSM-7273",
+    "customer_id": "cust_NA_1795358654496",
+    "customer_name": "Customer",
+    "customer_phone": "",
+    "customer_email": "",
+    "order_id": null,
+    "subject": "Paper Query",
+    "message": "Private query from Alice",
+    "status": "open",
+    "created_at": "2026-11-22T14:44:14.518Z"
+  },
+  {
     "id": "TKT-MWRWTET5-6668",
     "customer_id": "cust_NA_1795356351534",
     "customer_name": "Customer",

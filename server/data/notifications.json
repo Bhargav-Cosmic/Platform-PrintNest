@@ -1,5 +1,93 @@
 [
   {
+    "id": "notif_1795358664544_u601f",
+    "customer_id": "",
+    "customer_phone": "",
+    "order_id": "ORD-MWRY6ZIX-7421",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-5881 has been submitted to Smart Printing & Xerox.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:44:24.544Z"
+  },
+  {
+    "id": "notif_1795358664519_4wjad",
+    "customer_id": "",
+    "customer_phone": "",
+    "order_id": "ORD-MWRY6ZI3-1026",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-1789 has been submitted to Smart Printing & Xerox.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:44:24.519Z"
+  },
+  {
+    "id": "notif_1795358660491_plpgk",
+    "customer_id": "cust_alpha_id",
+    "customer_phone": "9222222221",
+    "order_id": "ORD-CUST-A-1795358660340",
+    "title": "Payment Confirmed",
+    "message": "Payment of ₹40 has been confirmed at Smart Printing & Xerox.",
+    "type": "payment",
+    "read": false,
+    "created_at": "2026-11-22T14:44:20.491Z"
+  },
+  {
+    "id": "notif_1795358660423_vj5uz",
+    "customer_id": "cust_alpha_id",
+    "customer_phone": "9222222221",
+    "order_id": "ORD-CUST-A-1795358660340",
+    "title": "Printing Started",
+    "message": "Your print order #201 is now printing.",
+    "type": "order_status",
+    "read": false,
+    "created_at": "2026-11-22T14:44:20.423Z"
+  },
+  {
+    "id": "notif_1795358660323_kz3k2",
+    "customer_id": "",
+    "customer_phone": "9111111111",
+    "order_id": "ORD-MWRY6W9M-7683",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-1823 has been submitted to Shop Alpha.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:44:20.323Z"
+  },
+  {
+    "id": "notif_1795357679795_0wtqh",
+    "customer_id": "",
+    "customer_phone": "",
+    "order_id": "ORD-MWRXLVOV-3777",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-4480 has been submitted to Historical Shop.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:27:59.795Z"
+  },
+  {
+    "id": "notif_1795357679776_w2tl6",
+    "customer_id": "",
+    "customer_phone": "",
+    "order_id": "ORD-MWRXLVO8-1733",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-1185 has been submitted to Historical Shop.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:27:59.776Z"
+  },
+  {
+    "id": "notif_1795357679751_0ys48",
+    "customer_id": "",
+    "customer_phone": "",
+    "order_id": "ORD-MWRXLVNN-2242",
+    "title": "Order Placed Successfully",
+    "message": "Your print order #PN-4894 has been submitted to Security Shop.",
+    "type": "order_created",
+    "read": false,
+    "created_at": "2026-11-22T14:27:59.751Z"
+  },
+  {
     "id": "notif_1795356406473_7fe0o",
     "customer_id": "",
     "customer_phone": "",
