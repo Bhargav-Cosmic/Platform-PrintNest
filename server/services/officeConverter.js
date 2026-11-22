@@ -418,13 +418,18 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
 
   // 1. First priority: High-Fidelity LibreOffice headless conversion
   if (LIBREOFFICE_BIN) {
+    const userProfileDir = path.join(os.tmpdir(), `libreoffice_profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     try {
       execFileSync(LIBREOFFICE_BIN, [
         '--headless',
+        '--norestore',
+        '--nodefault',
+        '--nolockcheck',
+        `-env:UserInstallation=file://${userProfileDir.replace(/\\/g, '/')}`,
         '--convert-to', 'pdf',
         filePath,
         '--outdir', outputDir
-      ], { timeout: 30000, stdio: 'pipe' });
+      ], { timeout: 35000, stdio: 'pipe' });
 
       const baseName = path.basename(filePath, path.extname(filePath));
       let generatedPdf = path.join(outputDir, `${baseName}.pdf`);
@@ -452,6 +457,10 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
       }
     } catch (libreErr) {
       console.warn(`[OfficeConverter] LibreOffice conversion error for ${originalName}, falling back to built-in converter:`, libreErr.message);
+    } finally {
+      if (fs.existsSync(userProfileDir)) {
+        try { fs.rmSync(userProfileDir, { recursive: true, force: true }); } catch (_) {}
+      }
     }
   }
 

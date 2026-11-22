@@ -1,5 +1,5 @@
-# Multi-stage production Dockerfile for PrintNest Platform
-FROM node:20-alpine AS builder
+# Multi-stage production Dockerfile for PrintNest Platform with Headless LibreOffice
+FROM node:20-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -10,12 +10,23 @@ RUN cd client && npm ci
 COPY client/ ./client/
 RUN cd client && npm run build
 
-# 2. Production Runner
-FROM node:20-alpine AS runner
+# 2. Production Runner with Headless LibreOffice for Universal Office Conversion
+FROM node:20-bookworm-slim AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=5000
+ENV LIBREOFFICE_PATH=/usr/bin/soffice
+
+# Install LibreOffice & Microsoft-compatible fonts for 1:1 Word, Excel, and PPT rendering
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice \
+    libreoffice-writer \
+    libreoffice-calc \
+    libreoffice-impress \
+    fonts-liberation \
+    fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
 
 # Install server dependencies
 COPY server/package*.json ./server/
