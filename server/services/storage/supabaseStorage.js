@@ -3,6 +3,11 @@ import { createClient } from '@supabase/supabase-js';
 import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import WebSocket from 'ws';
+
+if (typeof globalThis.WebSocket === 'undefined') {
+  globalThis.WebSocket = WebSocket;
+}
 
 export class SupabaseStorage extends IFileStorage {
   constructor(options = {}) {
@@ -21,7 +26,8 @@ export class SupabaseStorage extends IFileStorage {
 
     if (this.url && this.key && !isPlaceholder(this.url) && !isPlaceholder(this.key)) {
       this.client = createClient(this.url, this.key, {
-        auth: { persistSession: false, autoRefreshToken: false }
+        auth: { persistSession: false, autoRefreshToken: false },
+        realtime: { websocket: WebSocket }
       });
     } else {
       this.client = null;

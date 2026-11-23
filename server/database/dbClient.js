@@ -3,6 +3,11 @@ import pg from 'pg';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import WebSocket from 'ws';
+
+if (typeof globalThis.WebSocket === 'undefined') {
+  globalThis.WebSocket = WebSocket;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,7 +46,8 @@ export class DatabaseClient {
 
     if (!this.supabaseClient && this.supabaseUrl && this.supabaseKey && !isPlaceholder(this.supabaseUrl) && !isPlaceholder(this.supabaseKey)) {
       this.supabaseClient = createClient(this.supabaseUrl, this.supabaseKey, {
-        auth: { persistSession: false, autoRefreshToken: false }
+        auth: { persistSession: false, autoRefreshToken: false },
+        realtime: { websocket: WebSocket }
       });
     }
 

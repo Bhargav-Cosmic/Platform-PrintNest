@@ -1,5 +1,5 @@
 # Multi-stage production Dockerfile for PrintNest Platform with Headless LibreOffice
-FROM node:20-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ COPY client/ ./client/
 RUN cd client && npm run build
 
 # 2. Production Runner with Headless LibreOffice for Universal Office Conversion
-FROM node:20-bookworm-slim AS runner
+FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
