@@ -12,6 +12,7 @@ import { rateLimit } from '../middleware/rateLimit.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { validatePrintOptions, calculateShopOrderQuote, normalizeAndValidatePrintSettings, SUPPORTED_NUP_VALUES } from '../services/printOptions.js';
 import { localFileStorage, localStorageRoot } from '../services/storage/localFileStorage.js';
+import { fileStorage, activeStorageMode } from '../services/storage/index.js';
 import { shopRepository, orderRepository, customerRepository } from '../repositories/index.js';
 import { isOfficeDocument, convertOfficeDocumentToPdf } from '../services/officeConverter.js';
 import { findCustomerSession, verifyCustomerSession, verifyShopSession } from './auth.js';
@@ -58,16 +59,17 @@ const storage = multer.diskStorage({
 function fileFilter(req, file, callback) {
   const ext = path.extname(file.originalname).toLowerCase();
   const allowed = [
-    '.pdf', '.jpg', '.jpeg', '.png', '.webp',
+    '.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp',
     '.doc', '.docx', '.dot', '.dotx', '.docm',
     '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx',
     '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx',
-    '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv'
+    '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv', '.md', '.json', '.xml', '.log'
   ];
-  if (allowed.includes(ext) || isOfficeDocument(file.originalname, file.mimetype) || ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+  const mime = String(file.mimetype || '').toLowerCase();
+  if (allowed.includes(ext) || isOfficeDocument(file.originalname, mime) || mime.startsWith('image/') || mime === 'application/pdf') {
     return callback(null, true);
   }
-  callback(new Error('Only PDF, Word, Excel, PowerPoint, Text, and Images (JPG, PNG) are currently supported.'));
+  callback(new Error('Unsupported file format. Upload PDF, Word, Excel, PowerPoint, OpenDocument, Text/CSV, or Image files.'));
 }
 
 const upload = multer({
@@ -457,7 +459,7 @@ router.get('/preview/:storedName', (req, res) => {
 router.post('/quote', async (req, res) => {
   try {
     const { shopId, shopSlug, files } = req.body;
-    const shop = (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || (await shopRepository.getById('shop_smart_print'));
+    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
 
     if (!shop) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -522,7 +524,7 @@ export async function handleCanonicalOrderCreation(req, res) {
     const finalCustomerEmail = authenticatedCustomer ? (authenticatedCustomer.email || customer_email || '') : (customer_email || '');
     const finalCustomerName = customer_name || (authenticatedCustomer ? authenticatedCustomer.name : 'Walk-in Customer');
 
-    const shop = (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || (await shopRepository.getById('shop_smart_print'));
+    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
     if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
     // Shop availability and trial check
@@ -531,6 +533,17 @@ export async function handleCanonicalOrderCreation(req, res) {
     }
     if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
       return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please subscribe to continue.' });
+    }
+
+    // Monthly order quota enforcement based on subscription plan
+    const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
+    if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
+      return res.status(403).json({
+        success: false,
+        message: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
+      });
     }
 
     const productsInput = req.body.products || req.body.product_items || req.body.items || [];
@@ -579,6 +592,14 @@ export async function handleCanonicalOrderCreation(req, res) {
 
         const filePath = localFileStorage.getPath(storageKey);
         const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
+
+        if (activeStorageMode === 'supabase' && fs.existsSync(filePath)) {
+          try {
+            await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
+          } catch (cloudErr) {
+            console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
+          }
+        }
 
         promotedFiles.push({
           original_name: f.originalName || 'Document.pdf',
@@ -658,7 +679,10 @@ export async function handleCanonicalOrderCreation(req, res) {
       created_at: new Date().toISOString()
     };
 
-    await orderRepository.create(newOrder);
+    store.createOrder(newOrder);
+    try {
+      await orderRepository.create(newOrder);
+    } catch (_) {}
 
     // Create real notification for customer
     try {
@@ -828,6 +852,18 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       removeUploadedFiles(req.files);
       return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please ask shop owner to activate subscription.' });
     }
+
+    // Monthly order quota enforcement based on subscription plan
+    const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
+    if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
+      removeUploadedFiles(req.files);
+      return res.status(403).json({
+        success: false,
+        message: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
+      });
+    }
     const availability = getShopAvailability(shop);
     if (!availability.available) {
       removeUploadedFiles(req.files);
@@ -953,7 +989,10 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       created_at: new Date().toISOString()
     };
 
-    await orderRepository.create(newOrder);
+    store.createOrder(newOrder);
+    try {
+      await orderRepository.create(newOrder);
+    } catch (_) {}
 
     // Create real notification for customer
     try {

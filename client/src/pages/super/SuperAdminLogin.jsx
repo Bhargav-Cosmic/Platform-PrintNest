@@ -4,7 +4,7 @@ import { ShieldCheck, Lock, User, ArrowRight, AlertCircle, Printer } from 'lucid
 
 export default function SuperAdminLogin() {
   const navigate = useNavigate();
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -62,7 +62,7 @@ export default function SuperAdminLogin() {
                 type="text"
                 required
                 autoComplete="username"
-                placeholder="admin"
+                placeholder="superadmin"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:outline-none focus:border-purple-600"
@@ -96,14 +96,7 @@ export default function SuperAdminLogin() {
           </button>
         </form>
 
-        <div className="mt-4 p-3 bg-purple-50/70 border border-purple-100 rounded-xl text-center">
-          <p className="text-[11px] text-purple-900 font-bold">Local Development Credentials</p>
-          <p className="text-[11px] text-purple-700 font-mono mt-0.5">
-            Username: <b>admin</b> • Password: <b>superadmin123</b>
-          </p>
-        </div>
-
-        <div className="mt-5 text-center text-xs text-slate-400">
+        <div className="mt-6 text-center text-xs text-slate-400">
           <Link to="/" className="hover:text-slate-600 font-bold">← Return to Platform Homepage</Link>
         </div>
       </div>

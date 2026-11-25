@@ -3,15 +3,20 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
-import { execFileSync } from 'child_process';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
-// Check for LibreOffice binary
+const execFileAsync = promisify(execFile);
+
+// Check for LibreOffice binary (prefer soffice.com on Windows for clean headless exit)
 function findLibreOfficeBinary() {
   const custom = process.env.LIBREOFFICE_PATH || process.env.SOFFICE_PATH;
   if (custom && fs.existsSync(custom)) return custom;
   const candidates = [
+    'C:\\Program Files\\LibreOffice\\program\\soffice.com',
     'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+    'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.com',
     'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
     '/usr/bin/soffice',
     '/usr/bin/libreoffice',
@@ -30,12 +35,23 @@ export const OFFICE_EXTENSIONS = new Set([
   '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx',
   '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx',
   '.odt', '.ods', '.odp',
-  '.rtf', '.txt', '.csv'
+  '.rtf', '.txt', '.csv', '.md', '.json', '.xml', '.log'
 ]);
+
+const OFFICE_MIME_PREFIXES = [
+  'application/msword',
+  'application/vnd.ms-',
+  'application/vnd.openxmlformats-officedocument.',
+  'application/vnd.oasis.opendocument.',
+  'application/rtf',
+  'text/'
+];
 
 export function isOfficeDocument(filename = '', mimeType = '') {
   const ext = path.extname(filename).toLowerCase();
-  return OFFICE_EXTENSIONS.has(ext);
+  if (OFFICE_EXTENSIONS.has(ext)) return true;
+  const mime = String(mimeType || '').toLowerCase();
+  return OFFICE_MIME_PREFIXES.some(prefix => mime.startsWith(prefix));
 }
 
 function cleanPrintableText(str) {
@@ -323,15 +339,21 @@ async function convertXlsx(filePath, outputDir, originalName) {
     paragraphs.push({ text: `[Sheet ${sIdx + 1}]`, isHeading: true });
     const rowMatches = sheetsXml[sIdx].xml.matchAll(/<row[^>]*>(.*?)<\/row>/g);
     for (const r of rowMatches) {
-      const cellMatches = r[1].matchAll(/<c[^>]*?(?:t="([a-z]+)")?[^>]*>(?:<v>(.*?)<\/v>)?<\/c>/g);
+      const cellMatches = r[1].matchAll(/<c[^>]*?(?:t="([a-zA-Z]+)")?[^>]*>([\s\S]*?)<\/c>/g);
       const rowCells = [];
       for (const c of cellMatches) {
         const type = c[1];
-        const val = c[2];
-        if (type === 's' && val !== undefined) {
-          rowCells.push(sharedStrings[parseInt(val, 10)] || '');
-        } else if (val !== undefined) {
-          rowCells.push(val);
+        const cellInner = c[2] || '';
+        const vMatch = cellInner.match(/<v>([\s\S]*?)<\/v>/);
+        const isMatch = cellInner.match(/<is>[\s\S]*?<t[^>]*>([\s\S]*?)<\/t>[\s\S]*?<\/is>/);
+        if (type === 's' && vMatch) {
+          rowCells.push(sharedStrings[parseInt(vMatch[1], 10)] || '');
+        } else if (type === 'inlineStr' && isMatch) {
+          rowCells.push(isMatch[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
+        } else if (vMatch) {
+          rowCells.push(vMatch[1]);
+        } else if (isMatch) {
+          rowCells.push(isMatch[1]);
         }
       }
       if (rowCells.some(Boolean)) {
@@ -346,6 +368,52 @@ async function convertXlsx(filePath, outputDir, originalName) {
     paragraphs.push({ text: 'Data sheet successfully imported.', isHeading: false });
   }
 
+  return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
+}
+
+// Convert OpenDocument (.odt, .ods, .odp) via content.xml extraction
+async function convertOdf(filePath, outputDir, originalName) {
+  const buf = fs.readFileSync(filePath);
+  const contentXmls = extractXmlFromZip(buf, 'content', '.xml');
+  const paragraphs = [];
+
+  if (contentXmls.length > 0) {
+    const xml = contentXmls[0].xml;
+    const blocks = xml.matchAll(/<(text:h|text:p)[^>]*>([\s\S]*?)<\/\1>/g);
+    for (const b of blocks) {
+      const isHeading = b[1] === 'text:h';
+      const inner = b[2]
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (inner) paragraphs.push({ text: inner, isHeading });
+    }
+  }
+
+  if (paragraphs.length === 0) {
+    paragraphs.push({ text: `[OpenDocument: ${originalName}]`, isHeading: true });
+    paragraphs.push({ text: 'Document imported and ready for printing.', isHeading: false });
+  }
+
+  return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
+}
+
+// Convert RTF by stripping control sequences cleanly
+async function convertRtf(filePath, outputDir, originalName) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const plain = raw
+    .replace(/\{\\\*\\[^}]+\}/g, '')
+    .replace(/\\par[d]?/g, '\n')
+    .replace(/\\line/g, '\n')
+    .replace(/\\tab/g, '    ')
+    .replace(/\\'[0-9a-fA-F]{2}/g, ' ')
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, '')
+    .replace(/[{}]/g, '');
+  const paragraphs = plain.split(/\r?\n/).map(line => ({ text: line, isHeading: false }));
   return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
 }
 
@@ -413,24 +481,29 @@ function extractTextFromBinaryOffice(filePath, ext) {
   }
 }
 
+const FAST_JS_ONLY_EXTENSIONS = new Set(['.txt', '.csv', '.md', '.json', '.xml', '.log', '.rtf']);
+let libreOfficeBrokenOnHost = false;
+
 // Universal Office Converter Entry Point
 export async function convertOfficeDocumentToPdf(filePath, originalName, outputDir) {
   const ext = path.extname(originalName).toLowerCase();
 
-  // 1. First priority: High-Fidelity LibreOffice headless conversion
-  if (LIBREOFFICE_BIN) {
+  // 1. High-Fidelity LibreOffice headless conversion for rich Office formats (non-blocking)
+  if (LIBREOFFICE_BIN && !libreOfficeBrokenOnHost && !FAST_JS_ONLY_EXTENSIONS.has(ext) && process.env.DISABLE_LIBREOFFICE !== 'true') {
     const userProfileDir = path.join(os.tmpdir(), `libreoffice_profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     try {
-      execFileSync(LIBREOFFICE_BIN, [
+      await execFileAsync(LIBREOFFICE_BIN, [
         '--headless',
+        '--invisible',
+        '--nologo',
         '--norestore',
         '--nodefault',
         '--nolockcheck',
-        `-env:UserInstallation=file://${userProfileDir.replace(/\\/g, '/')}`,
+        `-env:UserInstallation=file:///${userProfileDir.replace(/\\/g, '/')}`,
         '--convert-to', 'pdf',
         filePath,
         '--outdir', outputDir
-      ], { timeout: 35000, stdio: 'pipe' });
+      ], { timeout: 6000, windowsHide: true });
 
       const baseName = path.basename(filePath, path.extname(filePath));
       let generatedPdf = path.join(outputDir, `${baseName}.pdf`);
@@ -457,6 +530,9 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
         }
       }
     } catch (libreErr) {
+      if (libreErr.killed || String(libreErr.message || '').includes('platform independent libraries')) {
+        libreOfficeBrokenOnHost = true;
+      }
       console.warn(`[OfficeConverter] LibreOffice conversion error for ${originalName}, falling back to built-in converter:`, libreErr.message);
     } finally {
       if (fs.existsSync(userProfileDir)) {
@@ -499,7 +575,13 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
         return renderTextToA4Pdf(extractedParas, outputDir, path.basename(filePath), originalName);
       }
     }
-    if (['.txt', '.csv', '.rtf'].includes(ext)) {
+    if (['.odt', '.ods', '.odp'].includes(ext) && isZip) {
+      return await convertOdf(filePath, outputDir, originalName);
+    }
+    if (ext === '.rtf') {
+      return await convertRtf(filePath, outputDir, originalName);
+    }
+    if (['.txt', '.csv', '.md', '.json', '.xml', '.log'].includes(ext)) {
       return await convertTextOrCsv(filePath, outputDir, originalName);
     }
     // Fallback: extract ascii text

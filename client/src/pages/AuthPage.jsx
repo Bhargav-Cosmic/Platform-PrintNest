@@ -36,9 +36,41 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
     setError('');
   }, [initialMode]);
 
+  const passwordChecks = [
+    { label: 'At least 8 characters', ok: form.password.length >= 8 },
+    { label: '1 uppercase letter (A-Z)', ok: /[A-Z]/.test(form.password) },
+    { label: '1 lowercase letter (a-z)', ok: /[a-z]/.test(form.password) },
+    { label: '1 number (0-9)', ok: /[0-9]/.test(form.password) },
+    { label: '1 special character (@#$!%...)', ok: /[^A-Za-z0-9\s]/.test(form.password) },
+    { label: 'No spaces', ok: form.password.length > 0 && !/\s/.test(form.password) }
+  ];
+
+  const isEmailFormatValid = (val) => /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(String(val || '').trim());
+
   const onSubmit = async (e) => {
     e.preventDefault();
     setError('');
+
+    const trimmedEmail = form.email.trim().toLowerCase();
+    if (role === 'merchant' || isRegister || trimmedEmail.includes('@')) {
+      if (!isEmailFormatValid(trimmedEmail)) {
+        setError('Please enter a valid email address including @ and domain (e.g. name@gmail.com).');
+        return;
+      }
+    }
+
+    if (isRegister) {
+      if (role === 'customer' && form.phone.replace(/[^0-9]/g, '').length < 10) {
+        setError('Please enter a valid 10-digit mobile number.');
+        return;
+      }
+      const failedRule = passwordChecks.find(rule => !rule.ok);
+      if (failedRule) {
+        setError(`Strong password required: ${failedRule.label}.`);
+        return;
+      }
+    }
+
     setLoading(true);
 
     try {
@@ -50,7 +82,7 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
         body = {
           shop_name: form.shop_name,
           owner_name: form.owner_name,
-          email: form.email,
+          email: trimmedEmail,
           phone: form.phone,
           password: form.password
         };
@@ -58,8 +90,8 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
         // Customer Auth
         endpoint = isRegister ? '/api/auth/customer/register' : '/api/auth/customer/login';
         body = isRegister
-          ? { name: form.name || form.owner_name, phone: form.phone || form.email, email: form.email, password: form.password }
-          : { identifier: form.phone || form.email, password: form.password };
+          ? { name: form.name || form.owner_name, phone: form.phone, email: trimmedEmail, password: form.password }
+          : { identifier: trimmedEmail || form.phone, password: form.password };
       }
 
       const res = await fetch(endpoint, {
@@ -216,17 +248,17 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
               </div>
             )}
 
-            {/* Email or Phone field */}
+            {/* Email or Identifier field */}
             <div>
               <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
-                {role === 'merchant' ? 'Email Address' : 'Phone Number or Email'}
+                {role === 'merchant' || isRegister ? 'Unique Email Address' : 'Email Address or Mobile'}
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  type={role === 'merchant' ? 'email' : 'text'}
+                  type={role === 'merchant' || isRegister ? 'email' : 'text'}
                   required
-                  placeholder={role === 'merchant' ? 'merchant@yourshop.com' : '9876543210 or email@domain.com'}
+                  placeholder={role === 'merchant' || isRegister ? 'name@gmail.com' : 'name@gmail.com or 9876543210'}
                   value={form.email}
                   onChange={update('email')}
                   className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
@@ -234,16 +266,17 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
               </div>
             </div>
 
-            {/* Merchant phone on register */}
-            {isRegister && role === 'merchant' && (
+            {/* Phone on register (for both Merchant and Customer) */}
+            {isRegister && (
               <div>
                 <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
-                  Mobile Phone (For WhatsApp Orders)
+                  {role === 'merchant' ? 'Mobile Phone (For WhatsApp Orders)' : 'Mobile Phone (10 Digits)'}
                 </label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="tel"
+                    required={role === 'customer'}
                     placeholder="9876543210"
                     value={form.phone}
                     onChange={update('phone')}
@@ -256,14 +289,14 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
             {/* Password with Eye Toggle */}
             <div>
               <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-1.5">
-                Password
+                {isRegister ? 'Unique Strong Password' : 'Password'}
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={4}
+                  minLength={isRegister ? 8 : 1}
                   placeholder="••••••••"
                   value={form.password}
                   onChange={update('password')}
@@ -279,6 +312,17 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+
+              {isRegister && (
+                <div className="mt-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200/80 grid grid-cols-1 xs:grid-cols-2 gap-1.5">
+                  {passwordChecks.map((rule) => (
+                    <div key={rule.label} className={`flex items-center gap-1.5 text-[11px] font-semibold ${rule.ok ? 'text-emerald-700' : 'text-slate-500'}`}>
+                      <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${rule.ok ? 'text-emerald-600' : 'text-slate-300'}`} />
+                      <span>{rule.label}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <button

@@ -97,15 +97,15 @@ export default function CustomerReportsPage() {
         </div>
 
         {/* Digital Receipts Table */}
-        <div className="brand-card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div>
+        <div className="brand-card p-4 sm:p-6 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900">Recent orders & receipts</h3>
               <p className="text-xs text-slate-500">Select an order to view or print its receipt summary.</p>
             </div>
             <button
               onClick={() => window.print()}
-              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition"
+              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               Print Statement
@@ -117,26 +117,26 @@ export default function CustomerReportsPage() {
               <div 
                 key={order.id} 
                 onClick={() => setSelectedReceipt(order)}
-                className="py-3.5 flex items-center justify-between cursor-pointer hover:bg-slate-50/80 px-2 rounded-xl transition"
+                className="py-3.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50/80 px-2 rounded-xl transition"
               >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs shrink-0">
                     <FileText className="w-4 h-4" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono font-bold text-xs text-slate-900">#{order.id}</span>
                       <span className="text-[11px] text-slate-400">
                         {new Date(order.created_at).toLocaleDateString()}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-600 truncate max-w-xs">
+                    <div className="text-xs text-slate-600 truncate">
                       {order.files?.[0]?.original_name || 'Document'}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2 sm:gap-4 shrink-0">
                   <div className="text-right">
                     <div className="text-xs font-bold text-slate-900">₹{order.pricing_breakdown?.total_amount}</div>
                     <div className={`text-[10px] font-bold uppercase ${

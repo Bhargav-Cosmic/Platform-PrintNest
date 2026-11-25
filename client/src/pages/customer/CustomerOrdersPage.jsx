@@ -74,7 +74,7 @@ export default function CustomerOrdersPage() {
     : orders.filter(o => o.status === statusFilter);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800 pb-20 md:pb-0">
+    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800 pb-20 md:pb-0 overflow-x-hidden">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
 
       <main className="max-w-4xl w-full mx-auto px-4 py-8 flex-1">
@@ -105,18 +105,18 @@ export default function CustomerOrdersPage() {
             </p>
             <form 
               onSubmit={(e) => { e.preventDefault(); fetchOrders(phoneSearch); }}
-              className="flex gap-2 max-w-sm"
+              className="w-full flex items-center gap-2 max-w-sm"
             >
               <input
                 type="tel"
                 placeholder="Enter 10-digit mobile number"
                 value={phoneSearch}
                 onChange={(e) => setPhoneSearch(e.target.value)}
-                className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-blue-600"
+                className="flex-1 min-w-0 px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-blue-600"
               />
               <button
                 type="submit"
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-brand transition"
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-brand transition shrink-0"
               >
                 Search
               </button>

@@ -9,6 +9,7 @@ import { createPairingCode } from '../services/agentPairing.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { validatePricingConfiguration } from '../services/printOptions.js';
 import { writeAuditEvent } from '../services/auditLog.js';
+import { fileStorage, localFileStorage, activeStorageMode } from '../services/storage/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,9 +18,11 @@ const router = express.Router();
 // Default demo shop ID for local development and testing
 const DEFAULT_SHOP_ID = "shop_smart_print";
 
+const toIsoString = (val) => (val instanceof Date ? val.toISOString() : String(val || ''));
+
 export function summarizeShopOrders(orders, now = new Date()) {
   const today = now.toISOString().split('T')[0];
-  const todayOrders = orders.filter(order => order.created_at?.startsWith(today));
+  const todayOrders = orders.filter(order => toIsoString(order.created_at).startsWith(today));
   const paidToday = todayOrders.filter(order => order.payment?.status === 'paid');
   const counterDue = orders.filter(order => order.payment?.status === 'pay_at_counter');
   const countPages = order => (order.files || []).reduce(
@@ -164,6 +167,67 @@ router.get('/orders', (req, res) => {
   }
 
   return res.json({ success: true, data: orders.map(publicOrder) });
+});
+
+/**
+ * Authenticated Shop Download / Inline Preview for Order Document Files
+ * GET /api/admin/orders/:id/files/:fileIndex/download
+ */
+router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const order = store.getOrderById(req.params.id);
+  if (!order || order.shop_id !== shopId) {
+    return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
+  }
+  if (order.file_expired) {
+    return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+  }
+  const idx = Math.max(0, parseInt(req.params.fileIndex, 10) || 0);
+  const file = (order.files || [])[idx];
+  if (!file) {
+    return res.status(404).json({ success: false, message: 'Requested document not found in this order.' });
+  }
+
+  const safeBase = path.basename(file.original_name || file.stored_name || 'Document.pdf').replace(/[^a-zA-Z0-9_.\- ]+/g, '_');
+  const downloadName = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
+  const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
+
+  try {
+    let localPath = null;
+    try {
+      localPath = localFileStorage.resolveForRead(file.storage_key || null, file.stored_name);
+    } catch (_) {}
+
+    if (!localPath || !fs.existsSync(localPath)) {
+      if (file.stored_name) {
+        const cleanStored = path.basename(file.stored_name);
+        const candidates = [
+          path.join(localFileStorage.directory('processing'), cleanStored),
+          path.join(localFileStorage.directory('temporary'), cleanStored)
+        ];
+        localPath = candidates.find(p => fs.existsSync(p)) || null;
+      }
+    }
+
+    if (localPath && fs.existsSync(localPath)) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      return res.sendFile(localPath);
+    }
+
+    if (activeStorageMode === 'supabase' && file.storage_key) {
+      const buffer = await fileStorage.downloadBuffer(file.storage_key);
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      return res.send(buffer);
+    }
+
+    return res.status(404).json({ success: false, message: 'Document file is no longer available on disk or cloud storage.' });
+  } catch (err) {
+    return res.status(404).json({ success: false, message: 'Could not retrieve document file.' });
+  }
 });
 
 /**
@@ -745,18 +809,32 @@ router.post('/subscription/activate', (req, res) => {
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
+  const selectedPlan = store.subscriptions.find(p => p.name === plan) || store.subscriptions[0];
   const updated = store.updateShop(shopId, {
-    subscription_plan: plan,
+    subscription_plan: selectedPlan.name,
     subscription_status: 'active',
     trial_days_left: 30
   });
+
+  // If currently selected printers exceed new plan limit, adjust safely
+  const currentPrinters = updated.agent_status?.selected_printers || [];
+  if (currentPrinters.length > selectedPlan.max_printers) {
+    store.updateShop(shopId, {
+      agent_status: {
+        ...updated.agent_status,
+        selected_printers: currentPrinters.slice(0, selectedPlan.max_printers)
+      }
+    });
+  }
 
   return res.json({
     success: true,
     data: {
       subscription_plan: updated.subscription_plan,
       subscription_status: updated.subscription_status,
-      trial_days_left: updated.trial_days_left
+      trial_days_left: updated.trial_days_left,
+      printer_limit: selectedPlan.max_printers,
+      max_orders: selectedPlan.max_orders
     }
   });
 });
@@ -770,7 +848,7 @@ router.get('/reports/daily-closing', verifyShopSession, async (req, res) => {
   const targetDate = req.query.date || new Date().toISOString().split('T')[0];
 
   const allOrders = store.getOrdersByShopId(shopId);
-  const dayOrders = allOrders.filter(order => order.created_at?.startsWith(targetDate));
+  const dayOrders = allOrders.filter(order => toIsoString(order.created_at).startsWith(targetDate));
 
   const status_breakdown = {
     pending: dayOrders.filter(o => o.status === 'pending' || o.status === 'queued').length,

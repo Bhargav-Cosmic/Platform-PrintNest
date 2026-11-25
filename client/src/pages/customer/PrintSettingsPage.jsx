@@ -456,11 +456,11 @@ export default function PrintSettingsPage() {
   const nup = NUP_LAYOUTS[pps] || NUP_LAYOUTS[1];
 
   return (
-    <div className="min-h-screen bg-[#f5f7fb] text-slate-800 pb-20 pt-4">
+    <div className="min-h-screen bg-[#f5f7fb] text-slate-800 pb-20 pt-4 overflow-x-hidden">
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
-      {/* Compact portrait customer print flow */}
-      <main className="w-full max-w-[420px] mx-auto px-3 sm:px-4 space-y-2">
+      {/* Responsive customer print flow (fluid single column on mobile, spacious 2-column split on desktop) */}
+      <main className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-4">
 
         {/* Top Action Nav: Back · + Add Documents · Doc X of Y */}
         <div className="flex items-center justify-between text-xs font-bold text-slate-600 px-1">
@@ -494,7 +494,7 @@ export default function PrintSettingsPage() {
           ref={addDocInputRef}
           onChange={handleAddFiles}
           multiple
-          accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.rtf,.csv,.jpg,.jpeg,.png,.webp"
+          accept=".pdf,.doc,.docx,.dot,.dotx,.docm,.odt,.ppt,.pptx,.pptm,.pot,.potx,.pps,.ppsx,.odp,.xls,.xlsx,.xlsm,.xlsb,.xlt,.xltx,.ods,.txt,.rtf,.csv,.md,.json,.xml,.log,.jpg,.jpeg,.png,.webp,.gif,.bmp"
           className="hidden"
         />
 
@@ -539,11 +539,11 @@ export default function PrintSettingsPage() {
           )}
         </div>
 
-        {/* Keep preview above settings at every screen width, matching the portrait reference. */}
-        <div className="flex flex-col gap-2.5 items-stretch">
+        {/* Responsive Layout: Single column on phone/tablet, expansive 2-column split on desktop */}
+        <div className="flex flex-col lg:grid lg:grid-cols-12 gap-5 lg:gap-6 items-start">
 
           {/* LEFT COLUMN: Large Document Preview Area */}
-          <div className="w-full space-y-2">
+          <div className="w-full lg:col-span-7 xl:col-span-8 space-y-3">
             {/* Active File Metadata Header Card */}
             <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -595,7 +595,7 @@ export default function PrintSettingsPage() {
           </div>
 
           {/* RIGHT COLUMN: Print Settings Form & Pricing Breakdown */}
-          <div className="w-full space-y-2">
+          <div className="w-full lg:col-span-5 xl:col-span-4 space-y-3 lg:sticky lg:top-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-xs space-y-2">
               <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-100">
                 <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-xs shadow-xs">
@@ -1030,11 +1030,6 @@ export default function PrintSettingsPage() {
                   <span className="ps-rate-hint">
                     {formatCurrency(thisDocumentUnitPrice)} / sheet × {thisDocumentSheets} sheet{thisDocumentSheets !== 1 ? 's' : ''} × {currentSettings.copies || 1} cop{Number(currentSettings.copies || 1) === 1 ? 'y' : 'ies'}
                   </span>
-                  {activeQuote.minOrderAdjustment > 0 && (
-                    <span className="block text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md mt-1 border border-amber-200">
-                      Minimum Order Adjustment: +{formatCurrency(activeQuote.minOrderAdjustment)} (Shop minimum is {formatCurrency(activeQuote.minOrderAmount || shop?.pricing?.services?.min_order_amount || 5)})
-                    </span>
-                  )}
                   {activeQuote.discountAmount > 0 && (
                     <span className="block text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md mt-1 border border-emerald-200">
                       Volume Discount ({activeQuote.discountPercent}%): −{formatCurrency(activeQuote.discountAmount)}
@@ -1058,11 +1053,6 @@ export default function PrintSettingsPage() {
             <div className="ps-bottom-total">
               <span className="flex items-center gap-1">
                 Estimated total
-                {activeQuote.minOrderAdjustment > 0 && (
-                  <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
-                    Min. applied
-                  </span>
-                )}
               </span>
               <strong className="text-blue-600 font-black">
                 {formatCurrency(displayedOrderTotal)}

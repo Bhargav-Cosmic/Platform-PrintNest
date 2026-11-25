@@ -20,7 +20,7 @@ export function getDefaultShopPricing() {
     services: {
       xerox_base: 2.0,
       printer_base: 3.0,
-      min_order_amount: 5.0,
+      min_order_amount: 0.0,
       service_charge: 0.0
     },
     sides: {

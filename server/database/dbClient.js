@@ -40,7 +40,8 @@ export class DatabaseClient {
         connectionString: this.databaseUrl,
         ssl: { rejectUnauthorized: false },
         connectionTimeoutMillis: 10000,
-        idleTimeoutMillis: 30000
+        idleTimeoutMillis: 30000,
+        max: 5
       });
     }
 

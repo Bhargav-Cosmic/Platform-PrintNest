@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Banknote, QrCode, ArrowRight, ShieldCheck, CheckCircle2, RefreshCw } from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import { calculateFilePrice, createDefaultSettings, formatCurrency, getFileName } from '../../utils/order';
@@ -179,7 +180,7 @@ export default function BillPage() {
   };
 
   return (
-    <div className="bill-page pb-24 md:pb-12 bg-slate-50 min-h-screen">
+    <div className="bill-page pb-24 md:pb-12 bg-slate-50 min-h-screen overflow-x-hidden">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
@@ -308,51 +309,93 @@ export default function BillPage() {
             </div>
           </section>
 
-          {/* Payment Selection & Creation Cards */}
-          <div className="space-y-3">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
-              Choose Payment Method
-            </h2>
+          {/* Payment Selection & Creation Cards (Responsive & Never Overflow) */}
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-black uppercase tracking-wider text-slate-400">
+                Choose Payment Method
+              </h2>
+              <span className="text-[10px] font-bold text-slate-400">
+                Instant Automated Spooling
+              </span>
+            </div>
 
             {/* Option 1: Pay Cash at Shop Counter */}
-            <div className="p-3.5 rounded-xl border-2 border-slate-200 hover:border-blue-600 bg-white transition-all flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">💵</span>
-                <div>
-                  <h3 className="text-xs font-extrabold text-slate-900">Pay Cash at Counter</h3>
-                  <p className="text-[11px] text-slate-500">
-                    Immediately queues your print job. Pay {formatCurrency(subtotal)} cash when collecting at counter.
+            <div className="group relative p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 hover:border-blue-600 bg-white hover:bg-blue-50/20 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200/60 text-blue-600 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                  <Banknote className="w-5 h-5 text-blue-600" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                      Pay Cash at Counter
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-blue-50 text-blue-700 border border-blue-200/80">
+                      Pay on Pickup
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Immediately queues your print job. Pay <strong className="text-slate-800 font-bold">{formatCurrency(subtotal)}</strong> cash when collecting sheets at the counter.
                   </p>
                 </div>
               </div>
+
               <button
                 type="button"
-                className="px-4 py-2.5 rounded-lg text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 shadow-sm whitespace-nowrap transition-all disabled:opacity-50"
+                className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] shadow-sm shadow-blue-500/20 transition-all flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 disabled={submittingCash}
                 onClick={handleCashOrder}
               >
-                {submittingCash ? 'Queueing…' : 'Order & Pay at Counter →'}
+                {submittingCash ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Queueing Print...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Order &amp; Pay at Counter</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </div>
 
             {/* Option 2: Pay via UPI QR */}
-            <div className="p-3.5 rounded-xl border-2 border-slate-200 hover:border-emerald-600 bg-white transition-all flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">📱</span>
-                <div>
-                  <h3 className="text-xs font-extrabold text-slate-900">Pay Online via UPI</h3>
-                  <p className="text-[11px] text-slate-500">
-                    Instant scan &amp; pay via Google Pay, PhonePe, Paytm, or BHIM UPI QR.
+            <div className="group relative p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 hover:border-emerald-600 bg-white hover:bg-emerald-50/20 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200/60 text-emerald-600 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
+                  <QrCode className="w-5 h-5 text-emerald-600" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-black text-slate-900 tracking-tight">
+                      Pay Online via UPI QR
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                      Instant &amp; Touchless
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Instant scan &amp; pay via Google Pay, PhonePe, Paytm, or BHIM. Zero extra charges.
                   </p>
                 </div>
               </div>
+
               <button
                 type="button"
-                className="px-4 py-2.5 rounded-lg text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm whitespace-nowrap transition-all"
+                className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] shadow-sm shadow-emerald-500/20 transition-all flex items-center justify-center gap-2 shrink-0"
                 onClick={handleProceedToUpi}
               >
-                Pay with UPI QR →
+                <span>Pay {formatCurrency(subtotal)} with UPI QR</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
+            </div>
+
+            {/* Privacy & Safety Assurance */}
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-center gap-2 text-[11px] text-slate-500 text-center">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Direct counter printer integration • Files auto-deleted post collection</span>
             </div>
           </div>
         </div>

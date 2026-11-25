@@ -517,234 +517,206 @@ export default function PrinterAndAgentSetup({
       {/* 4-STEP SETUP WIZARD CARDS                                */}
       {/* ======================================================== */}
 
-      {/* STEP 1: Download & Install */}
-      <div className={`p-6 rounded-3xl bg-white border transition-all ${step1Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${step1Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
-                {step1Complete ? '✓' : '1'}
-              </span>
-              <h3 className="text-base font-bold text-slate-900">Step 1: Download & Install PrintNest Agent</h3>
-            </div>
-            <p className="text-xs text-slate-500 pl-8">
-              Download our lightweight Windows application (.exe) on the computer connected to your Xerox machine.
-            </p>
-          </div>
-
-          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${step1Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
-            {step1Complete ? 'Installed' : 'Action Required'}
-          </span>
-        </div>
-
-        <div className="pl-8 pt-4 flex flex-wrap items-center gap-3">
-          <a
-            href={agentData?.download_url || "/api/agent/download"}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition"
-            download="PrintNest-Agent-Setup.exe"
-          >
-            <Download className="w-4 h-4" />
-            Download Windows Installer (.exe)
-          </a>
-          <span className="text-[11px] text-slate-500 font-mono">
-            Size: ~{agentData?.installer_size || '23.80 MB'} · Windows 10 &amp; 11 64-bit
-          </span>
-        </div>
-
-        <div className="pl-8 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-slate-600 text-[11px]">
-          <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
-            <span className="font-bold block text-slate-800 mb-0.5">1. Run Setup</span>
-            Open <code>PrintNest-Agent-Setup.exe</code> and click Install.
-          </div>
-          <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
-            <span className="font-bold block text-slate-800 mb-0.5">2. Runs in Background</span>
-            Automatically docks to your Windows system tray.
-          </div>
-          <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
-            <span className="font-bold block text-slate-800 mb-0.5">3. Auto Starts</span>
-            Starts automatically when your computer powers on.
-          </div>
-        </div>
-      </div>
-
-      {/* STEP 2: Secure Shop Pairing */}
-      <div className={`p-6 rounded-3xl bg-white border transition-all ${step2Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${step2Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
-                {step2Complete ? '✓' : '2'}
-              </span>
-              <h3 className="text-base font-bold text-slate-900">Step 2: Generate Pairing Code & Connect</h3>
-            </div>
-            <p className="text-xs text-slate-500 pl-8">
-              Generate a temporary, single-use 6-digit code to pair your installed Windows print agent.
-            </p>
-          </div>
-
-          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${step2Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
-            {step2Complete ? 'Connected' : 'Pending'}
-          </span>
-        </div>
-
-        <div className="pl-8 pt-4 space-y-4">
-          {/* Live Local Agent Detection Banner */}
-          {localAgentOnline && (
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xl shadow-xs">
-                  🖨️
-                </div>
-                <div>
-                  <div className="text-xs font-black text-slate-900 flex items-center gap-2">
-                    <span>Windows Print Agent Detected on this PC</span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold border border-emerald-200">
-                      Port 4820 Live
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    Current Agent Target: <code className="font-mono text-blue-900 bg-white px-1.5 py-0.5 rounded border border-blue-100">{localAgentInfo?.server_url || (typeof window !== 'undefined' ? window.location.origin : 'https://printnest-a56o.onrender.com')}</code>
-                    {localAgentInfo?.connected ? ' · Live Connected' : ' · Ready for Cloud Pairing'}
-                  </p>
-                </div>
+      {/* Grid: Step 1 (Download) & Step 2 (Pairing) in 2-column layout to reduce scrolling */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* STEP 1: Download & Install */}
+        <div className={`p-4 sm:p-5 rounded-3xl bg-white border transition-all flex flex-col justify-between ${step1Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${step1Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
+                  {step1Complete ? '✓' : '1'}
+                </span>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">Step 1: Download Windows Agent</h3>
               </div>
 
-              {pairingCode ? (
-                <button
-                  type="button"
-                  onClick={handleAutoPairLocalAgent}
-                  disabled={connectingLocalAgent}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition disabled:opacity-50 cursor-pointer"
-                >
-                  {connectingLocalAgent ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                  <span>Connect Agent in 1 Click</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleGenerateCode}
-                  disabled={generatingCode}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition disabled:opacity-50 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Generate Code to Connect</span>
-                </button>
+              <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 ${step1Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                {step1Complete ? 'Installed' : 'Action Required'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-500">
+              Download our lightweight Windows application (.exe) on the counter PC connected to your Xerox or printers.
+            </p>
+
+            <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <a
+                href={agentData?.download_url || "/api/agent/download"}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition text-center"
+                download="PrintNest-Agent-Setup.exe"
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>Download Installer (.exe)</span>
+              </a>
+              <span className="text-[11px] text-slate-500 font-mono text-center sm:text-left">
+                ~{agentData?.installer_size || '23.8 MB'} · Win 10/11 64-bit
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-4 mt-4 border-t border-slate-100 grid grid-cols-3 gap-2 text-slate-600 text-[11px]">
+            <div className="p-2 bg-slate-50 rounded-xl border border-slate-100 text-center">
+              <span className="font-bold block text-slate-800 text-[10.5px]">1. Run .exe</span>
+              <span className="text-[10px] text-slate-500">Install in 30s</span>
+            </div>
+            <div className="p-2 bg-slate-50 rounded-xl border border-slate-100 text-center">
+              <span className="font-bold block text-slate-800 text-[10.5px]">2. Tray App</span>
+              <span className="text-[10px] text-slate-500">Docks quietly</span>
+            </div>
+            <div className="p-2 bg-slate-50 rounded-xl border border-slate-100 text-center">
+              <span className="font-bold block text-slate-800 text-[10.5px]">3. Auto-Boot</span>
+              <span className="text-[10px] text-slate-500">Starts on boot</span>
+            </div>
+          </div>
+        </div>
+
+        {/* STEP 2: Secure Shop Pairing */}
+        <div className={`p-4 sm:p-5 rounded-3xl bg-white border transition-all flex flex-col justify-between ${step2Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${step2Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
+                  {step2Complete ? '✓' : '2'}
+                </span>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">Step 2: Pair Agent to Shop</h3>
+              </div>
+
+              <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0 ${step2Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+                {step2Complete ? 'Connected' : 'Pending'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-500">
+              Generate a temporary, single-use 6-digit code to pair your installed Windows print agent.
+            </p>
+
+            {/* Live Local Agent Detection Banner */}
+            {localAgentOnline && (
+              <div className="p-3 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shadow-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center text-sm shrink-0">
+                    🖨️
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-slate-900 flex items-center gap-1.5 truncate">
+                      <span>Agent Active on this PC</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold">4820</span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {localAgentInfo?.connected ? 'Live Connected' : 'Ready for Cloud Pairing'}
+                    </p>
+                  </div>
+                </div>
+
+                {pairingCode ? (
+                  <button
+                    type="button"
+                    onClick={handleAutoPairLocalAgent}
+                    disabled={connectingLocalAgent}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {connectingLocalAgent ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                    <span>1-Click Connect</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGenerateCode}
+                    disabled={generatingCode}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Generate Code</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleGenerateCode}
+                disabled={generatingCode}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 transition disabled:opacity-50"
+              >
+                {generatingCode ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
+                {pairingCode ? 'New Code' : 'Generate 6-Digit Code'}
+              </button>
+
+              {pairingCode && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200">
+                  <span className="font-mono text-base font-black text-blue-800 tracking-wider">
+                    {pairingCode.code}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="p-1 text-blue-700 hover:text-blue-900 hover:bg-blue-100 rounded transition"
+                    title="Copy Code"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                  <span className="text-[10px] text-blue-600 font-medium">
+                    {pairingTimeRemaining || '15:00'}
+                  </span>
+                </div>
               )}
             </div>
-          )}
+          </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleGenerateCode}
-              disabled={generatingCode}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 transition disabled:opacity-50"
-            >
-              {generatingCode ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
-              {pairingCode ? 'Generate New Code' : 'Generate 6-Digit Pairing Code'}
-            </button>
-
-            {pairingCode && (
-              <div className="inline-flex items-center gap-3 px-4 py-2 rounded-2xl bg-blue-50 border border-blue-200">
-                <span className="font-mono text-xl font-black text-blue-800 tracking-[0.25em]">
-                  {pairingCode.code}
-                </span>
+          <div className="pt-3 mt-3 border-t border-slate-100">
+            {step2Complete ? (
+              <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="truncate"><strong>Connected:</strong> {agentData?.device_name || 'Station'} ({agentData?.version || 'v1.4.0'})</span>
+                </div>
                 <button
                   type="button"
-                  onClick={handleCopyCode}
-                  className="p-1 text-blue-700 hover:text-blue-900 hover:bg-blue-100 rounded-md transition"
-                  title="Copy Code"
+                  onClick={handleRevokeAgent}
+                  disabled={revokingAgent}
+                  className="text-[11px] font-bold text-rose-600 hover:text-rose-800 underline shrink-0 cursor-pointer"
                 >
-                  {copiedCode ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                  Disconnect
                 </button>
-                <span className="text-[10px] text-blue-600 font-medium">
-                  Expires in: <strong>{pairingTimeRemaining || '15:00'}</strong>
-                </span>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-500 flex items-center justify-between gap-2">
+                <span className="truncate">Cloud: <code className="text-slate-700">{typeof window !== 'undefined' ? window.location.host : ''}</code></span>
+                <button
+                  type="button"
+                  onClick={handleCopyUrl}
+                  className="text-blue-600 hover:underline font-semibold shrink-0"
+                >
+                  {copiedUrl ? 'Copied!' : 'Copy URL'}
+                </button>
               </div>
             )}
           </div>
-
-          {step2Complete ? (
-            <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  <strong>Your Windows PC is connected!</strong> Hardware device: <code>{agentData?.device_name || 'Windows Station'}</code> ({agentData?.version || 'v1.4.0'})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleRevokeAgent}
-                disabled={revokingAgent}
-                className="text-[11px] font-bold text-rose-600 hover:text-rose-800 underline cursor-pointer"
-              >
-                Disconnect Agent
-              </button>
-            </div>
-          ) : (
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-700 space-y-2.5">
-              <div className="font-bold text-slate-900 flex flex-wrap items-center justify-between gap-2">
-                <span>💡 Connect your PrintNest Windows Agent:</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] text-slate-500 font-normal">Cloud Target:</span>
-                  <code className="bg-white px-2 py-0.5 rounded border border-slate-200 font-mono text-blue-700 font-bold text-[11px]">
-                    {typeof window !== 'undefined' ? window.location.origin : 'https://printnest-a56o.onrender.com'}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyUrl}
-                    className="p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded transition"
-                    title="Copy Cloud Server URL"
-                  >
-                    {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
-                <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1">
-                  <strong className="block text-slate-900">Option A: Installed Agent Dashboard (Recommended)</strong>
-                  <p className="text-slate-600">
-                    Open <a href="http://127.0.0.1:4820" target="_blank" rel="noreferrer" className="text-blue-600 font-bold underline">http://127.0.0.1:4820</a>. Set Target URL to <code className="bg-slate-100 px-1 rounded">{typeof window !== 'undefined' ? window.location.origin : ''}</code>, paste your 6-digit code, and click <strong>Pair Shop</strong>.
-                  </p>
-                </div>
-                <div className="p-3 bg-white rounded-xl border border-slate-200/80 space-y-1">
-                  <strong className="block text-slate-900">Option B: Command Line (PowerShell)</strong>
-                  <p className="text-slate-600">
-                    In your terminal, navigate to the agent folder and run:
-                    <br />
-                    <code className="block bg-slate-100 p-1.5 rounded font-mono text-[10.5px] mt-1 text-slate-800">
-                      node agent.js --pair {pairingCode?.code || '123456'}
-                    </code>
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
       {/* STEP 3: Smart Printer Discovery & Device Management */}
-      <div className={`p-6 rounded-3xl bg-white border transition-all ${step3Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+      <div className={`p-4 sm:p-6 rounded-3xl bg-white border transition-all ${step3Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${step3Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
+              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${step3Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
                 {step3Complete ? '✓' : '3'}
               </span>
-              <h3 className="text-base font-bold text-slate-900">Step 3: Smart Printer Discovery & Hardware Management</h3>
+              <h3 className="text-base font-bold text-slate-900">Step 3: Smart Printer Discovery & Management</h3>
             </div>
-            <p className="text-xs text-slate-500 pl-8">
-              Printers are detected automatically via Windows Print Spooler and System.Printing. Selected devices ({selectedPrinters.length}/{agentData?.printer_limit || 1}) receive customer print jobs.
+            <p className="text-xs text-slate-500">
+              Printers are detected automatically via Windows Print Spooler. Selected devices ({selectedPrinters.length}/{agentData?.printer_limit || 1}) receive customer print jobs.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 pl-8 sm:pl-0">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleRefreshPrinters}
               disabled={refreshingPrinters || !isAgentConnected}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 transition disabled:opacity-40 shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 transition disabled:opacity-40 shadow-xs"
               title="Query Windows Print Spooler for all connected devices"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingPrinters ? 'animate-spin text-blue-600' : ''}`} />
@@ -753,7 +725,7 @@ export default function PrinterAndAgentSetup({
           </div>
         </div>
 
-        <div className="pl-0 sm:pl-8 pt-4 space-y-4">
+        <div className="pt-4 space-y-4">
           {!isAgentConnected ? (
             <div className="p-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 text-center space-y-2">
               <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto shadow-inner">
@@ -915,8 +887,8 @@ export default function PrinterAndAgentSetup({
                       </div>
 
                       {/* Controls and Action Buttons */}
-                      <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80">
-                        <div className="flex flex-wrap items-center gap-3">
+                      <div className="pt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-t border-slate-200/80">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -925,41 +897,41 @@ export default function PrinterAndAgentSetup({
                               className="w-4 h-4 text-blue-600 rounded"
                             />
                             <span className="font-bold text-slate-800 text-xs">
-                              Active for Customer Print Jobs
+                              Active for Orders
                             </span>
                           </label>
 
                           <div className="h-4 w-px bg-slate-300 hidden sm:block" />
 
                           <label className="flex items-center gap-1.5 text-xs text-slate-600">
-                            <span>Service Role:</span>
+                            <span>Role:</span>
                             <select
                               value={deviceTypes[p.name] || p.device_type || 'printer'}
                               onChange={(e) => handleDeviceTypeChange(p.name, e.target.value)}
                               className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
                             >
-                              <option value="printer">General Document Printer</option>
-                              <option value="xerox">High-Speed Xerox Machine</option>
+                              <option value="printer">General Printer</option>
+                              <option value="xerox">High-Speed Xerox</option>
                             </select>
                           </label>
                         </div>
 
                         {/* Individual Actions for this specific printer */}
-                        <div className="flex items-center gap-2 ml-auto">
+                        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                           <button
                             type="button"
                             onClick={() => setActiveCapabilitiesModal(p)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition shadow-sm"
+                            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-blue-600 transition shadow-xs"
                           >
-                            <Sliders className="w-3.5 h-3.5" />
-                            View Capabilities
+                            <Sliders className="w-3.5 h-3.5 shrink-0" />
+                            <span>Capabilities</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleRefreshPrinters()}
                             disabled={refreshingPrinters}
-                            className="p-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition shadow-sm"
+                            className="p-1.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition shadow-xs shrink-0"
                             title="Refresh status from spooler"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${refreshingPrinters ? 'animate-spin' : ''}`} />
@@ -969,11 +941,11 @@ export default function PrinterAndAgentSetup({
                             type="button"
                             onClick={() => handleTestPrint(p.name)}
                             disabled={isTesting || !p.is_online || isBlocked}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                             title={isBlocked ? 'Cannot test: Hardware alert active' : (!p.is_online ? 'Cannot test: Printer offline' : `Send test page exclusively to ${p.name}`)}
                           >
                             {isTesting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                            Test Print
+                            <span>Test Print</span>
                           </button>
                         </div>
                       </div>
@@ -1027,26 +999,26 @@ export default function PrinterAndAgentSetup({
       </div>
 
       {/* STEP 4: Hardware Verification & Test Printing */}
-      <div className={`p-6 rounded-3xl bg-white border transition-all ${step4Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
-        <div className="flex items-start justify-between gap-4">
+      <div className={`p-4 sm:p-6 rounded-3xl bg-white border transition-all ${step4Complete ? 'border-emerald-200 bg-emerald-50/20' : 'border-slate-200'}`}>
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${step4Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
+              <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${step4Complete ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'}`}>
                 {step4Complete ? '✓' : '4'}
               </span>
               <h3 className="text-base font-bold text-slate-900">Step 4: Hardware Verification & Test Printing</h3>
             </div>
-            <p className="text-xs text-slate-500 pl-8">
-              Verify end-to-end communication with your selected printers. Each test print targets only the specified device without fallback.
+            <p className="text-xs text-slate-500">
+              Verify end-to-end communication with your selected printers. Each test print targets only the specified device.
             </p>
           </div>
 
-          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${step4Complete ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+          <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 self-start sm:self-auto ${step4Complete ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
             {step4Complete ? 'Verified Live' : 'Pending Verification'}
           </span>
         </div>
 
-        <div className="pl-0 sm:pl-8 pt-4 space-y-4">
+        <div className="pt-4 space-y-4">
           {selectedPrinters.length === 0 ? (
             <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-800">
               Please select at least one active printer in <strong>Step 3</strong> to verify printing.
@@ -1061,32 +1033,35 @@ export default function PrinterAndAgentSetup({
                   const isTesting = testingPrinterName === pName;
 
                   return (
-                    <div key={pName} className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between gap-3">
-                      <div>
-                        <strong className="text-xs text-slate-900 block truncate">{pName}</strong>
-                        <span className="text-[11px] text-slate-500">
+                    <div key={pName} className="p-4 bg-slate-50/80 hover:bg-slate-100/60 rounded-2xl border border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
+                      <div className="min-w-0 flex-1">
+                        <strong className="text-xs text-slate-900 block truncate" title={pName}>{pName}</strong>
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
                           {isVerified ? (
                             <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Verified Operational
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Verified Operational
                             </span>
                           ) : (
-                            <span className="text-slate-500">Awaiting diagnostic test</span>
+                            <span className="text-slate-500 flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0" />
+                              Awaiting diagnostic test
+                            </span>
                           )}
-                        </span>
+                        </div>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => handleTestPrint(pName)}
                         disabled={isTesting || (pObj && (!pObj.is_online || pObj.has_blocking_alert))}
-                        className={`px-3 py-1.5 rounded-xl font-bold text-xs transition inline-flex items-center gap-1.5 ${
+                        className={`w-full sm:w-auto px-4 py-2 rounded-xl font-extrabold text-xs transition inline-flex items-center justify-center gap-1.5 shrink-0 ${
                           isVerified
                             ? 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                            : 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm'
-                        } disabled:opacity-40`}
+                            : 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                        } disabled:opacity-40 disabled:cursor-not-allowed`}
                       >
-                        {isTesting ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
-                        {isVerified ? 'Retest' : 'Test Now'}
+                        {isTesting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                        <span>{isVerified ? 'Retest' : 'Test Now'}</span>
                       </button>
                     </div>
                   );
@@ -1229,7 +1204,7 @@ export default function PrinterAndAgentSetup({
       {/* ======================================================== */}
       {/* LIVE AGENT STATUS & TROUBLESHOOTING                      */}
       {/* ======================================================== */}
-      <div className="p-6 rounded-3xl bg-white border border-slate-200 space-y-4">
+      <div className="p-4 sm:p-6 rounded-3xl bg-white border border-slate-200 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
             Workstation Diagnostics & Status

@@ -4,7 +4,22 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeShopPricing, getDefaultShopPricing } from '../services/printOptions.js';
+import { DatabaseClient } from '../database/dbClient.js';
 dotenv.config();
+
+let dbClientInstance = null;
+function getDb() {
+  const mode = (process.env.DATABASE_MODE || 'local').toLowerCase().trim();
+  if (mode !== 'postgres' && mode !== 'supabase') return null;
+  if (!dbClientInstance) {
+    try {
+      dbClientInstance = new DatabaseClient();
+    } catch (e) {
+      console.warn('[Store] Could not initialize PostgreSQL client:', e.message);
+    }
+  }
+  return dbClientInstance;
+}
 
 const localAgentTokenPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'local-agent-token');
 function getLocalAgentToken() {
@@ -314,6 +329,420 @@ class DataStore {
       { id: "sub_3", name: "Professional", price: 499, period: "monthly", max_printers: 5, max_orders: 5000, commission: "0.0%" },
       { id: "sub_4", name: "Business", price: 999, period: "monthly", max_printers: 999, max_orders: 999999, commission: "0.0%" }
     ];
+    this._pendingShopSyncs = new Map();
+    this._pendingCustomerSyncs = new Map();
+  }
+
+  // Database Sync Helpers for Supabase PostgreSQL
+  async initFromDatabase() {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    const toIso = (val) => (val instanceof Date ? val.toISOString() : val);
+    try {
+      // 1. Sync shops
+      const shopsRes = await db.query('SELECT * FROM shops');
+      if (shopsRes.rows.length > 0) {
+        this.shops = shopsRes.rows.map(r => ({
+          ...r,
+          created_at: toIso(r.created_at),
+          updated_at: toIso(r.updated_at),
+          pricing: normalizeShopPricing(r.pricing),
+          agent_status: r.agent_status || { connected: false, detected_printers: [] },
+          settings: r.settings || {},
+          services: r.services || [],
+          products: structuredClone(defaultStationeryProducts)
+        }));
+      } else {
+        for (const s of this.shops) {
+          await this._syncShopToDb(s);
+        }
+      }
+
+      // 1.5 Load persisted shop products from PostgreSQL if present
+      try {
+        const prodRes = await db.query('SELECT * FROM products ORDER BY created_at ASC');
+        if (prodRes.rows.length > 0) {
+          const byShop = new Map();
+          for (const p of prodRes.rows) {
+            if (!byShop.has(p.shop_id)) byShop.set(p.shop_id, []);
+            byShop.get(p.shop_id).push({
+              id: p.id,
+              name: p.name,
+              description: p.description || '',
+              category: p.category || 'Stationery',
+              price: Number(p.price || 0),
+              stock: Number(p.stock || 0),
+              available: p.is_available !== false,
+              status: p.status || 'active',
+              enabled: p.status !== 'disabled',
+              image: p.image_url || '',
+              created_at: toIso(p.created_at),
+              updated_at: toIso(p.updated_at)
+            });
+          }
+          for (const shop of this.shops) {
+            if (byShop.has(shop.id)) shop.products = byShop.get(shop.id);
+          }
+        }
+      } catch (prodErr) {
+        console.warn('[Store] Could not load products from PostgreSQL:', prodErr.message);
+      }
+
+      // 2. Sync customers
+      const custRes = await db.query('SELECT * FROM customers');
+      if (custRes.rows.length > 0) {
+        this.customers = custRes.rows.map(r => {
+          const [salt, hash] = (r.password_hash || '').split(':');
+          return {
+            id: r.id,
+            name: r.name,
+            phone: r.phone,
+            email: r.email,
+            salt: salt || '',
+            hash: hash || '',
+            created_at: toIso(r.created_at)
+          };
+        });
+      }
+
+      // 3. Sync orders
+      const ordersRes = await db.query('SELECT * FROM orders ORDER BY created_at DESC');
+      if (ordersRes.rows.length > 0) {
+        this.orders = ordersRes.rows.map(r => ({
+          id: r.id,
+          order_number: r.order_number || r.id,
+          shop_id: r.shop_id,
+          customer_id: r.customer_id,
+          customer_name: r.customer_name,
+          customer_phone: r.customer_phone,
+          customer_email: r.customer_email,
+          type: r.type || 'print',
+          status: r.status || 'queued',
+          payment: r.payment || {},
+          files: r.files || [],
+          summary: r.summary || {},
+          pickup_code: r.pickup_code,
+          notes: r.notes,
+          file_expired: r.file_expired,
+          print_config: r.print_config || {},
+          pricing_breakdown: r.pricing_breakdown || {},
+          pricing_snapshot: r.pricing_snapshot || {},
+          pricing_version: r.pricing_version || 1,
+          created_at: toIso(r.created_at),
+          updated_at: toIso(r.updated_at)
+        }));
+      }
+      this.persistShops();
+      this.persistCustomers();
+      this.persistOrders();
+      console.log(`[Store] Synced from Supabase PostgreSQL: ${this.shops.length} shops, ${this.customers.length} customers, ${this.orders.length} orders.`);
+    } catch (err) {
+      console.error('[Store] Error syncing from Supabase PostgreSQL:', err.message);
+    }
+  }
+
+  async _syncShopToDb(shopData) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    const syncPromise = (async () => {
+      try {
+        await db.query(`
+          INSERT INTO shops (
+            id, name, slug, owner_name, email, phone, address, city, state, pincode,
+            status, pricing_version, subscription_plan, subscription_status, trial_days_left,
+            agent_token, agent_status, settings, pricing, services, created_at, updated_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15,
+            $16, $17, $18, $19, $20, NOW(), NOW()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            name = EXCLUDED.name,
+            slug = EXCLUDED.slug,
+            owner_name = EXCLUDED.owner_name,
+            email = EXCLUDED.email,
+            phone = EXCLUDED.phone,
+            address = EXCLUDED.address,
+            city = EXCLUDED.city,
+            state = EXCLUDED.state,
+            pincode = EXCLUDED.pincode,
+            status = EXCLUDED.status,
+            pricing_version = EXCLUDED.pricing_version,
+            subscription_plan = EXCLUDED.subscription_plan,
+            subscription_status = EXCLUDED.subscription_status,
+            trial_days_left = EXCLUDED.trial_days_left,
+            agent_token = EXCLUDED.agent_token,
+            agent_status = EXCLUDED.agent_status,
+            settings = EXCLUDED.settings,
+            pricing = EXCLUDED.pricing,
+            services = EXCLUDED.services,
+            updated_at = NOW();
+        `, [
+          shopData.id,
+          shopData.name,
+          shopData.slug,
+          shopData.owner_name || 'Owner',
+          shopData.email || null,
+          shopData.phone || null,
+          shopData.address || null,
+          shopData.city || null,
+          shopData.state || null,
+          shopData.pincode || null,
+          shopData.status || 'active',
+          Number(shopData.pricing_version || 1),
+          shopData.subscription_plan || 'Growth',
+          shopData.subscription_status || 'trial',
+          Number(shopData.trial_days_left || 30),
+          shopData.agent_token || null,
+          JSON.stringify(shopData.agent_status || {}),
+          JSON.stringify(shopData.settings || {}),
+          JSON.stringify(shopData.pricing || {}),
+          JSON.stringify(shopData.services || [])
+        ]);
+      } catch (err) {
+        console.warn(`[Store] Failed to sync shop ${shopData.id} to PostgreSQL:`, err.message);
+      } finally {
+        this._pendingShopSyncs.delete(shopData.id);
+      }
+    })();
+    this._pendingShopSyncs.set(shopData.id, syncPromise);
+    return syncPromise;
+  }
+
+  async _syncShopUpdateToDb(id, updates) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    try {
+      const shop = this.getShopById(id);
+      if (!shop) return;
+      await db.query(`
+        UPDATE shops SET
+          name = COALESCE($2, name),
+          slug = COALESCE($3, slug),
+          owner_name = COALESCE($4, owner_name),
+          email = COALESCE($5, email),
+          phone = COALESCE($6, phone),
+          address = COALESCE($7, address),
+          city = COALESCE($8, city),
+          state = COALESCE($9, state),
+          pincode = COALESCE($10, pincode),
+          status = COALESCE($11, status),
+          pricing_version = COALESCE($12, pricing_version),
+          subscription_plan = COALESCE($13, subscription_plan),
+          subscription_status = COALESCE($14, subscription_status),
+          trial_days_left = COALESCE($15, trial_days_left),
+          agent_token = COALESCE($16, agent_token),
+          agent_status = COALESCE($17::jsonb, agent_status),
+          settings = COALESCE($18::jsonb, settings),
+          pricing = COALESCE($19::jsonb, pricing),
+          services = COALESCE($20::jsonb, services),
+          updated_at = NOW()
+        WHERE id = $1;
+      `, [
+        id,
+        updates.name || null,
+        updates.slug || null,
+        updates.owner_name || null,
+        updates.email || null,
+        updates.phone || null,
+        updates.address || null,
+        updates.city || null,
+        updates.state || null,
+        updates.pincode || null,
+        updates.status || null,
+        updates.pricing_version !== undefined ? updates.pricing_version : null,
+        updates.subscription_plan || null,
+        updates.subscription_status || null,
+        updates.trial_days_left !== undefined ? updates.trial_days_left : null,
+        updates.agent_token || null,
+        updates.agent_status ? JSON.stringify(shop.agent_status) : null,
+        updates.settings ? JSON.stringify(shop.settings) : null,
+        updates.pricing ? JSON.stringify(shop.pricing) : null,
+        updates.services ? JSON.stringify(shop.services) : null
+      ]);
+    } catch (err) {
+      console.warn(`[Store] Failed to sync shop update for ${id} to PostgreSQL:`, err.message);
+    }
+  }
+
+  async _syncShopDeleteToDb(id) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    try {
+      await db.query('DELETE FROM shops WHERE id = $1', [id]);
+    } catch (err) {
+      console.warn(`[Store] Failed to delete shop ${id} from PostgreSQL:`, err.message);
+    }
+  }
+
+  async _syncCustomerToDb(customer) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    const syncPromise = (async () => {
+      try {
+        const passwordHash = (customer.salt && customer.hash) ? `${customer.salt}:${customer.hash}` : (customer.password_hash || null);
+        await db.query(`
+          INSERT INTO customers (id, name, phone, email, password_hash, preferences, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, NOW()), NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            name = EXCLUDED.name,
+            phone = EXCLUDED.phone,
+            email = EXCLUDED.email,
+            password_hash = COALESCE(EXCLUDED.password_hash, customers.password_hash),
+            preferences = EXCLUDED.preferences,
+            updated_at = NOW();
+        `, [
+          customer.id,
+          customer.name || 'Customer',
+          customer.phone || null,
+          customer.email || null,
+          passwordHash,
+          JSON.stringify(customer.preferences || {}),
+          customer.created_at || null
+        ]);
+      } catch (err) {
+        console.warn(`[Store] Failed to sync customer ${customer.id} to PostgreSQL:`, err.message);
+      } finally {
+        this._pendingCustomerSyncs.delete(customer.id);
+      }
+    })();
+    this._pendingCustomerSyncs.set(customer.id, syncPromise);
+    return syncPromise;
+  }
+
+  async _syncCustomerUpdateToDb(id, updates) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    try {
+      const customer = this.getCustomer(id);
+      if (!customer) return;
+      const passwordHash = (updates.salt && updates.hash) ? `${updates.salt}:${updates.hash}` : (updates.password_hash || null);
+      await db.query(`
+        UPDATE customers SET
+          name = COALESCE($2, name),
+          phone = COALESCE($3, phone),
+          email = COALESCE($4, email),
+          password_hash = COALESCE($5, password_hash),
+          preferences = COALESCE($6::jsonb, preferences),
+          updated_at = NOW()
+        WHERE id = $1;
+      `, [
+        id,
+        updates.name || null,
+        updates.phone || null,
+        updates.email || null,
+        passwordHash,
+        updates.preferences ? JSON.stringify(updates.preferences) : null
+      ]);
+    } catch (err) {
+      console.warn(`[Store] Failed to sync customer update for ${id} to PostgreSQL:`, err.message);
+    }
+  }
+
+  async _syncOrderToDb(order) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    try {
+      if (order.shop_id && this._pendingShopSyncs.has(order.shop_id)) {
+        await this._pendingShopSyncs.get(order.shop_id);
+      }
+      let customerId = order.customer_id || null;
+      if (customerId) {
+        if (this._pendingCustomerSyncs.has(customerId)) {
+          await this._pendingCustomerSyncs.get(customerId);
+        }
+        const cRes = await db.query('SELECT id FROM customers WHERE id = $1', [customerId]);
+        if (cRes.rows.length === 0) customerId = null;
+      }
+
+      await db.query(`
+        INSERT INTO orders (
+          id, order_number, shop_id, customer_id, customer_name, customer_phone, customer_email,
+          type, status, payment, files, summary, pickup_code, notes, file_expired,
+          print_config, pricing_breakdown, pricing_snapshot, pricing_version, created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13, $14, $15,
+          $16, $17, $18, $19, COALESCE($20::timestamptz, NOW()), NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          status = EXCLUDED.status,
+          payment = EXCLUDED.payment,
+          files = EXCLUDED.files,
+          summary = EXCLUDED.summary,
+          pickup_code = EXCLUDED.pickup_code,
+          notes = EXCLUDED.notes,
+          file_expired = EXCLUDED.file_expired,
+          print_config = EXCLUDED.print_config,
+          pricing_breakdown = EXCLUDED.pricing_breakdown,
+          pricing_snapshot = EXCLUDED.pricing_snapshot,
+          pricing_version = EXCLUDED.pricing_version,
+          updated_at = NOW();
+      `, [
+        order.id,
+        order.order_number || order.id,
+        order.shop_id,
+        customerId,
+        order.customer_name || 'Customer',
+        order.customer_phone || null,
+        order.customer_email || null,
+        order.type || 'print',
+        order.status || 'queued',
+        JSON.stringify(order.payment || {}),
+        JSON.stringify(order.files || []),
+        JSON.stringify(order.summary || {}),
+        order.pickup_code || null,
+        order.notes || null,
+        Boolean(order.file_expired),
+        JSON.stringify(order.print_config || {}),
+        JSON.stringify(order.pricing_breakdown || {}),
+        JSON.stringify(order.pricing_snapshot || {}),
+        Number(order.pricing_version || 1),
+        order.created_at || null
+      ]);
+    } catch (err) {
+      console.warn(`[Store] Failed to sync order ${order.id} to PostgreSQL:`, err.message);
+    }
+  }
+
+  async _syncOrderUpdateToDb(id, updates) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres') return;
+    try {
+      const order = this.getOrderById(id);
+      if (!order) return;
+      await db.query(`
+        UPDATE orders SET
+          status = COALESCE($2, status),
+          payment = COALESCE($3::jsonb, payment),
+          files = COALESCE($4::jsonb, files),
+          summary = COALESCE($5::jsonb, summary),
+          pickup_code = COALESCE($6, pickup_code),
+          notes = COALESCE($7, notes),
+          file_expired = COALESCE($8, file_expired),
+          print_config = COALESCE($9::jsonb, print_config),
+          pricing_breakdown = COALESCE($10::jsonb, pricing_breakdown),
+          pricing_snapshot = COALESCE($11::jsonb, pricing_snapshot),
+          pricing_version = COALESCE($12, pricing_version),
+          updated_at = NOW()
+        WHERE id = $1;
+      `, [
+        id,
+        updates.status || null,
+        updates.payment ? JSON.stringify(order.payment) : null,
+        updates.files ? JSON.stringify(order.files) : null,
+        updates.summary ? JSON.stringify(order.summary) : null,
+        updates.pickup_code || null,
+        updates.notes || null,
+        updates.file_expired !== undefined ? Boolean(updates.file_expired) : null,
+        updates.print_config ? JSON.stringify(order.print_config) : null,
+        updates.pricing_breakdown ? JSON.stringify(order.pricing_breakdown) : null,
+        updates.pricing_snapshot ? JSON.stringify(order.pricing_snapshot) : null,
+        updates.pricing_version !== undefined ? Number(updates.pricing_version) : null
+      ]);
+    } catch (err) {
+      console.warn(`[Store] Failed to sync order update for ${id} to PostgreSQL:`, err.message);
+    }
   }
 
   // Shop operations
@@ -347,6 +776,7 @@ class DataStore {
       fs.writeFileSync(localAgentTokenPath, updates.agent_token, { encoding: 'utf8', mode: 0o600 });
     }
     this.persistShops();
+    this._syncShopUpdateToDb(id, finalUpdates);
     return this.shops[idx];
   }
 
@@ -367,6 +797,15 @@ class DataStore {
     shopData.trial_days_left ??= 3;
     this.shops.push(shopData);
     this.persistShops();
+    this._syncShopToDb(shopData);
+    return shopData;
+  }
+
+  async createShopAndSync(shopData) {
+    this.createShop(shopData);
+    if (this._pendingShopSyncs.has(shopData.id)) {
+      await this._pendingShopSyncs.get(shopData.id);
+    }
     return shopData;
   }
 
@@ -375,6 +814,7 @@ class DataStore {
     if (idx === -1) return false;
     this.shops.splice(idx, 1);
     this.persistShops();
+    this._syncShopDeleteToDb(id);
     return true;
   }
 
@@ -405,6 +845,7 @@ class DataStore {
   createCustomer(data) {
     this.customers.push(data);
     this.persistCustomers();
+    this._syncCustomerToDb(data);
     return data;
   }
 
@@ -413,6 +854,7 @@ class DataStore {
     if (idx === -1) return null;
     this.customers[idx] = { ...this.customers[idx], ...updates, updated_at: new Date().toISOString() };
     this.persistCustomers();
+    this._syncCustomerUpdateToDb(id, updates);
     return this.customers[idx];
   }
 
@@ -556,6 +998,30 @@ class DataStore {
     safeWriteJsonSync(persistedSupportPath, this.supportRequests);
   }
 
+  async syncProductsToDb(shopId, products = []) {
+    const db = getDb();
+    if (!db || db.mode !== 'postgres' || !shopId) return;
+    try {
+      await db.query('DELETE FROM products WHERE shop_id = $1', [shopId]);
+      for (const p of products) {
+        await db.query(`
+          INSERT INTO products (id, shop_id, name, description, category, price, stock, is_available, status, image_url, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            name = EXCLUDED.name, description = EXCLUDED.description, category = EXCLUDED.category,
+            price = EXCLUDED.price, stock = EXCLUDED.stock, is_available = EXCLUDED.is_available,
+            status = EXCLUDED.status, image_url = EXCLUDED.image_url, updated_at = NOW();
+        `, [
+          p.id, shopId, p.name || 'Product', p.description || '', p.category || 'Stationery',
+          Number(p.price || 0), Number(p.stock || 0), p.available !== false,
+          p.status || (p.enabled === false ? 'disabled' : 'active'), p.image || ''
+        ]);
+      }
+    } catch (err) {
+      console.warn(`[Store] Failed to sync products for ${shopId} to PostgreSQL:`, err.message);
+    }
+  }
+
   persistShops() {
     safeWriteJsonSync(persistedShopsPath, this.shops);
   }
@@ -574,6 +1040,7 @@ class DataStore {
   createOrder(orderData) {
     this.orders.unshift(orderData);
     this.persistOrders();
+    this._syncOrderToDb(orderData);
     return orderData;
   }
 
@@ -582,6 +1049,7 @@ class DataStore {
     if (idx === -1) return null;
     this.orders[idx] = { ...this.orders[idx], ...updates };
     this.persistOrders();
+    this._syncOrderUpdateToDb(id, updates);
     return this.orders[idx];
   }
 

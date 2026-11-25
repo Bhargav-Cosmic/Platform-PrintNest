@@ -2,7 +2,8 @@ import express from 'express';
 import { promisify } from 'util';
 import { scrypt as scryptCallback, timingSafeEqual } from 'crypto';
 import { store, customerOrder } from '../data/store.js';
-import { verifyCustomerSession, optionalCustomerSession, hashPassword } from './auth.js';
+import { verifyCustomerSession, optionalCustomerSession, hashPassword, isEmailUsedAnywhere, isPasswordUsedAnywhere } from './auth.js';
+import { validateEmail, validateStrongPassword } from '../services/validation.js';
 
 const router = express.Router();
 const scrypt = promisify(scryptCallback);
@@ -61,7 +62,6 @@ router.get('/me', verifyCustomerSession, (req, res) => {
 router.put('/profile', verifyCustomerSession, async (req, res) => {
   const name = String(req.body.name || req.body.fullName || '').trim();
   const phone = String(req.body.phone || req.body.mobile || '').trim();
-  const email = String(req.body.email || '').trim().toLowerCase();
 
   if (name.length < 2) {
     return res.status(400).json({ success: false, message: 'Name must be at least 2 characters long.' });
@@ -72,11 +72,16 @@ router.put('/profile', verifyCustomerSession, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Please enter a valid 10-digit mobile number.' });
   }
 
-  if (email && !/^\S+@\S+\.\S+$/.test(email)) {
-    return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+  let email = req.customer.email || '';
+  if (req.body.email !== undefined && String(req.body.email).trim()) {
+    const emailCheck = validateEmail(req.body.email);
+    if (!emailCheck.valid) {
+      return res.status(400).json({ success: false, message: emailCheck.message });
+    }
+    email = emailCheck.email;
   }
 
-  // Duplicate checks against other customers
+  // Duplicate checks against other customers and merchants
   if (cleanPhone) {
     const existingPhone = store.customers.find(c => c.id !== req.customer.id && c.phone && c.phone.replace(/[^0-9]/g, '') === cleanPhone);
     if (existingPhone) {
@@ -84,11 +89,8 @@ router.put('/profile', verifyCustomerSession, async (req, res) => {
     }
   }
 
-  if (email) {
-    const existingEmail = store.customers.find(c => c.id !== req.customer.id && c.email && c.email.toLowerCase() === email);
-    if (existingEmail) {
-      return res.status(409).json({ success: false, message: 'Another account already uses this email address.' });
-    }
+  if (email && await isEmailUsedAnywhere(email, req.customer.id)) {
+    return res.status(409).json({ success: false, message: 'Another account already uses this email address.' });
   }
 
   const updates = { name };
@@ -126,12 +128,17 @@ router.put('/password', verifyCustomerSession, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Please enter your current password.' });
   }
 
-  if (newPassword.length < 4) {
-    return res.status(400).json({ success: false, message: 'New password must be at least 4 characters long.' });
+  const pwdCheck = validateStrongPassword(newPassword, { email: req.customer.email, phone: req.customer.phone });
+  if (!pwdCheck.valid) {
+    return res.status(400).json({ success: false, message: pwdCheck.message });
   }
 
   if (newPassword !== confirmPassword) {
     return res.status(400).json({ success: false, message: 'New passwords do not match.' });
+  }
+
+  if (newPassword === currentPassword || await isPasswordUsedAnywhere(newPassword, req.customer.id)) {
+    return res.status(409).json({ success: false, message: 'New password must be unique and not match your current or any existing account password.' });
   }
 
   // Verify current password

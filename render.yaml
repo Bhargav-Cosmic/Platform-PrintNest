@@ -23,6 +23,6 @@ services:
       - key: PUBLIC_APP_URL
         value: https://printnest-a56o.onrender.com
       - key: SUPER_ADMIN_EMAIL
-        value: admin
+        value: superadmin
       - key: SUPER_ADMIN_TOKEN
-        value: superadmin123
+        value: superadmin@123

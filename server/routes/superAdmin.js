@@ -42,7 +42,7 @@ router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: '
   const identifier = String(email || username || '').trim().toLowerCase();
   const pwd = String(password || '');
   const configuredToken = getSuperAdminToken();
-  const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || 'admin').trim().toLowerCase();
+  const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || 'superadmin').trim().toLowerCase();
 
   if (!configuredToken) {
     return res.status(503).json({ success: false, message: 'Platform administrator access is not configured.' });
@@ -122,7 +122,10 @@ router.get('/overview', (req, res) => {
           email: s.email,
           phone: s.phone,
           city: s.city,
-          plan: s.subscription_plan,
+          address: s.address || '',
+          upi_id: s.upi_id || '',
+          accepting_orders: s.accepting_orders !== false,
+          plan: s.subscription_plan || 'Starter',
           status: s.status || 'active',
           subscription_status: s.subscription_status || 'trial',
           trial_days_left: s.trial_days_left ?? 3,
@@ -138,6 +141,13 @@ router.get('/overview', (req, res) => {
   });
 });
 
+function emitShopUpdate(req, shop) {
+  const io = req.app.get('io');
+  if (io && shop?.id) {
+    io.to(`shop_${shop.id}`).emit('SHOP_UPDATED', serializePlatformShop(shop));
+  }
+}
+
 /**
  * Toggle Shop Status (Active vs Suspended)
  */
@@ -152,22 +162,58 @@ router.patch('/shops/:id/status', (req, res) => {
   const updated = store.updateShop(id, { status });
   if (!updated) return res.status(404).json({ success: false, message: 'Shop not found' });
 
+  emitShopUpdate(req, updated);
   return res.json({ success: true, data: { id: updated.id, status: updated.status } });
 });
 
 /**
- * Extend or Set Shop 3-Day Free Trial
+ * Update Shop Details from SuperAdmin (Reflects directly in Shop & Storefront)
+ */
+router.patch('/shops/:id', (req, res) => {
+  const { id } = req.params;
+  const shop = store.getShopById(id);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const updates = {};
+  const { name, owner_name, email, phone, city, address, upi_id, accepting_orders } = req.body || {};
+
+  if (typeof name === 'string' && name.trim()) updates.name = name.trim();
+  if (typeof owner_name === 'string' && owner_name.trim()) updates.owner_name = owner_name.trim();
+  if (typeof email === 'string') updates.email = email.trim();
+  if (typeof phone === 'string') updates.phone = phone.trim();
+  if (typeof city === 'string') updates.city = city.trim();
+  if (typeof address === 'string') updates.address = address.trim();
+  if (typeof upi_id === 'string') updates.upi_id = upi_id.trim();
+  if (typeof accepting_orders === 'boolean') updates.accepting_orders = accepting_orders;
+
+  if (Object.keys(updates).length === 0) {
+    return res.status(400).json({ success: false, message: 'No valid shop fields provided to update.' });
+  }
+
+  const updated = store.updateShop(id, updates);
+  emitShopUpdate(req, updated);
+  return res.json({ success: true, data: serializePlatformShop(updated) });
+});
+
+/**
+ * Extend or Set Shop Free Trial
  */
 router.patch('/shops/:id/trial', (req, res) => {
   const { id } = req.params;
-  const { trial_days_left, subscription_status } = req.body;
+  const { trial_days_left, add_days, subscription_status } = req.body;
+  const shop = store.getShopById(id);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
   const updates = {};
-  if (typeof trial_days_left === 'number') updates.trial_days_left = trial_days_left;
+  if (typeof add_days === 'number' && Number.isFinite(add_days) && add_days > 0) {
+    updates.trial_days_left = Math.max(0, shop.trial_days_left || 0) + Math.round(add_days);
+  } else if (typeof trial_days_left === 'number' && Number.isFinite(trial_days_left)) {
+    updates.trial_days_left = Math.max(0, Math.round(trial_days_left));
+  }
   if (subscription_status) updates.subscription_status = subscription_status;
 
   const updated = store.updateShop(id, updates);
-  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found' });
+  emitShopUpdate(req, updated);
 
   return res.json({
     success: true,
@@ -191,21 +237,38 @@ router.patch('/shops/:id/plan', (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid plan selected' });
   }
 
-  const updated = store.updateShop(id, {
-    subscription_plan: plan,
-    subscription_status: 'active'
-  });
-
-  if (!updated) {
+  const shop = store.getShopById(id);
+  if (!shop) {
     return res.status(404).json({ success: false, message: 'Shop not found' });
   }
+
+  const selectedPlan = store.subscriptions.find(p => p.name === plan) || store.subscriptions[0];
+  const updates = {
+    subscription_plan: plan,
+    subscription_status: 'active',
+    trial_days_left: Math.max(30, shop.trial_days_left || 0)
+  };
+
+  // Clamp selected printers if the downgraded plan allows fewer machines
+  const currentPrinters = shop.agent_status?.selected_printers || [];
+  if (currentPrinters.length > selectedPlan.max_printers) {
+    updates.agent_status = {
+      ...shop.agent_status,
+      selected_printers: currentPrinters.slice(0, selectedPlan.max_printers)
+    };
+  }
+
+  const updated = store.updateShop(id, updates);
+  emitShopUpdate(req, updated);
 
   return res.json({
     success: true,
     data: {
       id: updated.id,
       subscription_plan: updated.subscription_plan,
-      subscription_status: updated.subscription_status
+      subscription_status: updated.subscription_status,
+      trial_days_left: updated.trial_days_left,
+      printer_limit: selectedPlan.max_printers
     }
   });
 });
@@ -229,25 +292,39 @@ router.delete('/shops/:id', (req, res) => {
  * Create New Shop from SuperAdmin
  */
 router.post('/shops', (req, res) => {
-  const { name, owner_name, email, phone, city, plan = 'Starter' } = req.body;
-  if (!name || !owner_name) {
+  const { name, owner_name, email, phone, city, address, plan = 'Starter' } = req.body;
+  if (!name?.trim() || !owner_name?.trim()) {
     return res.status(400).json({ success: false, message: 'Shop name and owner name are required.' });
   }
 
+  const validPlans = ['Starter', 'Growth', 'Professional', 'Business'];
+  const selectedPlan = validPlans.includes(plan) ? plan : 'Starter';
+
   const id = `shop_${uuidv4().replaceAll('-', '').slice(0, 12)}`;
-  const baseShop = store.getShopById('shop_smart_print');
-  const slugBase = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 35) || 'print-shop';
+  const baseShop = store.getShopById('shop_smart_print') || store.getAllShops()[0] || {};
+  const slugBase = name.trim().toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 35) || 'print-shop';
   let slug = slugBase;
   while (store.getShopBySlug(slug)) slug = `${slugBase}-${randomBytes(2).toString('hex')}`;
 
   const shop = structuredClone(baseShop);
   Object.assign(shop, {
-    id, name, slug, owner_name, email: email || '', phone: phone || '',
-    address: 'Counter Pickup Point', city: city || 'City', state: '', pincode: '',
-    subscription_plan: plan, subscription_status: 'trial', trial_days_left: 3,
+    id,
+    name: name.trim(),
+    slug,
+    owner_name: owner_name.trim(),
+    email: (email || '').trim(),
+    phone: (phone || '').trim(),
+    address: (address || 'Counter Pickup Point').trim(),
+    city: (city || 'City').trim(),
+    state: '',
+    pincode: '',
+    accepting_orders: true,
+    subscription_plan: selectedPlan,
+    subscription_status: 'trial',
+    trial_days_left: 3,
     agent_token: `pn_agent_${randomBytes(16).toString('hex')}`,
     status: 'active',
-    agent_status: { connected: false, version: 'v1.2.0', detected_printers: [] }
+    agent_status: { connected: false, version: 'v1.2.0', detected_printers: [], selected_printers: [] }
   });
 
   store.createShop(shop);

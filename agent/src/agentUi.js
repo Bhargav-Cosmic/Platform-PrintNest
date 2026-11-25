@@ -169,68 +169,96 @@ function renderDashboardHtml(ctx) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PrintNest Windows Hardware Bridge</title>
+  <title>PrintNest Desktop Agent • Hardware Spooler</title>
   <style>
     :root {
-      --bg: #f8fafc;
-      --card: #ffffff;
-      --border: #e2e8f0;
-      --border-focus: #3b82f6;
-      --text: #0f172a;
-      --muted: #64748b;
-      --primary: #1d4ed8;
-      --primary-hover: #1e40af;
-      --success: #059669;
-      --success-bg: #ecfdf5;
-      --danger: #dc2626;
-      --danger-bg: #fef2f2;
-      --warning: #d97706;
-      --warning-bg: #fffbeb;
-      --header-bg: #090d16;
+      --bg: #0b0f19;
+      --card: #111827;
+      --card-border: rgba(255, 255, 255, 0.08);
+      --card-hover: rgba(255, 255, 255, 0.12);
+      --text: #f9fafb;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-gradient: linear-gradient(135deg, #2563eb, #4f46e5);
+      --primary-hover: #2563eb;
+      --success: #10b981;
+      --success-bg: rgba(16, 185, 129, 0.12);
+      --success-border: rgba(16, 185, 129, 0.25);
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.12);
+      --danger-border: rgba(239, 68, 68, 0.25);
+      --warning: #f59e0b;
+      --warning-bg: rgba(245, 158, 11, 0.12);
+      --warning-border: rgba(245, 158, 11, 0.25);
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 24px; max-width: 1040px; margin: 0 auto; line-height: 1.5; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px 16px;
+      max-width: 1080px;
+      margin: 0 auto;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
 
+    /* Top Obsidian Header */
     header {
-      background: var(--header-bg);
+      background: linear-gradient(180deg, #161f33 0%, #0f172a 100%);
+      border: 1px solid var(--card-border);
       color: white;
-      padding: 20px 24px;
-      border-radius: 18px;
+      padding: 22px 28px;
+      border-radius: 20px;
       margin-bottom: 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 16px;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
     }
-    .brand-wrap { display: flex; align-items: center; gap: 14px; }
+    .brand-wrap { display: flex; align-items: center; gap: 16px; }
     .brand-icon {
-      width: 44px; height: 44px;
-      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      width: 48px; height: 48px;
+      background: var(--primary-gradient);
       color: white;
-      border-radius: 12px;
+      border-radius: 14px;
       display: flex; align-items: center; justify-content: center;
-      font-size: 22px;
+      font-size: 24px;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);
     }
-    .brand-title { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
-    .brand-sub { font-size: 12px; color: #94a3b8; }
+    .brand-title { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: #ffffff; }
+    .brand-sub { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
 
     .status-badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 14px;
+      padding: 7px 16px;
       border-radius: 999px;
       font-size: 12px;
       font-weight: 700;
       letter-spacing: 0.02em;
     }
-    .status-live { background: #064e3b; color: #34d399; border: 1px solid #059669; }
-    .status-off { background: #4c0519; color: #fda4af; border: 1px solid #e11d48; }
+    .status-live {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .status-off {
+      background: rgba(239, 68, 68, 0.15);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
 
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-    .dot.live { box-shadow: 0 0 8px #34d399; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+    .dot.live { box-shadow: 0 0 10px #34d399; animation: pulse 2s infinite; }
+    @keyframes pulse {
+      0% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.6; transform: scale(1.15); }
+      100% { opacity: 1; transform: scale(1); }
+    }
 
     .grid-main {
       display: grid;
@@ -241,130 +269,161 @@ function renderDashboardHtml(ctx) {
 
     .card {
       background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 22px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
     }
     .card-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 14px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid #f1f5f9;
+      margin-bottom: 18px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     }
     .card-title {
       font-size: 13px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      color: #475569;
+      color: #cbd5e1;
     }
 
-    .input-group { margin-bottom: 14px; }
-    .label { display: block; font-size: 11.5px; font-weight: 700; color: #334155; margin-bottom: 5px; }
+    .input-group { margin-bottom: 16px; }
+    .label { display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px; }
     .input {
       width: 100%;
-      padding: 9px 12px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 13px;
-      color: #0f172a;
-      transition: border 0.15s;
+      padding: 10px 14px;
+      background: #0f172a;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 10px;
+      font-size: 13.5px;
+      color: #f8fafc;
+      transition: all 0.15s;
     }
-    .input:focus { outline: none; border-color: var(--border-focus); ring: 2px solid #bfdbfe; }
+    .input:focus {
+      outline: none;
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    }
 
-    .preset-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .preset-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
     .chip {
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-size: 11px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 11.5px;
       font-weight: 600;
-      color: #334155;
+      color: #cbd5e1;
       cursor: pointer;
       transition: all 0.15s;
     }
-    .chip:hover { background: #e2e8f0; color: #0f172a; border-color: #94a3b8; }
-    .chip.active { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+    .chip:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.2);
+    }
 
-    .pair-row { display: flex; gap: 8px; margin-top: 6px; }
+    .pair-row { display: flex; gap: 10px; margin-top: 8px; }
     .pair-input {
-      font-family: monospace;
-      font-size: 18px;
+      font-family: var(--font-mono);
+      font-size: 20px;
       font-weight: 800;
-      letter-spacing: 4px;
+      letter-spacing: 5px;
       text-align: center;
-      max-width: 160px;
-      padding: 8px;
+      max-width: 170px;
+      padding: 9px 12px;
+      background: #0f172a;
+      color: #60a5fa;
+      border: 1px solid rgba(96, 165, 250, 0.4);
     }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      padding: 8px 16px;
-      border-radius: 8px;
+      gap: 7px;
+      padding: 9px 18px;
+      border-radius: 10px;
       border: none;
-      font-size: 12.5px;
+      font-size: 13px;
       font-weight: 700;
       cursor: pointer;
       transition: all 0.15s;
     }
-    .btn-primary { background: var(--primary); color: white; }
-    .btn-primary:hover { background: var(--primary-hover); }
-    .btn-outline { background: white; border: 1px solid var(--border); color: #334155; }
-    .btn-outline:hover { background: #f8fafc; border-color: #cbd5e1; }
-    .btn-danger { background: var(--danger-bg); border: 1px solid #fca5a5; color: var(--danger); }
-    .btn-danger:hover { background: #fee2e2; }
+    .btn-primary {
+      background: var(--primary-gradient);
+      color: white;
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.3);
+    }
+    .btn-primary:hover { opacity: 0.92; transform: translateY(-1px); }
+    .btn-outline {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #e2e8f0;
+    }
+    .btn-outline:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .btn-danger {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #f87171;
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.2); }
 
-    .stat-hero { font-size: 24px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; margin-bottom: 4px; }
-    .stat-desc { font-size: 12px; color: var(--muted); }
+    .stat-hero { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 4px; }
+    .stat-desc { font-size: 12.5px; color: var(--muted); }
 
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th {
       text-align: left;
-      padding: 10px 14px;
-      background: #f8fafc;
-      color: #475569;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, 0.03);
+      color: #94a3b8;
       font-weight: 700;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       font-size: 11.5px;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
     }
-    td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+    td {
+      padding: 14px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      vertical-align: middle;
+      color: #e2e8f0;
+    }
     tr:last-child td { border-bottom: none; }
-    tr:hover td { background: #fafafa; }
+    tr:hover td { background: rgba(255, 255, 255, 0.025); }
 
     .badge-pill {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-size: 11px;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 11.5px;
       font-weight: 700;
     }
-    .badge-emerald { background: var(--success-bg); color: var(--success); border: 1px solid #a7f3d0; }
-    .badge-blue { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
-    .badge-amber { background: var(--warning-bg); color: var(--warning); border: 1px solid #fde68a; }
-    .badge-slate { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+    .badge-emerald { background: var(--success-bg); color: #34d399; border: 1px solid var(--success-border); }
+    .badge-blue { background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); }
+    .badge-amber { background: var(--warning-bg); color: #fbbf24; border: 1px solid var(--warning-border); }
+    .badge-slate { background: rgba(255, 255, 255, 0.06); color: #94a3b8; border: 1px solid rgba(255, 255, 255, 0.1); }
 
     .alert-box {
-      padding: 12px 14px;
-      border-radius: 10px;
-      font-size: 12px;
-      margin-top: 12px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      font-size: 12.5px;
+      margin-top: 14px;
       display: flex;
       align-items: flex-start;
-      gap: 10px;
+      gap: 12px;
     }
-    .alert-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
-    .alert-warn { background: var(--warning-bg); border: 1px solid #fde68a; color: #92400e; }
+    .alert-info { background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.3); color: #bfdbfe; }
+    .alert-warn { background: var(--warning-bg); border: 1px solid var(--warning-border); color: #fde68a; }
   </style>
 </head>
 <body>
@@ -375,7 +434,7 @@ function renderDashboardHtml(ctx) {
       <div class="brand-icon">🖨️</div>
       <div>
         <div class="brand-title">PrintNest Desktop Agent</div>
-        <div class="brand-sub">Universal Windows Print Spooler & Hardware Dispatcher</div>
+        <div class="brand-sub">Universal Windows Print Spooler &amp; Realtime Hardware Dispatcher</div>
       </div>
     </div>
     <div style="display: flex; align-items: center; gap: 12px;">
@@ -383,7 +442,7 @@ function renderDashboardHtml(ctx) {
         <span class="dot ${isConnected ? 'live' : ''}"></span>
         <span id="cloudStatusText">${isConnected ? 'Cloud Connected' : 'Disconnected from Cloud'}</span>
       </span>
-      <span style="font-size: 11px; color: #94a3b8; font-family: monospace;">${ctx.config.version}</span>
+      <span style="font-size: 11.5px; color: #64748b; font-family: var(--font-mono);">${ctx.config.version}</span>
     </div>
   </header>
 
@@ -393,7 +452,7 @@ function renderDashboardHtml(ctx) {
     <!-- Card 1: Cloud Server & Shop Pairing -->
     <div class="card">
       <div class="card-header">
-        <span class="card-title">1. Cloud Server & Shop Pairing</span>
+        <span class="card-title">1. Cloud Server &amp; Shop Pairing</span>
         <span class="badge-pill ${isPaired ? 'badge-emerald' : 'badge-slate'}">
           ${isPaired ? 'Shop Paired' : 'Not Paired'}
         </span>
@@ -402,12 +461,12 @@ function renderDashboardHtml(ctx) {
       <!-- Server URL configuration -->
       <div class="input-group">
         <label class="label">Target PrintNest Cloud URL</label>
-        <div style="display: flex; gap: 6px;">
+        <div style="display: flex; gap: 8px;">
           <input type="text" id="serverInput" class="input" value="${currentUrl}">
           <button class="btn btn-outline" onclick="saveServerUrl()">Save</button>
         </div>
         <div class="preset-chips">
-          <span style="font-size: 10.5px; color: #94a3b8; align-self: center;">Presets:</span>
+          <span style="font-size: 11px; color: #64748b; align-self: center;">Presets:</span>
           <button class="chip" onclick="setPreset('https://printnest-a56o.onrender.com')">☁️ Render Cloud</button>
           <button class="chip" onclick="setPreset('http://localhost:5000')">💻 Local Dev</button>
         </div>
@@ -421,10 +480,10 @@ function renderDashboardHtml(ctx) {
           <button class="btn btn-primary" onclick="submitPair()">Pair Shop</button>
           ${isPaired ? `<button class="btn btn-danger" onclick="unpairShop()" title="Unpair and clear DPAPI credentials">Unpair</button>` : ''}
         </div>
-        <p style="font-size: 11px; color: #64748b; margin-top: 6px;">
+        <p style="font-size: 12px; color: #94a3b8; margin-top: 8px;">
           ${isPaired 
-            ? `Currently linked to: <strong>${ctx.shopName || 'Paired Shop'}</strong>` 
-            : 'Generate your 6-digit code in Merchant Dashboard > Hardware Setup.'}
+            ? `Currently linked to: <strong style="color: #60a5fa;">${ctx.shopName || 'Paired Shop'}</strong>` 
+            : 'Generate your 6-digit code in Merchant Dashboard &gt; Hardware Setup.'}
         </p>
       </div>
 
@@ -448,13 +507,13 @@ function renderDashboardHtml(ctx) {
     <!-- Card 2: Print Mode & Hardware Status -->
     <div class="card">
       <div class="card-header">
-        <span class="card-title">2. Spooler Automation & Mode</span>
-        <button class="btn btn-outline" style="font-size: 11px; padding: 4px 10px;" onclick="refreshPrinters()">
+        <span class="card-title">2. Spooler Automation &amp; Mode</span>
+        <button class="btn btn-outline" style="font-size: 11.5px; padding: 5px 12px;" onclick="refreshPrinters()">
           🔄 Query Spooler
         </button>
       </div>
 
-      <div style="margin-bottom: 18px;">
+      <div style="margin-bottom: 20px;">
         <div class="stat-hero" style="color: ${autoPrint ? 'var(--success)' : 'var(--warning)'};">
           ${autoPrint ? '⚡ Automatic Print' : '✋ Manual Approval'}
         </div>
@@ -463,19 +522,19 @@ function renderDashboardHtml(ctx) {
             ? 'Incoming customer orders dispatch directly to selected Windows spooler.' 
             : 'Orders wait in local queue until approved by operator.'}
         </p>
-        <button class="btn btn-outline" style="margin-top: 10px;" onclick="toggleAutoPrint()">
+        <button class="btn btn-outline" style="margin-top: 12px;" onclick="toggleAutoPrint()">
           Toggle to ${autoPrint ? 'Manual Approval' : 'Automatic Print'}
         </button>
       </div>
 
-      <div style="padding-top: 14px; border-top: 1px solid #f1f5f9;">
+      <div style="padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
         <div style="display: flex; justify-content: space-between; align-items: baseline;">
-          <span style="font-size: 12px; font-weight: 700; color: #475569;">Connected Windows Printers</span>
+          <span style="font-size: 12.5px; font-weight: 700; color: #cbd5e1;">Connected Windows Printers</span>
           <span class="badge-pill badge-emerald">
             ${printers.filter(p => p.is_online).length} of ${printers.length} Online
           </span>
         </div>
-        <p style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
+        <p style="font-size: 11.5px; color: #64748b; margin-top: 4px;">
           Hardware queried via Windows System.Printing and WMI spooler every 30s.
         </p>
       </div>
@@ -486,8 +545,8 @@ function renderDashboardHtml(ctx) {
   <!-- Detected Printers Table -->
   <div class="card" style="margin-bottom: 24px;">
     <div class="card-header">
-      <span class="card-title">Detected Windows Printers & Hardware Capabilities</span>
-      <span style="font-size: 11.5px; color: #64748b;">${printers.length} device${printers.length === 1 ? '' : 's'} discovered</span>
+      <span class="card-title">Detected Windows Printers &amp; Hardware Capabilities</span>
+      <span style="font-size: 12px; color: #94a3b8;">${printers.length} device${printers.length === 1 ? '' : 's'} discovered</span>
     </div>
 
     <table>
@@ -511,12 +570,12 @@ function renderDashboardHtml(ctx) {
           return `
             <tr>
               <td>
-                <div style="font-weight: 800; color: #0f172a; font-size: 13px;">
+                <div style="font-weight: 800; color: #ffffff; font-size: 13.5px;">
                   ${p.name}
                   ${p.is_default ? '<span class="badge-pill badge-blue" style="margin-left: 6px; font-size: 10px;">Default</span>' : ''}
                 </div>
-                <div style="font-size: 11px; color: #64748b; margin-top: 1px;">
-                  ${p.driver_name || 'Windows Driver'} · <span style="font-family: monospace;">${p.port_name || 'Local'}</span>
+                <div style="font-size: 11.5px; color: #94a3b8; margin-top: 2px;">
+                  ${p.driver_name || 'Windows Driver'} · <span style="font-family: var(--font-mono);">${p.port_name || 'Local'}</span>
                 </div>
               </td>
               <td>
@@ -543,7 +602,7 @@ function renderDashboardHtml(ctx) {
           `;
         }).join('') : `
           <tr>
-            <td colspan="5" style="text-align: center; color: #94a3b8; padding: 24px;">
+            <td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">
               No printers detected. Verify that Windows Print Spooler service is running.
             </td>
           </tr>
@@ -556,7 +615,7 @@ function renderDashboardHtml(ctx) {
   <div class="card">
     <div class="card-header">
       <span class="card-title">Recent Print Jobs Stream</span>
-      <span style="font-size: 11.5px; color: #64748b;">${jobs.length} cached</span>
+      <span style="font-size: 12px; color: #94a3b8;">${jobs.length} cached</span>
     </div>
 
     <table>
@@ -573,13 +632,13 @@ function renderDashboardHtml(ctx) {
       <tbody>
         ${jobs.length ? jobs.map(j => `
           <tr>
-            <td style="font-family: monospace; font-weight: 700; font-size: 12px; color: #1e40af;">${j.job_id}</td>
-            <td style="font-weight: 600;">${j.customer_name || 'Walk-in'}</td>
-            <td style="color: #334155;">${j.file_name || 'Document.pdf'}</td>
-            <td style="font-size: 11.5px; color: #64748b;">
+            <td style="font-family: var(--font-mono); font-weight: 700; font-size: 12px; color: #60a5fa;">${j.job_id}</td>
+            <td style="font-weight: 600; color: #ffffff;">${j.customer_name || 'Walk-in'}</td>
+            <td style="color: #cbd5e1;">${j.file_name || 'Document.pdf'}</td>
+            <td style="font-size: 12px; color: #94a3b8;">
               ${(j.print_config?.color_mode || 'BW').toUpperCase()} · ${(j.print_config?.sides || 'SINGLE').toUpperCase()} · ${j.print_config?.copies || 1} copy
             </td>
-            <td style="font-size: 11.5px; color: #475569;">${j.printer_name || 'Auto-selected'}</td>
+            <td style="font-size: 12px; color: #cbd5e1;">${j.printer_name || 'Auto-selected'}</td>
             <td>
               <span class="badge-pill ${
                 j.status === 'ready' || j.status === 'completed' 
@@ -588,12 +647,12 @@ function renderDashboardHtml(ctx) {
               }">
                 ${(j.status || 'QUEUED').toUpperCase()}
               </span>
-              ${j.status === 'failed' ? `<button class="btn btn-outline" style="padding: 2px 8px; font-size: 10px; margin-left: 6px;" onclick="retryJob('${j.job_id}', false)">Retry</button>` : ''}
+              ${j.status === 'failed' ? `<button class="btn btn-outline" style="padding: 3px 8px; font-size: 10px; margin-left: 6px;" onclick="retryJob('${j.job_id}', false)">Retry</button>` : ''}
             </td>
           </tr>
         `).join('') : `
           <tr>
-            <td colspan="6" style="text-align: center; color: #94a3b8; padding: 24px;">
+            <td colspan="6" style="text-align: center; color: #64748b; padding: 28px;">
               No print jobs received yet. Customer orders will appear here automatically.
             </td>
           </tr>

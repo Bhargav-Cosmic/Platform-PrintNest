@@ -10,7 +10,7 @@ import {
   BarChart3, ClipboardList, Receipt, Search, Filter, Phone,
   MessageCircle, FileText, Check, ArrowRight, Layers, Copy,
   CheckCircle, XCircle, Store, BellRing, PackageCheck, Zap,
-  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag
+  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag, Menu
 } from 'lucide-react';
 
 async function apiRequest(url, options = {}) {
@@ -49,6 +49,7 @@ function formatRelativeTime(dateString) {
 
 export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [overview, setOverview] = useState(null);
   const [orders, setOrders] = useState([]);
   const [cashOrders, setCashOrders] = useState([]);
@@ -170,6 +171,10 @@ export default function AdminDashboard() {
     });
 
     socket.on('AGENT_STATUS_CHANGED', () => {
+      fetchData();
+    });
+
+    socket.on('SHOP_UPDATED', () => {
       fetchData();
     });
 
@@ -379,6 +384,39 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleOrderFileAction = async (orderId, fileIndex = 0, originalName = 'Document.pdf', inline = false) => {
+    try {
+      const url = `/api/admin/orders/${orderId}/files/${fileIndex}/download${inline ? '?inline=1' : ''}`;
+      const res = await fetch(url, { headers: authHeaders });
+      if (!res.ok) {
+        let msg = 'Could not retrieve file.';
+        try {
+          const errJson = await res.json();
+          msg = errJson.message || msg;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      if (inline) {
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        const a = document.createElement('a');
+        const downloadName = String(originalName || 'Document.pdf').toLowerCase().endsWith('.pdf')
+          ? originalName
+          : `${originalName}.pdf`;
+        a.href = blobUrl;
+        a.download = downloadName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      showToast(err.message || 'File download failed');
+    }
+  };
+
   const handleActivatePlan = async (planName) => {
     setActivatingPlan(true);
     try {
@@ -579,8 +617,8 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* SIDEBAR NAVIGATION */}
-      <aside className="w-full md:w-64 bg-white border-r border-slate-200/90 flex flex-col shrink-0 shadow-sm">
+      {/* DESKTOP SIDEBAR NAVIGATION */}
+      <aside className="hidden md:flex md:w-64 bg-white border-r border-slate-200/90 flex-col shrink-0 shadow-sm sticky top-0 h-screen overflow-y-auto">
         {/* Brand Header */}
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -600,33 +638,33 @@ export default function AdminDashboard() {
         </div>
 
         {/* Navigation Sections */}
-        <nav className="p-3 space-y-6 flex-1 overflow-y-auto">
-          {/* Group 1: Live Desk */}
+        <nav className="p-3 space-y-5 flex-1 overflow-y-auto">
+          {/* Group 1: Daily Operations */}
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">Live Desk</div>
+            <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Daily Operations</div>
             <div className="space-y-1">
               <button
                 onClick={() => setActiveTab('dashboard')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'dashboard'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <LayoutDashboard className="w-4 h-4" />
-                Dashboard Overview
+                <LayoutDashboard className="w-4 h-4 shrink-0" />
+                <span>Dashboard Overview</span>
               </button>
 
               <button
                 onClick={() => setActiveTab('orders')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'orders'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <ListOrdered className="w-4 h-4" />
-                Live Orders
+                <ListOrdered className="w-4 h-4 shrink-0" />
+                <span>Live Orders</span>
                 {orders.length > 0 && (
                   <span className={`ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     activeTab === 'orders' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
@@ -638,16 +676,16 @@ export default function AdminDashboard() {
 
               <button
                 onClick={() => setActiveTab('queue')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'queue'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Clock className="w-4 h-4" />
-                Print Queue
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>Print Queue</span>
                 {needsPrintCount > 0 && (
-                  <span className="ml-auto bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-sm">
+                  <span className="ml-auto bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full animate-pulse shadow-xs">
                     {needsPrintCount}
                   </span>
                 )}
@@ -655,16 +693,16 @@ export default function AdminDashboard() {
 
               <button
                 onClick={() => setActiveTab('payments')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'payments'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Receipt className="w-4 h-4" />
-                Counter Cash
+                <Receipt className="w-4 h-4 shrink-0" />
+                <span>Counter Cash</span>
                 {cashDueCount > 0 && (
-                  <span className="ml-auto bg-orange-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm">
+                  <span className="ml-auto bg-orange-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-xs">
                     {cashDueCount}
                   </span>
                 )}
@@ -672,99 +710,105 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          {/* Group 2: Shop Setup & Catalog */}
+          {/* Group 2: Pricing & Catalog */}
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">Catalog & Rates</div>
+            <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Catalog & Rates</div>
             <div className="space-y-1">
               <button
                 onClick={() => setActiveTab('pricing')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'pricing'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <DollarSign className="w-4 h-4" />
-                Xerox Price Slabs
+                <DollarSign className="w-4 h-4 shrink-0" />
+                <span>Printing & Xerox Rates</span>
               </button>
 
               <button
                 onClick={() => setActiveTab('services')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'services'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <ClipboardList className="w-4 h-4" />
-                Services Catalog
+                <ClipboardList className="w-4 h-4 shrink-0" />
+                <span>Services Catalog</span>
               </button>
 
               <button
                 onClick={() => setActiveTab('products')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'products'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <ShoppingBag className="w-4 h-4" />
-                Stationery Store
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                <span>Stationery Store</span>
               </button>
             </div>
           </div>
 
-          {/* Group 3: Hardware & Setup */}
+          {/* Group 3: Hardware & Station */}
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">Hardware & Poster</div>
+            <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Hardware & Station</div>
             <div className="space-y-1">
               <button
                 onClick={() => setActiveTab('agent')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'agent'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Printer className="w-4 h-4" />
-                Print Station & Hardware
-                <span className={`w-2.5 h-2.5 rounded-full ml-auto ${hw.agent_connected ? 'bg-emerald-500 shadow-sm' : 'bg-red-500 animate-pulse'}`}></span>
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>Print Station & Agent</span>
+                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
               </button>
 
               <button
                 onClick={() => setActiveTab('qr')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'qr'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <QrCode className="w-4 h-4" />
-                Counter QR Flyer
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>Counter QR Flyer</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Group 4: Management & Reports */}
+          <div>
+            <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Store & Reports</div>
+            <div className="space-y-1">
+              <button
+                onClick={() => setActiveTab('reports')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                  activeTab === 'reports'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <span>Daily Reports & Revenue</span>
               </button>
 
               <button
                 onClick={() => setActiveTab('shop')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'shop'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Settings className="w-4 h-4" />
-                Shop Profile & Hours
-              </button>
-
-              <button
-                onClick={() => setActiveTab('reports')}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition ${
-                  activeTab === 'reports'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <BarChart3 className="w-4 h-4" />
-                Daily Reports
+                <Settings className="w-4 h-4 shrink-0" />
+                <span>Shop Profile & Hours</span>
               </button>
             </div>
           </div>
@@ -791,10 +835,211 @@ export default function AdminDashboard() {
         </div>
       </aside>
 
+      {/* MOBILE SLIDE-OVER DRAWER OVERLAY */}
+      {mobileSidebarOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+          <div className="relative w-72 max-w-[85vw] bg-white h-full shadow-2xl flex flex-col z-10 animate-in slide-in-from-left duration-200">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs">
+                  <Printer className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-black text-slate-900">PrintNest</div>
+                  <div className="text-[11px] font-bold text-slate-500 truncate max-w-[140px]">{shopInfo.name}</div>
+                </div>
+              </div>
+              <button
+                onClick={() => setMobileSidebarOpen(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition"
+                aria-label="Close menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="p-3 space-y-5 flex-1 overflow-y-auto">
+              {/* Group 1: Daily Operations */}
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Daily Operations</div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => { setActiveTab('dashboard'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'dashboard' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <LayoutDashboard className="w-4 h-4 shrink-0" />
+                    <span>Dashboard Overview</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('orders'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'orders' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <ListOrdered className="w-4 h-4 shrink-0" />
+                    <span>Live Orders</span>
+                    {orders.length > 0 && <span className="ml-auto text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">{orders.length}</span>}
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('queue'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'queue' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>Print Queue</span>
+                    {needsPrintCount > 0 && <span className="ml-auto bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">{needsPrintCount}</span>}
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('payments'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'payments' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Receipt className="w-4 h-4 shrink-0" />
+                    <span>Counter Cash</span>
+                    {cashDueCount > 0 && <span className="ml-auto bg-orange-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">{cashDueCount}</span>}
+                  </button>
+                </div>
+              </div>
+
+              {/* Group 2: Pricing & Catalog */}
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Catalog & Rates</div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => { setActiveTab('pricing'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'pricing' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <DollarSign className="w-4 h-4 shrink-0" />
+                    <span>Printing & Xerox Rates</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('services'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'services' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <ClipboardList className="w-4 h-4 shrink-0" />
+                    <span>Services Catalog</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('products'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'products' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <ShoppingBag className="w-4 h-4 shrink-0" />
+                    <span>Stationery Store</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Group 3: Hardware & Station */}
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Hardware & Station</div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => { setActiveTab('agent'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'agent' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Printer className="w-4 h-4 shrink-0" />
+                    <span>Print Station & Agent</span>
+                    <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('qr'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'qr' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <QrCode className="w-4 h-4 shrink-0" />
+                    <span>Counter QR Flyer</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Group 4: Store & Reports */}
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-3 mb-1.5">Store & Reports</div>
+                <div className="space-y-1">
+                  <button
+                    onClick={() => { setActiveTab('reports'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'reports' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <BarChart3 className="w-4 h-4 shrink-0" />
+                    <span>Daily Reports & Revenue</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('shop'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'shop' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span>Shop Profile & Hours</span>
+                  </button>
+                </div>
+              </div>
+            </nav>
+
+            <div className="p-3 border-t border-slate-100 bg-slate-50">
+              <a
+                href={`/shop/${shopInfo.slug}`}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full mb-2 py-2 px-3 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>View Customer Store</span>
+              </a>
+              <button
+                onClick={() => { setMobileSidebarOpen(false); setShowSubscriptionModal(true); }}
+                className="w-full py-2 bg-slate-900 text-white rounded-xl text-xs font-bold"
+              >
+                Manage Plan ({shopInfo.subscription_plan || 'Pro'})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MAIN VIEW */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        {/* Top Header */}
-        <header className="h-16 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm px-6 flex items-center justify-between sticky top-0 z-20">
+      <main className="flex-1 flex flex-col min-w-0 overflow-y-auto pb-20 md:pb-6">
+        {/* Mobile Sticky Top Header */}
+        <div className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-2.5 sm:px-4 h-14 flex items-center justify-between gap-2 shadow-xs">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
+            <button
+              onClick={() => setMobileSidebarOpen(true)}
+              className="p-2 -ml-1 text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition shrink-0"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-black shadow-xs shrink-0">
+                <Printer className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <span className="text-xs font-black text-slate-900 block truncate leading-tight">{shopInfo.name}</span>
+                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider block truncate">{activeTab}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => setActiveTab('agent')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                hw.agent_connected ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-800 border-red-200 animate-pulse'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${hw.agent_connected ? 'bg-emerald-500' : 'bg-red-500'}`}></span>
+              <span>{hw.agent_connected ? 'Agent' : 'Offline'}</span>
+            </button>
+            <button
+              onClick={() => fetchData(true)}
+              disabled={refreshing}
+              className="p-1.5 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition"
+              title="Refresh Data"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-600' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop Header */}
+        <header className="hidden md:flex h-16 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm px-6 items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <div>
               <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
@@ -847,27 +1092,27 @@ export default function AdminDashboard() {
 
         {/* Trial Alert Banner */}
         {isTrialExpired ? (
-          <div className="bg-red-600 text-white px-6 py-2.5 flex items-center justify-between text-xs font-bold">
+          <div className="bg-red-600 text-white px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-bold">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>Your 3-Day Free Trial has expired. Upgrade your plan to continue automated printing.</span>
             </div>
             <button
               onClick={() => setShowSubscriptionModal(true)}
-              className="px-3 py-1 bg-white text-red-700 rounded-lg text-xs font-bold hover:bg-red-50 transition"
+              className="px-3 py-1 bg-white text-red-700 rounded-lg text-xs font-bold hover:bg-red-50 transition self-start sm:self-auto shrink-0"
             >
               Choose Plan
             </button>
           </div>
         ) : isTrialActive && (
-          <div className="bg-blue-50 border-b border-blue-200 text-blue-800 px-6 py-2 flex items-center justify-between text-xs font-medium">
+          <div className="bg-blue-50 border-b border-blue-200 text-blue-800 px-4 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs font-medium">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse"></span>
+              <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse shrink-0"></span>
               <span>✨ <b>Free Trial:</b> You have <b>{shopInfo.trial_days_left} days left</b> with full automated printing features enabled.</span>
             </div>
             <button
               onClick={() => setShowSubscriptionModal(true)}
-              className="text-blue-700 font-bold hover:underline"
+              className="text-blue-700 font-bold hover:underline self-start sm:self-auto shrink-0"
             >
               Upgrade Plan ➔
             </button>
@@ -875,7 +1120,7 @@ export default function AdminDashboard() {
         )}
 
         {/* Content Body */}
-        <div className="p-6 space-y-6 flex-1">
+        <div className="p-3 sm:p-6 space-y-5 flex-1 overflow-x-hidden">
           {adminError && (
             <div className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 shadow-xs" role="alert">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1081,6 +1326,7 @@ export default function AdminDashboard() {
                         order={order}
                         onCollectPayment={collectPayment}
                         onUpdateStatus={handleUpdateOrderStatus}
+                        onFileAction={handleOrderFileAction}
                       />
                     ))}
                   </div>
@@ -1223,6 +1469,7 @@ export default function AdminDashboard() {
                       order={order}
                       onCollectPayment={collectPayment}
                       onUpdateStatus={handleUpdateOrderStatus}
+                      onFileAction={handleOrderFileAction}
                     />
                   ))}
                 </div>
@@ -1323,13 +1570,13 @@ export default function AdminDashboard() {
           {/* TAB: PRICING CONFIGURATOR (Phase 3A Dynamic Pricing)        */}
           {/* ========================================================= */}
           {activeTab === 'pricing' && pricingData && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               {/* Header & Controls */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-lg font-black text-slate-900">Printing Pricing & Rate Card</h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
+                    <h3 className="text-base sm:text-lg font-black text-slate-900">Printing Pricing & Rate Card</h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
                       Rate Card v{pricingData.version || pricingData.pricing?.pricing_version || 1}
                     </span>
                   </div>
@@ -1338,28 +1585,7 @@ export default function AdminDashboard() {
                     Customer orders and quotes automatically calculate based on these rates.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setRefreshing(true);
-                      try {
-                        const refreshed = await apiRequest('/api/admin/pricing', { headers: authHeaders });
-                        setPricingData(refreshed);
-                        showToast('Pricing reloaded from server.');
-                        setAdminError('');
-                      } catch (err) {
-                        setAdminError(err.message);
-                      } finally {
-                        setRefreshing(false);
-                      }
-                    }}
-                    disabled={savingPricing || refreshing}
-                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-bold text-xs transition flex items-center gap-1.5"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                    Cancel Changes
-                  </button>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto shrink-0">
                   <button
                     type="button"
                     id="btn-save-pricing"
@@ -1381,32 +1607,53 @@ export default function AdminDashboard() {
                       }
                     }}
                     disabled={savingPricing}
-                    className="btn-primary text-xs flex items-center gap-1.5"
+                    className="order-1 sm:order-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition flex items-center justify-center gap-1.5"
                   >
                     {savingPricing ? (
                       <>
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Saving Rates...
+                        <span>Saving Rates...</span>
                       </>
                     ) : (
                       <>
                         <Check className="w-3.5 h-3.5" />
-                        Save Pricing Rates
+                        <span>Save Pricing Rates</span>
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setRefreshing(true);
+                      try {
+                        const refreshed = await apiRequest('/api/admin/pricing', { headers: authHeaders });
+                        setPricingData(refreshed);
+                        showToast('Pricing reloaded from server.');
+                        setAdminError('');
+                      } catch (err) {
+                        setAdminError(err.message);
+                      } finally {
+                        setRefreshing(false);
+                      }
+                    }}
+                    disabled={savingPricing || refreshing}
+                    className="order-2 sm:order-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-bold text-xs transition flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                    <span>Cancel Changes</span>
                   </button>
                 </div>
               </div>
 
               {/* Group A: Service Base & Minimums */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                   <Store className="w-4 h-4 text-blue-600" />
                   <h4 className="text-sm font-black text-slate-900">A. Service Pricing & Order Charges</h4>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Xerox Base Price</span>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Xerox Rate</span>
                     <div className="flex items-center gap-1">
                       <span className="text-slate-400 font-bold">₹</span>
                       <input
@@ -1424,14 +1671,14 @@ export default function AdminDashboard() {
                             }
                           });
                         }}
-                        className="bg-transparent text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
+                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
                       />
                     </div>
-                    <span className="text-[10px] text-slate-400">base xerox per sheet</span>
+                    <span className="text-[10px] text-slate-400 block">per sheet</span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Printer Base Price</span>
+                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Print Rate</span>
                     <div className="flex items-center gap-1">
                       <span className="text-slate-400 font-bold">₹</span>
                       <input
@@ -1449,14 +1696,14 @@ export default function AdminDashboard() {
                             }
                           });
                         }}
-                        className="bg-transparent text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
+                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
                       />
                     </div>
-                    <span className="text-[10px] text-slate-400">base print per sheet</span>
+                    <span className="text-[10px] text-slate-400 block">per sheet</span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Minimum Order Charge</span>
+                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Min. Order</span>
                     <div className="flex items-center gap-1">
                       <span className="text-slate-400 font-bold">₹</span>
                       <input
@@ -1475,14 +1722,14 @@ export default function AdminDashboard() {
                             }
                           });
                         }}
-                        className="bg-transparent text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
+                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
                       />
                     </div>
-                    <span className="text-[10px] text-slate-400">set to 0 for no minimum order</span>
+                    <span className="text-[10px] text-slate-400 block">0 = none</span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Additional Service Charge</span>
+                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Handling Fee</span>
                     <div className="flex items-center gap-1">
                       <span className="text-slate-400 font-bold">₹</span>
                       <input
@@ -1500,16 +1747,16 @@ export default function AdminDashboard() {
                             }
                           });
                         }}
-                        className="bg-transparent text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
+                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
                       />
                     </div>
-                    <span className="text-[10px] text-slate-400">per order handling fee</span>
+                    <span className="text-[10px] text-slate-400 block">per order</span>
                   </div>
                 </div>
               </div>
 
               {/* Group B & C: Colour & Print Side Pricing (Xerox & Printer Matrix) */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-5">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-5">
                 <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                   <Layers className="w-4 h-4 text-blue-600" />
                   <div>
@@ -1519,14 +1766,14 @@ export default function AdminDashboard() {
                 </div>
 
                 {/* Xerox Service Matrix */}
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                       📄 Xerox Service Rates
                     </span>
                     <span className="text-[11px] text-slate-400">walk-in photocopying</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
                     <div className="p-3 rounded-lg bg-white border border-slate-200">
                       <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Single</span>
                       <div className="flex items-center gap-1">
@@ -1674,14 +1921,14 @@ export default function AdminDashboard() {
                 </div>
 
                 {/* Printer Service Matrix */}
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                       🖨️ Printer Service Rates
                     </span>
                     <span className="text-[11px] text-slate-400">digital document printing</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
                     <div className="p-3 rounded-lg bg-white border border-slate-200">
                       <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Single</span>
                       <div className="flex items-center gap-1">
@@ -1830,7 +2077,7 @@ export default function AdminDashboard() {
               </div>
 
               {/* Group D: Paper Size Pricing (A4, A3, A5, Legal, Letter) */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                   <FileText className="w-4 h-4 text-blue-600" />
                   <div>
@@ -1838,7 +2085,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-slate-500">Configure paper size price adjustments added per physical sheet printed.</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
                   {['A4', 'A3', 'A5', 'Legal', 'Letter'].map((size) => (
                     <div key={size} className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                       <span className="text-xs font-bold text-slate-700 block mb-1">{size} Paper</span>
@@ -1869,7 +2116,7 @@ export default function AdminDashboard() {
               </div>
 
               {/* Group E: Pages Per Sheet Pricing (N-up) */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                   <Copy className="w-4 h-4 text-blue-600" />
                   <div>
@@ -1877,7 +2124,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-slate-500">Physical sheets automatically divide by N-up faces. You can also configure optional discounts (0% – 100%) for multi-page tiling.</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3">
                   {[1, 2, 4, 6, 8, 9, 16].map((nup) => (
                     <div key={nup} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                       <span className="text-xs font-black text-slate-800 block mb-1">{nup}-Up</span>
@@ -1909,7 +2156,7 @@ export default function AdminDashboard() {
               </div>
 
               {/* Group F: Paper Types & Additional Pricing Settings */}
-              <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-5">
+              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                   <Settings className="w-4 h-4 text-blue-600" />
                   <div>
@@ -1917,7 +2164,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-slate-500">Paper types, custom margins, and custom scaling charges.</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                   {Object.entries({
                     plain: 'Plain Paper (75-80 GSM)',
                     bond: 'Executive Bond Paper',
@@ -1925,7 +2172,7 @@ export default function AdminDashboard() {
                     cardstock: 'Heavy Cardstock (250+ GSM)'
                   }).map(([key, label]) => (
                     <div key={key} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <span className="text-xs font-bold text-slate-700 block mb-1">{label}</span>
+                      <span className="text-xs font-bold text-slate-700 block mb-1 truncate">{label}</span>
                       <div className="flex items-center gap-1">
                         <span className="text-slate-400 font-bold text-xs">₹</span>
                         <input
@@ -1946,12 +2193,12 @@ export default function AdminDashboard() {
                           className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
                         />
                       </div>
-                      <span className="text-[10px] text-slate-400">added per sheet</span>
+                      <span className="text-[10px] text-slate-400 block truncate">added per sheet</span>
                     </div>
                   ))}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 pt-1">
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                     <span className="text-xs font-bold text-slate-700 block mb-1">Custom Margins Fee</span>
                     <div className="flex items-center gap-1">
@@ -2063,10 +2310,10 @@ export default function AdminDashboard() {
                 </div>
 
                 {/* Volume Discounts */}
-                <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div className="flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-blue-600" />
+                      <BarChart3 className="w-4 h-4 text-blue-600 shrink-0" />
                       <h4 className="text-sm font-black text-slate-900">Volume Discounts (Bulk Slabs)</h4>
                     </div>
                     <button
@@ -2089,8 +2336,8 @@ export default function AdminDashboard() {
 
                   <div className="space-y-2.5">
                     {Array.isArray(pricingData.pricing.volume_discounts) && pricingData.pricing.volume_discounts.map((slab, idx) => (
-                      <div key={idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                      <div key={idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                           <span className="text-xs font-bold text-slate-500">Tier {idx + 1}:</span>
                           <input
                             type="number"
@@ -3292,60 +3539,358 @@ export default function AdminDashboard() {
         </div>
       </main>
 
-      {/* SUBSCRIPTION PLAN MODAL */}
+      {/* ========================================================= */}
+      {/* COMPREHENSIVE SUBSCRIPTION & HARDWARE FLEET MODAL (REDESIGNED) */}
+      {/* ========================================================= */}
       {showSubscriptionModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-xl border border-slate-200 relative">
-            <button
-              onClick={() => setShowSubscriptionModal(false)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-slate-700 text-lg font-bold"
-            >
-              ✕
-            </button>
+        <div 
+          onClick={(e) => { if (e.target === e.currentTarget) setShowSubscriptionModal(false); }}
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center min-h-screen"
+        >
+          <div 
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="subscription-modal-title"
+            className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-auto max-h-[92vh] animate-in fade-in zoom-in-95 duration-200"
+          >
+            {/* STICKY MODAL HEADER */}
+            <div className="p-4 sm:p-6 border-b border-slate-100 flex items-start justify-between gap-4 bg-white sticky top-0 z-20">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-black uppercase tracking-wider">
+                  <Sparkles className="w-3 h-3 text-blue-600" />
+                  <span>Hardware &amp; Xerox Fleet Licensing</span>
+                </div>
+                <h2 id="subscription-modal-title" className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                  Choose Your Shop Subscription
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Select hardware limits, Xerox photocopier capacity, and monthly customer order quotas for your shop.
+                </p>
+              </div>
 
-            <div className="text-center mb-6">
-              <span className="brand-badge text-xs">SaaS Subscription</span>
-              <h2 className="text-2xl font-black text-slate-900 mt-2">Choose Your Shop Subscription</h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Select an automated printing plan for your Xerox shop.
-              </p>
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionModal(false)}
+                className="w-10 h-10 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition shrink-0"
+                aria-label="Close subscription modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 my-6">
-              {[
-                { name: 'Starter', price: 99, printers: '1 printer', orders: '300 orders/mo' },
-                { name: 'Growth', price: 249, printers: '2 printers', orders: '1,500 orders/mo', popular: true },
-                { name: 'Professional', price: 499, printers: '5 printers', orders: '5,000 orders/mo' },
-                { name: 'Business', price: 999, printers: 'Unlimited', orders: 'Unlimited' }
-              ].map((plan) => (
-                <div
-                  key={plan.name}
-                  className={`p-4 rounded-2xl border text-center flex flex-col justify-between ${
-                    plan.popular ? 'border-blue-600 bg-blue-50/40 shadow-sm' : 'border-slate-200 bg-white'
-                  }`}
-                >
+            {/* SCROLLABLE MODAL CONTENT */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+              {/* CURRENT ACTIVE TIER HIGHLIGHT */}
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                   <div>
-                    {plan.popular && <span className="text-[9px] font-black text-blue-700 uppercase">POPULAR</span>}
-                    <h4 className="text-sm font-bold text-slate-900 mt-1">{plan.name}</h4>
-                    <div className="text-xl font-black text-blue-700 my-2">₹{plan.price}<span className="text-xs text-slate-400 font-normal">/mo</span></div>
-                    <p className="text-[11px] text-slate-500">{plan.printers}</p>
-                    <p className="text-[11px] text-slate-500">{plan.orders}</p>
+                    <span className="text-slate-500">Currently Active:</span>{' '}
+                    <strong className="text-slate-900 font-extrabold">{shopInfo?.subscription_plan || 'Starter'} Plan</strong>{' '}
+                    <span className="text-slate-500">
+                      ({shopInfo?.subscription_status === 'active' ? 'Active Paid License' : `${shopInfo?.trial_days_left ?? 3} Days Left in Free Trial`})
+                    </span>
                   </div>
-                  <button
-                    onClick={() => handleActivatePlan(plan.name)}
-                    disabled={activatingPlan}
-                    className={`mt-4 w-full py-2 rounded-xl text-xs font-bold transition ${
-                      plan.popular ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    Select {plan.name}
-                  </button>
                 </div>
-              ))}
+                <div className="text-[11px] font-bold text-slate-600 bg-white px-3 py-1 rounded-xl border border-slate-200 self-start sm:self-auto">
+                  Active Hardware: <strong>{hw?.selected_printers?.length || (hw?.default_printer ? 1 : 0)}</strong> / {({ Starter: 1, Growth: 2, Professional: 5, Business: 'Unlimited' }[shopInfo?.subscription_plan || 'Starter'] || 1)} allowed
+                </div>
+              </div>
+
+              {/* 4-TIER HARDWARE & CAPACITY PRICING CARDS */}
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[
+                  {
+                    name: 'Starter',
+                    tag: 'Single Counter',
+                    price: 99,
+                    devices: '1 Dedicated Device',
+                    deviceSub: '1 Printer or 1 Xerox Machine',
+                    orders: '300 orders / month',
+                    desc: 'Essential cloud automation for single-counter photocopy & xerox stalls.',
+                    popular: false,
+                    features: [
+                      '1 Connected Printer or Xerox Copier',
+                      'Up to 300 automated customer orders/mo',
+                      'Counter QR touchless storefront',
+                      'Single-tray A4/Letter auto routing',
+                      'Daily basic cash & UPI ledger',
+                      'Automated customer slip printing'
+                    ],
+                    limitations: [
+                      'Dual-machine routing',
+                      'WhatsApp direct intake'
+                    ]
+                  },
+                  {
+                    name: 'Growth',
+                    tag: 'Most Popular for Xerox Shops',
+                    price: 249,
+                    devices: '2 Active Devices',
+                    deviceSub: '1 Xerox B&W + 1 Color Printer',
+                    orders: '1,500 orders / month',
+                    desc: 'Dual-device workflow for busy retail xerox centers running color & B&W.',
+                    popular: true,
+                    features: [
+                      '2 Simultaneous Devices (Xerox + Color)',
+                      'Up to 1,500 automated orders/mo',
+                      'Multi-device simultaneous auto-routing',
+                      'WhatsApp direct storefront intake',
+                      'Custom price slabs & duplex rate rules',
+                      'Daily closing accounting reports',
+                      'Customer SMS & WhatsApp notifications'
+                    ],
+                    limitations: [
+                      'Multi-tray auto selection'
+                    ]
+                  },
+                  {
+                    name: 'Professional',
+                    tag: 'Commercial Xerox Centers',
+                    price: 499,
+                    devices: '5 Heavy-Duty Devices',
+                    deviceSub: '5 Xerox Copiers & Multi-Tray Lasers',
+                    orders: '5,000 orders / month',
+                    desc: 'High-speed fleet automation for college campus hubs and commercial xerox centers.',
+                    popular: false,
+                    features: [
+                      '5 Connected Printers & Heavy Xerox',
+                      'Up to 5,000 automated orders/mo',
+                      'Multi-tray auto selection (Bypass & Trays)',
+                      'High-speed batch spooling & collation',
+                      'Stationery catalogue & retail sales',
+                      'Full CSV & Excel accounting export',
+                      '0% platform transaction commission',
+                      'Priority background job queue'
+                    ],
+                    limitations: []
+                  },
+                  {
+                    name: 'Business',
+                    tag: 'Multi-Counter Fleet',
+                    price: 999,
+                    devices: 'Unlimited Hardware',
+                    deviceSub: 'Unlimited Printers & Xerox Fleets',
+                    orders: 'Unlimited Orders',
+                    desc: 'Enterprise printing fleet for multi-counter shops, digital press & franchises.',
+                    popular: false,
+                    features: [
+                      'Unlimited Printers & Xerox Photocopiers',
+                      'Unlimited monthly customer orders',
+                      'Multi-counter workstation network',
+                      'Dedicated ultra-fast spooling engine',
+                      'Custom shop domain & full brand white-label',
+                      'VIP 24/7 priority telephone support',
+                      'Unlimited staff counter operator accounts',
+                      'Zero commission forever'
+                    ],
+                    limitations: []
+                  }
+                ].map((plan) => {
+                  const isCurrent = shopInfo?.subscription_plan === plan.name;
+
+                  return (
+                    <div
+                      key={plan.name}
+                      className={`relative p-5 rounded-3xl border flex flex-col justify-between transition-all duration-200 ${
+                        plan.popular
+                          ? 'border-2 border-blue-600 bg-gradient-to-b from-blue-50/60 to-white shadow-xl shadow-blue-500/10'
+                          : 'border-slate-200 bg-white hover:border-slate-300 shadow-sm'
+                      }`}
+                    >
+                      {/* POPULAR BADGE */}
+                      {plan.popular && (
+                        <div className="absolute -top-3 left-1/2 -translate-x-1/2">
+                          <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider text-white bg-blue-600 shadow-md inline-flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-amber-300" />
+                            Most Popular
+                          </span>
+                        </div>
+                      )}
+
+                      <div>
+                        {/* Header info */}
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                            {plan.tag}
+                          </span>
+                          {isCurrent && (
+                            <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                              Current Plan
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="text-lg font-black text-slate-900">{plan.name}</h3>
+                        <p className="text-[11px] text-slate-500 mt-1 leading-snug min-h-[32px]">
+                          {plan.desc}
+                        </p>
+
+                        {/* Price Display */}
+                        <div className="my-4 pt-3 border-t border-slate-100">
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-3xl font-black text-slate-900 tracking-tight font-mono">
+                              ₹{plan.price}
+                            </span>
+                            <span className="text-xs text-slate-500 font-bold">/month</span>
+                          </div>
+                          <span className="text-[10px] text-slate-400 block mt-0.5">Billed monthly • GST included</span>
+                        </div>
+
+                        {/* Hardware & Quota Highlights */}
+                        <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 mb-4 space-y-1.5 text-xs">
+                          <div className="flex items-start gap-1.5">
+                            <Printer className="w-3.5 h-3.5 text-blue-600 mt-0.5 shrink-0" />
+                            <div>
+                              <strong className="text-slate-900 font-bold block leading-tight">{plan.devices}</strong>
+                              <span className="text-[10px] text-slate-500">{plan.deviceSub}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
+                            <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <strong className="text-slate-800">{plan.orders}</strong>
+                          </div>
+                        </div>
+
+                        {/* Feature Checklist */}
+                        <div className="space-y-2 text-xs">
+                          <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">
+                            Included Capabilities
+                          </span>
+                          <ul className="space-y-1.5">
+                            {plan.features.map((feat, i) => (
+                              <li key={i} className="flex items-start gap-2 text-[11px] text-slate-700 leading-tight">
+                                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                <span>{feat}</span>
+                              </li>
+                            ))}
+                            {plan.limitations?.map((lim, i) => (
+                              <li key={i} className="flex items-start gap-2 text-[11px] text-slate-400 leading-tight line-through opacity-60">
+                                <X className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                <span>{lim}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+
+                      {/* Card Action Button */}
+                      <div className="mt-5 pt-4 border-t border-slate-100">
+                        {isCurrent ? (
+                          <div className="w-full py-2.5 rounded-2xl text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-300 text-center flex items-center justify-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            <span>Active Plan</span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleActivatePlan(plan.name)}
+                            disabled={activatingPlan}
+                            className={`w-full py-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 ${
+                              plan.popular
+                                ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/25'
+                                : 'bg-slate-900 hover:bg-black text-white'
+                            } disabled:opacity-50 disabled:cursor-not-allowed`}
+                          >
+                            {activatingPlan ? (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                <span>Activating...</span>
+                              </>
+                            ) : (
+                              <>
+                                <span>Select {plan.name}</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* STICKY MODAL FOOTER */}
+            <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50/90 flex flex-col sm:flex-row items-center justify-between gap-3 sticky bottom-0 z-20">
+              <div className="flex items-center gap-2 text-slate-500 text-[11px] text-center sm:text-left">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Instant hardware activation • Change or cancel anytime • Zero device lock-in</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionModal(false)}
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-200 text-slate-700 text-xs font-extrabold transition text-center"
+              >
+                Dismiss / Keep Current Plan
+              </button>
             </div>
           </div>
         </div>
       )}
+      {/* MOBILE BOTTOM NAVIGATION BAR */}
+      <nav aria-label="Admin mobile quick navigation" className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 py-1.5 px-3 flex items-center justify-around shadow-lg">
+        <button
+          onClick={() => setActiveTab('dashboard')}
+          className={`flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-bold transition ${
+            activeTab === 'dashboard' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <LayoutDashboard className="w-5 h-5" />
+          <span className="mt-0.5">Overview</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('orders')}
+          className={`flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-bold relative transition ${
+            activeTab === 'orders' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <ListOrdered className="w-5 h-5" />
+          <span className="mt-0.5">Orders</span>
+          {orders.length > 0 && (
+            <span className="absolute top-0 right-1 w-4 h-4 rounded-full bg-blue-600 text-white text-[9px] font-black flex items-center justify-center">
+              {orders.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('queue')}
+          className={`flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-bold relative transition ${
+            activeTab === 'queue' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Clock className="w-5 h-5" />
+          <span className="mt-0.5">Queue</span>
+          {needsPrintCount > 0 && (
+            <span className="absolute top-0 right-1 w-4 h-4 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center animate-pulse">
+              {needsPrintCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('agent')}
+          className={`flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-bold relative transition ${
+            activeTab === 'agent' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Printer className="w-5 h-5" />
+          <span className="mt-0.5">Hardware</span>
+          <span className={`absolute top-0 right-2 w-2 h-2 rounded-full ${hw.agent_connected ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}`} />
+        </button>
+
+        <button
+          onClick={() => setMobileSidebarOpen(true)}
+          className="flex flex-col items-center py-1 px-2 rounded-xl text-[10px] font-bold text-slate-500 hover:text-slate-800 transition"
+        >
+          <Menu className="w-5 h-5" />
+          <span className="mt-0.5">Menu</span>
+        </button>
+      </nav>
     </div>
   );
 }
@@ -3354,8 +3899,9 @@ export default function AdminDashboard() {
 // REFINED ORDER CARD COMPONENT
 // Beautiful, highly informative, and easy for any shop owner to understand!
 // =========================================================================
-function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
-  const file = order.files?.[0];
+function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
+  const files = Array.isArray(order.files) ? order.files : [];
+  const file = files[0];
   const config = order.print_config || {};
   const isCashDue = order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending';
   const isPaid = order.payment?.status === 'paid';
@@ -3364,25 +3910,25 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
   const shortId = order.order_number || (order.id?.length > 8 ? order.id.slice(-4) : order.id);
 
   return (
-    <div className={`p-4 sm:p-5 rounded-2xl border bg-white transition hover:shadow-md ${
+    <div className={`p-3.5 sm:p-5 rounded-2xl border bg-white transition hover:shadow-md overflow-hidden ${
       isCashDue ? 'border-orange-200/90' : order.status === 'queued' ? 'border-amber-200' : 'border-slate-200'
     }`}>
-      {/* Top Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-        <div className="flex items-center gap-2">
+      {/* Top Header Row — fully responsive wrapping on mobile */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 w-full sm:flex-1">
           {/* Order ID Pill */}
-          <span className="px-2.5 py-1 rounded-xl bg-slate-900 text-white font-mono text-xs font-black tracking-wider">
+          <span className="px-2.5 py-1 rounded-xl bg-slate-900 text-white font-mono text-xs font-black tracking-wider whitespace-nowrap shrink-0">
             #{shortId}
           </span>
 
           {/* Customer Name */}
-          <span className="text-sm font-black text-slate-900">
+          <span className="text-sm font-black text-slate-900 break-words min-w-0">
             {order.customer_name || 'Walk-in Customer'}
           </span>
 
           {/* Phone with WhatsApp and Call link */}
           {order.customer_phone ? (
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 font-mono">
+            <div className="flex items-center gap-1 text-xs text-slate-500 font-mono shrink-0">
               <span>({order.customer_phone})</span>
               <a 
                 href={`tel:${order.customer_phone}`} 
@@ -3406,32 +3952,32 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
           )}
 
           {/* Timestamp */}
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
             • {formatRelativeTime(order.created_at)}
           </span>
         </div>
 
         {/* Dual Badges: Payment Status + Print Status */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {/* Payment Pill */}
           {isCashDue ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-black bg-orange-100 text-orange-800 border border-orange-200">
-              <Receipt className="w-3.5 h-3.5" />
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-black bg-orange-100 text-orange-800 border border-orange-200 whitespace-nowrap">
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
               Cash Due: ₹{order.pricing_breakdown?.total_amount || 0}
             </span>
           ) : isPaid ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-              <CheckCircle2 className="w-3.5 h-3.5" />
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               Paid Online
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 whitespace-nowrap">
               Payment Pending
             </span>
           )}
 
           {/* Print Status Pill */}
-          <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase ${
+          <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase whitespace-nowrap ${
             order.status === 'ready' 
               ? 'bg-blue-100 text-blue-800 border border-blue-200' 
               : order.status === 'completed'
@@ -3446,18 +3992,19 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
       </div>
 
       {/* Middle Row: Document & Print Specifications */}
-      <div className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         {/* Document Info */}
-        <div className="flex items-center gap-2.5 min-w-[200px]">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
             <FileText className="w-4 h-4" />
           </div>
-          <div>
-            <div className="font-bold text-slate-900 truncate max-w-[280px]" title={file?.original_name || order.service_item?.name}>
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-slate-900 truncate" title={file?.original_name || order.service_item?.name}>
               {file?.original_name || order.service_item?.name || 'Document Printing'}
+              {files.length > 1 && <span className="ml-1.5 text-[10px] font-black text-blue-600">+{files.length - 1} more</span>}
             </div>
-            <div className="text-[11px] text-slate-500">
-              {file?.page_count ? `${file.page_count} pages` : 'Document'} 
+            <div className="text-[11px] text-slate-500 truncate">
+              {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'} 
               {(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets) ? ` • ${order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets} physical sheets` : ''}
             </div>
           </div>
@@ -3508,9 +4055,9 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
       </div>
 
       {/* Bottom Footer Row: Price & Actions */}
-      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
         {/* Total Price */}
-        <div className="flex items-baseline gap-1.5">
+        <div className="flex items-baseline gap-1.5 shrink-0">
           <span className="text-lg font-black text-slate-900">
             ₹{order.pricing_breakdown?.total_amount || 0}
           </span>
@@ -3519,8 +4066,32 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus }) {
           </span>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        {/* Action Buttons — wrap cleanly on 320px/360px mobile */}
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {/* File Preview & Download for Shop Owner (All active non-expired files) */}
+          {files.length > 0 && !order.file_expired && onFileAction && (
+            <>
+              <button
+                type="button"
+                onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', true)}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
+                title="Preview converted PDF"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', false)}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
+                title="Download customer print file"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download</span>
+              </button>
+            </>
+          )}
+
           {/* Collect Cash Button if unpaid */}
           {isCashDue && (
             <button

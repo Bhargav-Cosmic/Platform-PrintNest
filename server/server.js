@@ -1,3 +1,4 @@
+import './loadEnv.js';
 import WebSocket from 'ws';
 if (typeof globalThis.WebSocket === 'undefined') {
   globalThis.WebSocket = WebSocket;
@@ -25,6 +26,7 @@ import jobsRoutes from './routes/jobs.js';
 import { consumeAgentFileGrant, createAgentJobPayload } from './services/fileAccess.js';
 import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
 import { localFileStorage } from './services/storage/localFileStorage.js';
+import { fileStorage, activeStorageMode } from './services/storage/index.js';
 import { parseTrustedOrigins, isTrustedOrigin } from './services/trustedOrigins.js';
 import { registerCustomerOrderJoin } from './services/customerSocketAccess.js';
 
@@ -90,17 +92,30 @@ app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/customer', customerRoutes);
 app.use('/api/products', productsRoutes);
 
-app.get('/api/files/:token', (req, res) => {
+app.get('/api/files/:token', async (req, res) => {
   const grant = consumeAgentFileGrant(req.params.token);
   if (!grant) return res.status(404).json({ success: false, message: 'This file link expired or has already been used.' });
   let filePath;
   try { filePath = localFileStorage.resolveForRead(grant.storageKey, grant.fileName); }
-  catch { return res.status(404).json({ success: false, message: 'File is no longer available.' }); }
+  catch { filePath = null; }
+
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Content-Type', 'application/pdf');
-  return res.sendFile(filePath, (error) => {
-    if (error && !res.headersSent) res.status(error.statusCode || 404).json({ success: false, message: 'File is no longer available.' });
-  });
+
+  if (filePath && fs.existsSync(filePath)) {
+    return res.sendFile(filePath, (error) => {
+      if (error && !res.headersSent) res.status(error.statusCode || 404).json({ success: false, message: 'File is no longer available.' });
+    });
+  }
+
+  if (activeStorageMode === 'supabase' && grant.storageKey) {
+    try {
+      const buffer = await fileStorage.downloadBuffer(grant.storageKey);
+      return res.send(buffer);
+    } catch (_) {}
+  }
+
+  return res.status(404).json({ success: false, message: 'File is no longer available.' });
 });
 
 // Health check
@@ -362,6 +377,12 @@ server.on('error', (err) => {
   }
   process.exit(1);
 });
+
+try {
+  await store.initFromDatabase();
+} catch (e) {
+  console.warn('[Server] Could not initialize database store:', e.message);
+}
 
 server.listen(PORT, () => {
   console.log(`====================================================`);

@@ -367,6 +367,7 @@ router.post('/admin', (req, res) => {
 
   shop.products.push(newProduct);
   store.persistShops();
+  store.syncProductsToDb(shop.id, shop.products);
   return res.status(201).json({ success: true, data: newProduct });
 });
 
@@ -471,6 +472,7 @@ router.put('/admin/:id', (req, res) => {
   shop.products[idx].updated_at = new Date().toISOString();
 
   store.persistShops();
+  store.syncProductsToDb(shop.id, shop.products);
   return res.json({ success: true, data: shop.products[idx] });
 });
 
@@ -495,6 +497,7 @@ router.delete('/admin/:id', (req, res) => {
 
   shop.products = shop.products.filter(p => p.id !== id);
   store.persistShops();
+  store.syncProductsToDb(shop.id, shop.products);
   return res.json({ success: true, message: 'Product deleted successfully.' });
 });
 

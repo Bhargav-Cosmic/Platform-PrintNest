@@ -10,10 +10,10 @@ const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
 const ALLOWED_EXTENSIONS = new Set([
   'pdf',
   'doc', 'docx', 'dot', 'dotx', 'docm', 'odt',
-  'ppt', 'pptx', 'pps', 'ppsx', 'odp',
-  'xls', 'xlsx', 'xlsm', 'xlsb', 'ods',
-  'txt', 'rtf', 'csv',
-  'jpg', 'jpeg', 'png', 'webp'
+  'ppt', 'pptx', 'pptm', 'pot', 'potx', 'pps', 'ppsx', 'odp',
+  'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods',
+  'txt', 'rtf', 'csv', 'md', 'json', 'xml', 'log',
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'
 ]);
 
 function createFileId(file) {

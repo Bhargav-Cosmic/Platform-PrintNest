@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './pages/LandingPage';
+import FaqPage from './pages/FaqPage';
 import AuthPage from './pages/AuthPage';
 import CustomerHome from './pages/customer/CustomerHome';
 import UploadPage from './pages/customer/UploadPage';
@@ -40,6 +41,7 @@ export default function App() {
           <Routes>
             {/* Landing & Platform Marketing */}
             <Route path="/" element={<LandingPage />} />
+            <Route path="/faqs" element={<FaqPage />} />
             
             {/* Merchant & Customer Authentication */}
             <Route path="/login" element={<AuthPage mode="login" />} />
