@@ -127,16 +127,27 @@ export default function PaymentPage() {
         throw new Error(data.message || 'Payment processing failed.');
       }
 
+      const createdOrderId = data.orderId || jobId;
+      const trackingToken = data.trackingToken || data.data?.tracking_token || '';
+      const orderSummary = {
+        cashPending: isCash,
+        paymentStatus: data.paymentStatus || (isCash ? 'pay_at_counter' : 'pending'),
+        files,
+        total: Number(data.amount ?? displayTotal),
+        totalPages: Number(data.totalPages ?? totalPages),
+        jobId: createdOrderId,
+        orderNumber: data.orderNumber || createdOrderId,
+        trackingToken
+      };
+      try {
+        sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
+        if (trackingToken && createdOrderId) {
+          sessionStorage.setItem(`printnest_track_${createdOrderId}`, trackingToken);
+        }
+      } catch (_) {}
+
       navigate(`/shop/${shopSlug || 'smart-printing'}/payment-success`, {
-        state: {
-          cashPending: isCash,
-          paymentStatus: data.paymentStatus || (isCash ? 'pay_at_counter' : 'pending'),
-          files,
-          total: Number(data.amount ?? displayTotal),
-          totalPages: Number(data.totalPages ?? totalPages),
-          jobId: data.orderId || jobId,
-          orderNumber: data.orderNumber || jobId,
-        },
+        state: orderSummary,
       });
     } catch (error) {
       console.error('Order creation error:', error);

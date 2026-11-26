@@ -40,8 +40,13 @@ export class DatabaseClient {
         connectionString: this.databaseUrl,
         ssl: { rejectUnauthorized: false },
         connectionTimeoutMillis: 10000,
-        idleTimeoutMillis: 30000,
+        idleTimeoutMillis: 20000,
+        keepAlive: true,
+        keepAliveInitialDelayMillis: 10000,
         max: 5
+      });
+      this.pool.on('error', (err) => {
+        console.warn('[DB Pool] Idle PostgreSQL client disconnected:', err.message);
       });
     }
 

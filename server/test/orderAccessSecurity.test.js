@@ -36,6 +36,49 @@ test('private order, tracking, receipt, and merchant order-list endpoints reject
   }
 });
 
+test('walk-in tracking token authorizes matching order tracking and rejects mismatched token', async () => {
+  const trackRoute = ordersRouter.stack.find(layer => layer.route?.path === '/:id/track')?.route;
+  assert.ok(trackRoute);
+  const { store } = await import('../data/store.js');
+  const walkinOrder = store.createOrder({
+    id: `ORD-TRACK-${Date.now()}`,
+    shop_id: 'shop_smart_print',
+    customer_id: null,
+    customer_name: 'Walk-in Guest',
+    tracking_token: 'tok_walkin_secret_123456',
+    status: 'queued',
+    files: [],
+    payment: { method: 'cash', status: 'pay_at_counter' }
+  });
+  const invoke = async (token) => {
+    const req = { params: { id: walkinOrder.id }, query: { token }, headers: {}, get: () => '' };
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+    for (const layer of trackRoute.stack) {
+      let nexted = false;
+      await layer.handle(req, res, () => { nexted = true; });
+      if (!nexted) break;
+    }
+    return res;
+  };
+  try {
+    const badRes = await invoke('wrong_token');
+    assert.equal(badRes.statusCode, 403);
+    const okRes = await invoke('tok_walkin_secret_123456');
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.body.success, true);
+    assert.equal(okRes.body.data.id, walkinOrder.id);
+    assert.equal('tracking_token' in okRes.body.data, false);
+  } finally {
+    const idx = store.orders.findIndex(o => o.id === walkinOrder.id);
+    if (idx !== -1) store.orders.splice(idx, 1);
+  }
+});
+
 test('customer ownership denies cross-customer order and receipt access', () => {
   const order = { id: 'order-a', customer_id: 'customer-a' };
   assert.equal(customerOwnsOrder(order, 'customer-a'), true);

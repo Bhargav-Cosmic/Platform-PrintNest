@@ -108,18 +108,26 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const pageRange = printConfig.page_range || printConfig.page_range_input || '';
   const indices = parseNumericPageRange(pageRange, source.getPageCount());
   if (reverseOrder) indices.reverse();
-  const embeddedPages = await source.embedPdf(source, indices);
+  for (const idx of indices) {
+    const srcPage = source.getPage(idx);
+    if (!srcPage.node.Contents()) {
+      srcPage.drawRectangle({ x: 0, y: 0, width: 0, height: 0 });
+    }
+  }
   const output = await PDFDocument.create();
+  const embeddedPages = await output.embedPdf(source, indices);
   const mode = scalingMode === 'custom' || scalingMode === 'fill' ? scalingMode : (pagesPerSheet > 1 ? 'fit' : scalingMode);
 
   if (pagesPerSheet === 1) {
+    const hasExplicitSheet = Boolean(printConfig.paper_size || printConfig.paperSize || printConfig.orientation);
     for (let index = 0; index < embeddedPages.length; index += 1) {
       const sourcePage = source.getPage(indices[index]);
-      const width = sourcePage.getWidth();
-      const height = sourcePage.getHeight();
+      const [width, height] = hasExplicitSheet
+        ? getSheetSize(printConfig, sourcePage)
+        : [sourcePage.getWidth(), sourcePage.getHeight()];
       const page = output.addPage([width, height]);
       const margin = marginsInPoints(marginsValue, width, height);
-      placeOnPage(page, embeddedPages[index], width, height, { x: 0, y: 0, width, height }, mode, percent, margin);
+      placeOnPage(page, embeddedPages[index], sourcePage.getWidth(), sourcePage.getHeight(), { x: 0, y: 0, width, height }, mode, percent, margin);
     }
   } else {
     const [columns, rows] = NUP_GRID[pagesPerSheet];

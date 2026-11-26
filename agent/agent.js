@@ -104,6 +104,18 @@ let socket = null;
 try {
   cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
   console.log(`[Agent] Initial detection found ${cachedPrinters.length} Windows printer(s).`);
+  if (cachedPrinters.length === 0) {
+    setTimeout(async () => {
+      try {
+        const retried = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+        if (retried.length > 0) {
+          cachedPrinters = retried;
+          console.log(`[Agent] Retry detection found ${cachedPrinters.length} Windows printer(s).`);
+          if (socket?.connected) socket.emit('agent:heartbeat', { printers: cachedPrinters });
+        }
+      } catch (_) {}
+    }, 3000);
+  }
 } catch (err) {
   console.warn('[Agent] Initial printer detection warning:', err.message);
 }
@@ -379,6 +391,7 @@ async function processPrintJob(job, selectedPrinter) {
     jobQueue.updateStatus(job.job_id, 'processing', { printer_name: currentPrinter.name, error_message: null });
     socket.emit('agent:job_update', { job_id: job.job_id, status: 'printing', printer_name: currentPrinter.name });
 
+    let lastSpoolResult = null;
     for (let index = 0; index < jobFiles.length; index += 1) {
       const file = jobFiles[index];
       const localFilePath = path.join(cacheDir, `${safeJobId}_${index + 1}.pdf`);
@@ -387,8 +400,8 @@ async function processPrintJob(job, selectedPrinter) {
         const printablePath = await ensurePrintablePdf(localFilePath);
         const printConfig = mergeFilePrintSettings(jobConfig, file.settings || {});
         printConfig.printer_name = currentPrinter.name;
-        await printPdfWithSettings(printablePath, printConfig, {
-        sumatraPath: config.sumatraPath,
+        lastSpoolResult = await printPdfWithSettings(printablePath, printConfig, {
+          sumatraPath: config.sumatraPath,
           printerCapabilities: currentPrinter,
           printers: cachedPrinters,
           tempDirectory: cacheDir,
@@ -397,7 +410,7 @@ async function processPrintJob(job, selectedPrinter) {
             processStarted = true;
             jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: currentPrinter.name });
           }
-      });
+        });
       } finally {
         if (config.autoDeleteAfterPrint && fs.existsSync(localFilePath)) {
           try { fs.unlinkSync(localFilePath); } catch (_) { /* best-effort privacy cleanup */ }
@@ -405,10 +418,21 @@ async function processPrintJob(job, selectedPrinter) {
       }
     }
 
-    console.log(`[Agent] ✅ Sumatra accepted Order #${job.job_id} for ${currentPrinter.name}. Spooler completion is not observable.`);
-    jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: currentPrinter.name, completion_basis: 'Sumatra exit code 0; spooler completion unconfirmed' });
+    const spoolConfirmed = lastSpoolResult?.spoolerCompletion === 'confirmed';
+    const nextQueueStatus = spoolConfirmed ? 'completed' : 'submitted';
+    const nextServerStatus = spoolConfirmed ? 'ready' : 'submitted';
+    const completionBasis = spoolConfirmed
+      ? 'Windows Spooler confirmed print completion'
+      : (lastSpoolResult?.spoolerCompletion === 'spooling' ? 'Windows Spooler actively spooling job' : 'Submitted to Windows Print Spooler');
+
+    if (spoolConfirmed) {
+      console.log(`[Agent] ✅ Printed Order #${job.job_id} cleanly on ${currentPrinter.name} (Windows Spooler confirmed).`);
+    } else {
+      console.log(`[Agent] ✅ Order #${job.job_id} sent to ${currentPrinter.name} (${completionBasis}).`);
+    }
+    jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: currentPrinter.name, completion_basis: completionBasis });
     submitted = true;
-    socket.emit('agent:job_update', { job_id: job.job_id, status: 'submitted', printer_name: currentPrinter.name });
+    socket.emit('agent:job_update', { job_id: job.job_id, status: nextServerStatus, printer_name: currentPrinter.name });
 
   } catch (err) {
     console.error(`[Agent] ❌ Error executing print job ${job.job_id}:`, err.message);

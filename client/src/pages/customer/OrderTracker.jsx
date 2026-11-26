@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useLocation, useSearchParams, Link } from 'react-router-dom';
 import io from 'socket.io-client';
 import confetti from 'canvas-confetti';
 import CustomerNavbar from '../../components/CustomerNavbar';
@@ -11,10 +11,16 @@ import {
 
 export default function OrderTracker() {
   const { shopSlug, orderId } = useParams();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [shop, setShop] = useState(null);
   const [simulating, setSimulating] = useState(false);
+
+  const trackingToken = searchParams.get('token')
+    || location.state?.trackingToken
+    || (() => { try { return sessionStorage.getItem(`printnest_track_${orderId}`) || ''; } catch { return ''; } })();
 
   const handleSimulatePayment = async () => {
     if (!order) return;
@@ -40,11 +46,16 @@ export default function OrderTracker() {
       .then(r => r.json())
       .then(d => d.success && setShop(d.data));
 
+    const customerToken = localStorage.getItem('printonlineqr_customer_token');
+
     async function fetchOrder() {
       try {
-        const customerToken = localStorage.getItem('printonlineqr_customer_token');
-        if (!customerToken) return;
-        const res = await fetch(`/api/orders/${orderId}/track`, { headers: { Authorization: `Bearer ${customerToken}` } });
+        if (!customerToken && !trackingToken) return;
+        const headers = {};
+        if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+        if (trackingToken) headers['x-track-token'] = trackingToken;
+        const trackUrl = `/api/orders/${orderId}/track${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`;
+        const res = await fetch(trackUrl, { headers });
         if (!res.ok) return;
         const data = await res.json();
         if (data.success) {
@@ -62,9 +73,12 @@ export default function OrderTracker() {
 
     fetchOrder();
 
-    const customerToken = localStorage.getItem('printonlineqr_customer_token');
-    const socket = customerToken ? io({ auth: { customerToken } }) : null;
-    if (socket) socket.emit('customer:join_order', orderId);
+    const socket = (customerToken || trackingToken)
+      ? io({ auth: { customerToken: customerToken || undefined, trackingToken: trackingToken || undefined } })
+      : null;
+    if (socket) {
+      socket.emit('customer:join_order', trackingToken ? { orderId, trackingToken } : orderId);
+    }
 
     socket?.on('ORDER_STATUS_CHANGED', (updatedOrder) => {
       setOrder(prev => ({ ...prev, ...updatedOrder }));
@@ -73,8 +87,15 @@ export default function OrderTracker() {
       }
     });
 
-    return () => socket?.disconnect();
-  }, [orderId, shopSlug]);
+    const pollInterval = (customerToken || trackingToken)
+      ? setInterval(fetchOrder, 5000)
+      : null;
+
+    return () => {
+      if (pollInterval) clearInterval(pollInterval);
+      socket?.disconnect();
+    };
+  }, [orderId, shopSlug, trackingToken]);
 
   if (loading) {
     return (

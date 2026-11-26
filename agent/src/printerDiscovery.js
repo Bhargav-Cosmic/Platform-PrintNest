@@ -357,12 +357,14 @@ $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName ReachFramework
 Add-Type -AssemblyName System.Printing
 $server = New-Object System.Printing.LocalPrintServer
+$portsMap = @{}; Get-PrinterPort | ForEach-Object { $portsMap[$_.Name] = $_ }
+$driversMap = @{}; Get-PrinterDriver | ForEach-Object { $driversMap[$_.Name] = $_ }
 $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
   $p = $_
   $cfg = Get-PrintConfiguration -PrinterName $p.Name
   $jobs = @(Get-PrintJob -PrinterName $p.Name)
-  $port = Get-PrinterPort -Name $p.PortName
-  $driver = Get-PrinterDriver -Name $p.DriverName
+  $port = $portsMap[$p.PortName]
+  $driver = $driversMap[$p.DriverName]
 
   $colorValues = @(); $duplexValues = @(); $paperValues = @(); $trayValues = @(); $qualityValues = @(); $resValues = @(); $mediaValues = @(); $capQuery = $false
   $q = $null
@@ -379,7 +381,7 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
     $capQuery = $true
   } catch {}
 
-  $isOffline = if ($q) { [bool]$q.IsOffline } else { [bool]$p.WorkOffline }
+  $isOffline = [bool]$p.WorkOffline -or (($p.PrinterState -band 128) -ne 0) -or ($q -and [bool]$q.IsOffline)
   $isPaperJammed = if ($q) { [bool]$q.IsPaperJammed } else { (($p.PrinterState -band 8) -ne 0) -or ($p.DetectedErrorState -eq 8) }
   $isOutOfPaper = if ($q) { [bool]$q.IsOutOfPaper } else { (($p.PrinterState -band 16) -ne 0) -or ($p.DetectedErrorState -eq 4) }
   $isDoorOpened = if ($q) { [bool]$q.IsDoorOpened } else { (($p.PrinterState -band 0x00400000) -ne 0) -or ($p.DetectedErrorState -eq 7) }
@@ -430,7 +432,7 @@ export function discoverWindowsPrinters(options = {}) {
   if (Array.isArray(options.mockPrinters)) return Promise.resolve(options.mockPrinters.map(normalizePrinterRecord).filter(Boolean));
   if (process.platform !== 'win32') return Promise.resolve([]);
   const runner = options.execFile || execFile;
-  const timeout = options.timeout || 20000;
+  const timeout = options.timeout || 45000;
   return new Promise(resolve => {
     runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', inventoryScript], {
       windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024

@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PDFDocument } from 'pdf-lib';
 import { customerOrder, publicOrder, store } from '../data/store.js';
@@ -620,9 +621,12 @@ export async function handleCanonicalOrderCreation(req, res) {
 
     const primarySettings = promotedFiles[0]?.settings || {};
 
+    const trackingTokenValue = randomBytes(24).toString('hex');
     const newOrder = {
       id: orderId,
       order_number: orderNumber,
+      tracking_token: trackingTokenValue,
+      summary: { tracking_token: trackingTokenValue },
       shop_id: shop.id,
       customer_name: finalCustomerName,
       customer_phone: customer_phone || '',
@@ -732,6 +736,7 @@ export async function handleCanonicalOrderCreation(req, res) {
       success: true,
       orderId,
       orderNumber,
+      trackingToken: newOrder.tracking_token,
       amount: quote ? quote.total : authoritativeTotal,
       totalPages: quote ? quote.totalPages : 0,
       status: newOrder.status,
@@ -1101,15 +1106,44 @@ router.post('/:id/pay', async (req, res) => {
   return res.json({ success: true, data: customerOrder(updatedOrder) });
 });
 
+function authorizeOrderTrackRequest(req, res, next) {
+  const getHeader = (name) => (typeof req.get === 'function' ? req.get(name) : req.headers?.[name.toLowerCase()]) || '';
+  const authorization = getHeader('authorization');
+  const customerToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : getHeader('x-customer-token');
+  const customer = customerToken ? findCustomerSession(customerToken) : null;
+  if (customer) {
+    req.customer = customer;
+    return next();
+  }
+  const trackingToken = String(req.query?.token || getHeader('x-track-token') || '').trim();
+  if (trackingToken) {
+    req.trackingToken = trackingToken;
+    return next();
+  }
+  return res.status(401).json({ success: false, message: 'Please log in to your customer account.' });
+}
+
+function trackingTokenMatches(supplied, expected) {
+  if (!supplied || !expected) return false;
+  const a = Buffer.from(String(supplied));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /**
  * Customer Live Order Tracking
  * GET /api/orders/:id/track
  */
-router.get('/:id/track', verifyCustomerSession, async (req, res) => {
+router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
   const { id } = req.params;
-  const order = await orderRepository.getById(id);
+  const order = (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id);
   if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-  if (!customerOwnsOrder(order, req.customer.id)) return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
+  const expectedToken = order.tracking_token || order.summary?.tracking_token;
+  const hasCustomerAccess = req.customer && customerOwnsOrder(order, req.customer.id);
+  const hasTrackToken = req.trackingToken && trackingTokenMatches(req.trackingToken, expectedToken);
+  if (!hasCustomerAccess && !hasTrackToken) {
+    return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
+  }
 
   const shop = await shopRepository.getById(order.shop_id);
   return res.json({

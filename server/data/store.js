@@ -259,9 +259,16 @@ function readPersistedSupport() {
 
 export function publicOrder(order) {
   if (!order) return order;
+  const { tracking_token, summary, ...safeOrder } = order;
+  let safeSummary = summary;
+  if (summary && typeof summary === 'object' && 'tracking_token' in summary) {
+    const { tracking_token: _ignoredTrackToken, ...restSummary } = summary;
+    safeSummary = restSummary;
+  }
   return {
-    ...order,
-    files: (order.files || []).map(({ original_name, page_count, size_kb }) => ({ original_name, page_count, size_kb }))
+    ...safeOrder,
+    ...(safeSummary !== undefined ? { summary: safeSummary } : {}),
+    files: (safeOrder.files || []).map(({ original_name, page_count, size_kb }) => ({ original_name, page_count, size_kb }))
   };
 }
 

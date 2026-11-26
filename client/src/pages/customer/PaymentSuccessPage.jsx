@@ -21,11 +21,21 @@ export default function PaymentSuccessPage() {
       .catch(console.error);
   }, [shopSlug]);
 
-  const orderData = location.state;
+  const savedSummary = (() => {
+    try {
+      const raw = sessionStorage.getItem('printnest_last_order_summary');
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  })();
+
+  const orderData = location.state || savedSummary || {};
   const isCash = Boolean(orderData?.cashPending);
   const total = orderData?.total || 0;
   const totalPages = orderData?.totalPages || 0;
   const jobId = orderData?.jobId || 'ORD-' + Math.floor(1000 + Math.random() * 9000);
+  const trackingToken = orderData?.trackingToken || (() => {
+    try { return sessionStorage.getItem(`printnest_track_${jobId}`) || ''; } catch { return ''; }
+  })();
   const files = Array.isArray(orderData?.files) ? orderData.files : [];
 
   return (
@@ -40,31 +50,33 @@ export default function PaymentSuccessPage() {
             <h1 className="text-2xl font-black text-slate-900 mt-3">
               {isCash ? 'Order Sent to Counter!' : 'Payment & Order Confirmed!'}
             </h1>
-            <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+            <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto">
               {isCash
                 ? `Your documents have been dispatched to ${shop?.name || 'the shop'}'s print agent. Please pay ${formatCurrency(total)} upon pickup.`
                 : `Your documents have been dispatched to ${shop?.name || 'the shop'}'s print agent for immediate printing.`}
             </p>
 
-            <span className="payment-confirmed-amount text-blue-700 font-mono font-black my-4 block">
+            <span className="payment-confirmed-amount text-emerald-700 font-mono font-black my-4 block">
               {formatCurrency(total)}
             </span>
 
-            <div className="payment-confirmed-order my-6">
-              <div>
-                <span>Order Reference</span>
-                <strong>#{jobId}</strong>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6 text-left">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="block text-xs font-bold text-slate-500 uppercase tracking-wide">Order Reference</span>
+                <strong className="block mt-1 text-base sm:text-lg font-black font-mono text-slate-900 break-all">#{jobId}</strong>
               </div>
-              <div>
-                <span>Printable Pages</span>
-                <strong>{totalPages} pages</strong>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="block text-xs font-bold text-slate-500 uppercase tracking-wide">Printable Pages</span>
+                <strong className="block mt-1 text-base sm:text-lg font-black text-slate-900">{totalPages} {totalPages === 1 ? 'page' : 'pages'}</strong>
               </div>
             </div>
 
             <div className="space-y-3">
               <button
                 className="continue-button"
-                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}`)}
+                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                  state: { trackingToken }
+                })}
               >
                 Track Live Print Status →
               </button>

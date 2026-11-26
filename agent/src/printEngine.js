@@ -229,17 +229,28 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       ? 'TwoSidedShortEdge'
       : (['double', 'double_long'].includes(mapping.summary.sides) ? 'TwoSidedLongEdge' : 'OneSided');
     const targetColor = mapping.summary.color === 'color' ? '$true' : '$false';
+    const targetCollate = printConfig.collate === false ? '$false' : '$true';
+    const rawPaper = String(mapping.summary.paperSize || 'A4').trim();
+    const safePaper = /^(A3|A4|A5|Letter|Legal|Tabloid|Ledger)$/i.test(rawPaper) ? rawPaper : '';
     const script = [
       "$ErrorActionPreference = 'SilentlyContinue'",
       `$p = '${escaped}'`,
+      '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
+      '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
+      'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
+      '$existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID)',
       '$orig = Get-PrintConfiguration -PrinterName $p',
       'if ($orig) {',
-      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color }',
-      `  Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null`,
-      `  Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null`,
+      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs }',
+      `  if ([string]$orig.DuplexingMode -ne '${targetDuplex}') { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null }`,
+      `  if ([bool]$orig.Color -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null }`,
+      `  if ([bool]$orig.Collate -ne ${targetCollate}) { Set-PrintConfiguration -PrinterName $p -Collate ${targetCollate} | Out-Null }`,
+      safePaper ? `  if ([string]$orig.PaperSize -ne '${safePaper}') { Set-PrintConfiguration -PrinterName $p -PaperSize '${safePaper}' | Out-Null }` : '',
       '  $saved | ConvertTo-Json -Compress',
+      '} else {',
+      '  @{ existingJobs = $existingJobs } | ConvertTo-Json -Compress',
       '}'
-    ].join('; ');
+    ].filter(Boolean).join('; ');
     const res = await runPsConfig(script);
     try { return res.stdout ? JSON.parse(res.stdout) : null; } catch { return null; }
   };
@@ -254,7 +265,54 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     if (typeof saved.origColor === 'boolean') {
       cmds.push(`Set-PrintConfiguration -PrinterName $p -Color ${saved.origColor ? '$true' : '$false'} | Out-Null`);
     }
+    if (typeof saved.origCollate === 'boolean') {
+      cmds.push(`Set-PrintConfiguration -PrinterName $p -Collate ${saved.origCollate ? '$true' : '$false'} | Out-Null`);
+    }
+    if (saved.origPaper && /^[A-Za-z0-9]+$/.test(saved.origPaper)) {
+      cmds.push(`Set-PrintConfiguration -PrinterName $p -PaperSize '${saved.origPaper}' | Out-Null`);
+    }
     if (cmds.length > 2) await runPsConfig(cmds.join('; '));
+  };
+
+  const observeSpoolerAfterSumatra = async (saved) => {
+    if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || printerCapabilities?.is_virtual) {
+      return { status: 'submitted', spoolerCompletion: 'not_observable', error: null };
+    }
+    const escaped = printerName.replace(/'/g, "''");
+    const priorIds = new Set(Array.isArray(saved?.existingJobs) ? saved.existingJobs.map(Number) : []);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const res = await runPsConfig([
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        `$p = '${escaped}'`,
+        '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
+        '$jobs = @(Get-PrintJob -PrinterName $p | Select-Object ID, JobStatus, DocumentName)',
+        '@{ workOffline = [bool]$wmi.WorkOffline; errState = [int]$wmi.DetectedErrorState; jobs = $jobs } | ConvertTo-Json -Depth 4 -Compress'
+      ].join('; '));
+      let snap = null;
+      try { snap = res.stdout ? JSON.parse(res.stdout) : null; } catch {}
+      if (snap?.workOffline) {
+        return {
+          status: 'failed',
+          spoolerCompletion: 'failed',
+          error: `Printer "${printerName}" is set to "Use Printer Offline" or disconnected in Windows. Connect/turn on the printer to complete printing.`
+        };
+      }
+      const activeJobs = Array.isArray(snap?.jobs) ? snap.jobs : [];
+      const newJobs = activeJobs.filter(j => !priorIds.has(Number(j?.ID)));
+      const errored = newJobs.find(j => /error|paperout|offline|blocked|userintervention/i.test(String(j?.JobStatus || '')));
+      if (errored) {
+        return {
+          status: 'failed',
+          spoolerCompletion: 'failed',
+          error: `Windows Spooler reported "${errored.JobStatus}" on "${printerName}". Check paper/ink/cable and retry.`
+        };
+      }
+      if (newJobs.length === 0) {
+        return { status: 'ready', spoolerCompletion: 'confirmed', error: null };
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
+    return { status: 'submitted', spoolerCompletion: 'spooling', error: null };
   };
 
   return new Promise((resolve, reject) => {
@@ -269,7 +327,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (savedDriverConfig) {
+      if (savedDriverConfig && !savedDriverConfig.blockedOffline) {
         await restoreDriverConfig(savedDriverConfig).catch(() => {});
       }
       handler(value);
@@ -278,6 +336,13 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     (async () => {
       savedDriverConfig = await applyDriverConfig().catch(() => null);
       if (settled) return;
+      if (savedDriverConfig?.blockedOffline) {
+        void finish(reject, new PrintExecutionError(
+          `Selected printer "${printerName}" is offline or set to "Use Printer Offline" in Windows. Connect the printer and uncheck "Use Printer Offline".`,
+          { code: 'PRINTER_WORK_OFFLINE', submitted: false }
+        ));
+        return;
+      }
 
       try { child = spawnProcess(resolvedExecutable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
@@ -300,10 +365,26 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       });
       child.once('close', (code, signal) => {
         if (code === 0) {
-          void finish(resolve, {
-            success: true, status: 'submitted', spoolerCompletion: 'not_observable', exitCode: code,
-            signal: signal || null, stdout, stderr, warnings: mapping.warnings, printer: printerName
-          });
+          void (async () => {
+            const spool = await observeSpoolerAfterSumatra(savedDriverConfig);
+            if (spool.status === 'failed') {
+              void finish(reject, new PrintExecutionError(spool.error, {
+                code: 'SPOOLER_FAILED', stdout, stderr, submitted: true
+              }));
+              return;
+            }
+            void finish(resolve, {
+              success: true,
+              status: spool.status,
+              spoolerCompletion: spool.spoolerCompletion,
+              exitCode: code,
+              signal: signal || null,
+              stdout,
+              stderr,
+              warnings: mapping.warnings,
+              printer: printerName
+            });
+          })();
           return;
         }
         const message = SUMATRA_EXIT_MESSAGES[code] || `SumatraPDF exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;

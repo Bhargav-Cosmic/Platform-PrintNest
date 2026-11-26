@@ -188,9 +188,12 @@ function handleOrderSubmission(req, res, paymentStatus) {
   const isCash = paymentStatus === 'pay_at_counter' || paymentMethod === 'cash';
   const effectivePaymentStatus = isCash ? 'pay_at_counter' : 'pending';
 
+  const trackingTokenValue = crypto.randomBytes(24).toString('hex');
   const newOrder = {
     id: orderId,
     order_number: orderNumber,
+    tracking_token: trackingTokenValue,
+    summary: { tracking_token: trackingTokenValue },
     shop_id: shop.id,
     customer_name: customer_name || 'Walk-in Customer',
     customer_phone: customer_phone || '',
@@ -250,6 +253,7 @@ function handleOrderSubmission(req, res, paymentStatus) {
     success: true,
     orderId,
     orderNumber,
+    trackingToken: newOrder.tracking_token,
     amount: quote.total,
     totalPages: quote.totalPages,
     status: 'queued',
