@@ -85,7 +85,7 @@ export default function OrderTracker() {
       const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/track-access`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleaned })
+        body: JSON.stringify({ phone: cleaned, shopSlug: shopSlug || undefined })
       });
       const data = await res.json();
       if (res.ok && data.success && data.trackingToken) {
@@ -115,8 +115,12 @@ export default function OrderTracker() {
         const headers = {};
         if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
         if (trackingToken) headers['x-track-token'] = trackingToken;
-        const trackUrl = `/api/orders/${orderId}/track${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`;
-        const res = await fetch(trackUrl, { headers });
+        const params = new URLSearchParams();
+        if (trackingToken) params.set('token', trackingToken);
+        if (shopSlug) params.set('shopSlug', shopSlug);
+        const queryStr = params.toString();
+        const trackUrl = `/api/orders/${encodeURIComponent(orderId)}/track${queryStr ? `?${queryStr}` : ''}`;
+        const res = await fetch(trackUrl, { headers, cache: 'no-store' });
         if (res.status === 404) {
           setOrder(null);
           setAccessState('not_found');
@@ -133,12 +137,15 @@ export default function OrderTracker() {
           return;
         }
         const data = await res.json();
-        if (data.success) {
+        if (data.success && data.data) {
           setAccessState('ok');
           setOrder(data.data);
           if (data.data.status === 'ready' || data.data.status === 'completed') {
             confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
           }
+        } else {
+          setOrder(null);
+          setAccessState('unavailable');
         }
       } catch (err) {
         console.error(err);

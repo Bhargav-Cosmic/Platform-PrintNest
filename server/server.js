@@ -29,6 +29,7 @@ import { localFileStorage } from './services/storage/localFileStorage.js';
 import { fileStorage, activeStorageMode } from './services/storage/index.js';
 import { parseTrustedOrigins, isTrustedOrigin } from './services/trustedOrigins.js';
 import { registerCustomerOrderJoin } from './services/customerSocketAccess.js';
+import { orderRepository } from './repositories/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -367,11 +368,13 @@ const PORT = process.env.PORT || 5000;
 // Serve Client Production Build on same port for seamless access
 const clientDistPath = path.join(__dirname, '../client/dist');
 if (fs.existsSync(clientDistPath)) {
-  app.use(express.static(clientDistPath));
+  app.use(express.static(clientDistPath, { index: false }));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/socket.io')) {
       return next();
     }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     res.sendFile(path.join(clientDistPath, 'index.html'));
   });
 }

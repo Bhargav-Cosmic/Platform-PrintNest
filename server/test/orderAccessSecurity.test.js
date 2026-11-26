@@ -146,3 +146,108 @@ test('CORS trusts configured origins and never accepts a wildcard', () => {
   assert.equal(parseTrustedOrigins('*', true).size, 0);
   assert.equal(parseTrustedOrigins('', true).size, 0);
 });
+
+test('order tracking preserves trackingToken with customer session, enforces shopSlug isolation, sets no-store headers, and returns 503 on repository error', async () => {
+  const trackRoute = ordersRouter.stack.find(layer => layer.route?.path === '/:id/track')?.route;
+  assert.ok(trackRoute);
+  const { store } = await import('../data/store.js');
+  const { customerSessions, CUSTOMER_SESSION_TTL_MS } = await import('../routes/auth.js');
+  const { orderRepository } = await import('../repositories/index.js');
+
+  const otherShop = store.createShop({
+    id: `shop_other_${Date.now()}`,
+    name: 'Other Print Shop',
+    slug: `other-shop-${Date.now()}`,
+    email: `other_${Date.now()}@example.com`,
+    phone: '9000000001'
+  });
+  const walkinOrder = store.createOrder({
+    id: `ORD-REG-${Date.now()}`,
+    shop_id: 'shop_smart_print',
+    customer_id: null,
+    customer_name: 'Walk-in Guest',
+    tracking_token: 'tok_reg_secret_987654',
+    status: 'queued',
+    files: [],
+    payment: { method: 'cash', status: 'pay_at_counter' }
+  });
+  const custToken = `csess_test_${Date.now()}`;
+  const testCust = store.createCustomer({
+    id: `cust_reg_${Date.now()}`,
+    name: 'Logged In Customer',
+    phone: '9998887776',
+    email: `reg_${Date.now()}@gmail.com`
+  });
+  customerSessions.set(custToken, { customerId: testCust.id, expiresAt: Date.now() + CUSTOMER_SESSION_TTL_MS });
+
+  const invoke = async ({ id = walkinOrder.id, query = {}, headers = {} }) => {
+    const responseHeaders = {};
+    const lowerHeaders = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const req = {
+      params: { id },
+      query,
+      headers: lowerHeaders,
+      get: (name) => lowerHeaders[String(name).toLowerCase()] || ''
+    };
+    const res = {
+      statusCode: 200,
+      body: null,
+      headers: responseHeaders,
+      setHeader(k, v) { responseHeaders[k.toLowerCase()] = v; },
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; }
+    };
+    for (const layer of trackRoute.stack) {
+      let nexted = false;
+      await layer.handle(req, res, () => { nexted = true; });
+      if (!nexted) break;
+    }
+    return res;
+  };
+
+  const originalGetById = orderRepository.getById;
+  try {
+    // 1. Logged-in customer + valid trackingToken on walk-in order (customer_id: null) succeeds
+    const resWithSessionAndToken = await invoke({
+      query: { token: 'tok_reg_secret_987654', shopSlug: 'smart-printing' },
+      headers: { Authorization: `Bearer ${custToken}` }
+    });
+    assert.equal(resWithSessionAndToken.statusCode, 200);
+    assert.equal(resWithSessionAndToken.body.data.id, walkinOrder.id);
+    assert.match(resWithSessionAndToken.headers['cache-control'] || '', /no-store/);
+
+    // 2. Different shopSlug is rejected with 404
+    const crossShopRes = await invoke({
+      query: { token: 'tok_reg_secret_987654', shopSlug: otherShop.slug }
+    });
+    assert.equal(crossShopRes.statusCode, 404);
+
+    // 3. Invalid order ID returns 404 JSON
+    const missingRes = await invoke({
+      id: 'ORD-DOES-NOT-EXIST',
+      query: { token: 'tok_reg_secret_987654', shopSlug: 'smart-printing' }
+    });
+    assert.equal(missingRes.statusCode, 404);
+    assert.equal(missingRes.body.success, false);
+
+    // 4. Repository failure returns 503, not 404
+    orderRepository.getById = async () => { throw new Error('Simulated DB outage'); };
+    const dbErrRes = await invoke({
+      query: { token: 'tok_reg_secret_987654', shopSlug: 'smart-printing' }
+    });
+    assert.equal(dbErrRes.statusCode, 503);
+    assert.equal(dbErrRes.body.success, false);
+  } finally {
+    orderRepository.getById = originalGetById;
+    customerSessions.delete(custToken);
+    const oIdx = store.orders.findIndex(o => o.id === walkinOrder.id);
+    if (oIdx !== -1) store.orders.splice(oIdx, 1);
+    const sIdx = store.shops.findIndex(s => s.id === otherShop.id);
+    if (sIdx !== -1) store.shops.splice(sIdx, 1);
+    const cIdx = store.customers.findIndex(c => c.id === testCust.id);
+    if (cIdx !== -1) store.customers.splice(cIdx, 1);
+    store.persistOrders();
+    store.persistShops();
+    store.persistCustomers();
+  }
+});

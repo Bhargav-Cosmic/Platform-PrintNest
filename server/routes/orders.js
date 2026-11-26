@@ -1110,11 +1110,12 @@ function authorizeOrderTrackRequest(req, res, next) {
   const customer = customerToken ? findCustomerSession(customerToken) : null;
   if (customer) {
     req.customer = customer;
-    return next();
   }
   const trackingToken = String(req.query?.token || getHeader('x-track-token') || '').trim();
   if (trackingToken) {
     req.trackingToken = trackingToken;
+  }
+  if (req.customer || req.trackingToken) {
     return next();
   }
   return res.status(401).json({ success: false, message: 'Please log in to your customer account.' });
@@ -1132,6 +1133,8 @@ function trackingTokenMatches(supplied, expected) {
  * POST /api/orders/:id/track-access
  */
 router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: 'order-track-access' }), async (req, res) => {
+  res.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader?.('Pragma', 'no-cache');
   const { id } = req.params;
   const rawPhone = String(req.body?.phone || '').replace(/[^0-9]/g, '');
   if (rawPhone.length < 10) {
@@ -1147,6 +1150,13 @@ router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, k
   order = order || store.getOrderById(id);
   if (!order) {
     return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+  const requestedShopSlug = String(req.body?.shopSlug || req.query?.shopSlug || '').trim();
+  if (requestedShopSlug) {
+    const requestedShop = store.getShopBySlug(requestedShopSlug) || (await shopRepository.getBySlug(requestedShopSlug).catch(() => null));
+    if (!requestedShop || requestedShop.id !== order.shop_id) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
   }
   const orderPhone = String(order.customer_phone || '').replace(/[^0-9]/g, '');
   if (!orderPhone || orderPhone.slice(-10) !== rawPhone.slice(-10)) {
@@ -1164,6 +1174,8 @@ router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, k
  * GET /api/orders/:id/track
  */
 router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
+  res.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader?.('Pragma', 'no-cache');
   const { id } = req.params;
   let pgOrder;
   try {
@@ -1180,6 +1192,13 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
       }
     : memOrder;
   if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+  const requestedShopSlug = String(req.query?.shopSlug || '').trim();
+  if (requestedShopSlug) {
+    const requestedShop = store.getShopBySlug(requestedShopSlug) || (await shopRepository.getBySlug(requestedShopSlug).catch(() => null));
+    if (!requestedShop || requestedShop.id !== order.shop_id) {
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+  }
   const expectedToken = order.tracking_token || order.summary?.tracking_token;
   const hasCustomerAccess = req.customer && customerOwnsOrder(order, req.customer.id);
   const hasTrackToken = req.trackingToken && trackingTokenMatches(req.trackingToken, expectedToken);
@@ -1187,7 +1206,7 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
     return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
   }
 
-  const shop = await shopRepository.getById(order.shop_id);
+  const shop = (await shopRepository.getById(order.shop_id).catch(() => null)) || store.getShopById(order.shop_id);
   return res.json({
     success: true,
     data: {
