@@ -16,7 +16,7 @@ import { executeSumatraPrint } from '../src/printEngine.js';
 import { pairAgent } from '../src/security.js';
 
 const tmp = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures-'));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const capPrinter = {
   name: 'Office Printer', is_online: true,
   capabilities: {
@@ -69,9 +69,13 @@ test('PDF page imposition supports each requested N-up layout and numeric ranges
   for (const nup of [1, 2, 4, 6, 8, 9, 16]) {
     const outputPath = path.join(tmp, `nup-${nup}.pdf`);
     const prepared = await preparePrintPdf(sourcePath, outputPath, { ...config, pages_per_sheet: nup, page_range: '1-17', paper_size: 'A4' });
-    const result = await PDFDocument.load(fs.readFileSync(prepared.path));
+    const rawBytes = fs.readFileSync(prepared.path);
+    const result = await PDFDocument.load(rawBytes);
     assert.equal(result.getPageCount(), Math.ceil(17 / nup), `N-up ${nup}`);
     assert.equal(prepared.pageRangeApplied, nup > 1);
+    if (nup > 1) {
+      assert.ok(rawBytes.toString('latin1').includes('/Subtype /Form'), `N-up ${nup} output must embed visible Form XObject content`);
+    }
   }
   const margins = await preparePrintPdf(sourcePath, path.join(tmp, 'margins.pdf'), { ...config, margins: { mode: 'custom', left: 10, right: 10, top: 12, bottom: 12 }, scaling: { mode: 'custom', percent: 80 } });
   assert.equal(margins.generated, true);

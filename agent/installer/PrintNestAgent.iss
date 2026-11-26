@@ -119,13 +119,21 @@ var
   EndAt: Integer;
 begin
   Result := False;
+  Candidate := ExpandConstant('{localappdata}\Programs\PrintNest Agent\tools\SumatraPDF.exe');
+  if FileExists(Candidate) then begin Result := True; exit; end;
   Candidate := ExpandConstant('{localappdata}\SumatraPDF\SumatraPDF.exe');
   if FileExists(Candidate) then begin Result := True; exit; end;
   Candidate := ExpandConstant('{localappdata}\Programs\SumatraPDF\SumatraPDF.exe');
   if FileExists(Candidate) then begin Result := True; exit; end;
   Candidate := ExpandConstant('{commonpf}\SumatraPDF\SumatraPDF.exe');
   if FileExists(Candidate) then begin Result := True; exit; end;
+  Candidate := ExpandConstant('{commonpf}\PrintQR Agent\tools\SumatraPDF.exe');
+  if FileExists(Candidate) then begin Result := True; exit; end;
   Candidate := ExpandConstant('{commonpf32}\SumatraPDF\SumatraPDF.exe');
+  if FileExists(Candidate) then begin Result := True; exit; end;
+  Candidate := ExpandConstant('{commonpf32}\PrintQR Agent\tools\SumatraPDF.exe');
+  if FileExists(Candidate) then begin Result := True; exit; end;
+  Candidate := ExpandConstant('{commonappdata}\chocolatey\bin\SumatraPDF.exe');
   if FileExists(Candidate) then begin Result := True; exit; end;
 
   SearchPath := GetEnv('PATH');

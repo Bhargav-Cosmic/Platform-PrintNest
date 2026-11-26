@@ -100,17 +100,40 @@ let heartbeatTimer = null;
 let shopName = '';
 let socket = null;
 
+let lastDiscoveryAt = 0;
+let discoveryInFlight = null;
+
+async function refreshPrinterInventory(force = false) {
+  const now = Date.now();
+  if (!force && cachedPrinters.length > 0 && (now - lastDiscoveryAt) < 10_000) {
+    return cachedPrinters;
+  }
+  if (discoveryInFlight) return discoveryInFlight;
+  discoveryInFlight = (async () => {
+    try {
+      const discovered = await discoverWindowsPrinters();
+      if (discovered.length > 0 || cachedPrinters.length === 0) {
+        cachedPrinters = applyDeviceTypeOverrides(discovered);
+      }
+      lastDiscoveryAt = Date.now();
+    } finally {
+      discoveryInFlight = null;
+    }
+    return cachedPrinters;
+  })();
+  return discoveryInFlight;
+}
+
 // Discover Windows printers immediately on startup so hardware status is available offline or online
 try {
-  cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+  await refreshPrinterInventory(true);
   console.log(`[Agent] Initial detection found ${cachedPrinters.length} Windows printer(s).`);
   if (cachedPrinters.length === 0) {
     setTimeout(async () => {
       try {
-        const retried = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+        const retried = await refreshPrinterInventory(true);
         if (retried.length > 0) {
-          cachedPrinters = retried;
-          console.log(`[Agent] Retry detection found ${cachedPrinters.length} Windows printer(s).`);
+          console.log(`[Agent] Retry detection found ${retried.length} Windows printer(s).`);
           if (socket?.connected) socket.emit('agent:heartbeat', { printers: cachedPrinters });
         }
       } catch (_) {}
@@ -161,7 +184,7 @@ const agentContext = {
     return { success: true, serverUrl: config.serverUrl };
   },
   async refreshPrinters() {
-    cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+    await refreshPrinterInventory(true);
     if (socket && socket.connected) {
       socket.emit('agent:heartbeat', { printers: cachedPrinters });
     }
@@ -215,7 +238,7 @@ function setupSocket() {
   socket.on('connect', async () => {
     console.log(`\n[Agent] ✅ Connected to PrintNest Cloud Engine (Socket ID: ${socket.id})`);
     if (cachedPrinters.length === 0) {
-      cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+      await refreshPrinterInventory(true);
     }
     console.log(`[Agent] Synchronizing ${cachedPrinters.length} local printer(s):`);
     cachedPrinters.forEach((p, idx) => {
@@ -245,7 +268,7 @@ function setupSocket() {
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(async () => {
-      cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+      await refreshPrinterInventory(true);
       socket.emit('agent:heartbeat', { printers: cachedPrinters });
       void drainJobQueue();
     }, 30_000);
@@ -262,7 +285,7 @@ function setupSocket() {
   // Real-time printer query and configuration events
   socket.on('agent:query_printers', async () => {
     console.log('[Agent] 🔄 Re-querying Windows Print Spooler...');
-    cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+    await refreshPrinterInventory(true);
     socket.emit('agent:heartbeat', { printers: cachedPrinters });
     void drainJobQueue();
   });
@@ -330,8 +353,10 @@ function setupSocket() {
 setupSocket();
 
 async function drainJobQueue() {
-  cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
-  for (const job of jobQueue.getAllJobs().filter(item => item.status === 'pending')) {
+  const pendingJobs = jobQueue.getAllJobs().filter(item => item.status === 'pending');
+  if (pendingJobs.length === 0) return;
+  await refreshPrinterInventory(false);
+  for (const job of pendingJobs) {
     const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
     if (!choice.printer) {
       jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: choice.reason });
@@ -374,8 +399,8 @@ async function processPrintJob(job, selectedPrinter) {
       throw new Error('This order does not include any printable document file.');
     }
 
-    // Revalidate this exact queue immediately before downloading/printing; never substitute a random default.
-    cachedPrinters = applyDeviceTypeOverrides(await discoverWindowsPrinters());
+    // Revalidate this exact queue before downloading/printing without spawning overlapping PowerShell scans.
+    await refreshPrinterInventory(false);
     const currentPrinter = findCompatiblePrinter(cachedPrinters, {
       colorMode: job.print_config?.color_mode || 'bw',
       sides: job.print_config?.sides || 'single',
