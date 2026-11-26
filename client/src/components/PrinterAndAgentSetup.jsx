@@ -354,24 +354,35 @@ export default function PrinterAndAgentSetup({
   };
 
   // Trigger test print
-  const handleTestPrint = async () => {
+  const handleTestPrint = async (targetPrinterName = selectedPrinter) => {
+    const printerToTest = (typeof targetPrinterName === 'string' && targetPrinterName.trim())
+      ? targetPrinterName.trim()
+      : selectedPrinter;
+    if (!printerToTest) {
+      setError('Select a printer before sending a test print.');
+      return;
+    }
     setSendingTestPrint(true);
+    setTestingPrinterName(printerToTest);
     setError('');
     setSuccessMsg('');
     try {
       const data = await safeJsonFetch('/api/admin/agent/test-print', {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ printer_name: selectedPrinter, shop_id: shopId })
+        body: JSON.stringify({ printer_name: printerToTest, shop_id: shopId })
       });
       if (data.success) {
         setTestPrintResult(data.data);
+        setPrinterTestResults(prev => ({ ...prev, [printerToTest]: data.data }));
+        setSuccessMsg(`Test print queued on "${printerToTest}". Checking spooler...`);
       } else {
         throw new Error(data.message || 'Test print failed to start.');
       }
     } catch (err) {
       setError(err.message);
       setSendingTestPrint(false);
+      setTestingPrinterName(null);
     }
   };
 

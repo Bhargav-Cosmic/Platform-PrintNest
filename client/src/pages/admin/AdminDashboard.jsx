@@ -345,7 +345,7 @@ export default function AdminDashboard() {
       });
       setCashOrders(prev => prev.filter(order => order.id !== orderId));
       setOrders(prev => prev.map(order => order.id === updated.id ? updated : order));
-      showToast(`✅ Cash collected for Order #${updated.order_number || orderId.slice(-4)}`);
+      showToast(`✅ Cash collected for Order #${updated.order_number || orderId.slice(-4)} — auto-assigned to print device`);
       await fetchData();
       setAdminError('');
     } catch (error) {

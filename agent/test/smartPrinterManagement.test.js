@@ -23,6 +23,32 @@ describe('Phase D: Smart Printer Discovery & Capabilities', () => {
     assert.equal(detectClassification('Brother DCP-T420W', 'Brother Driver', '192.168.1.50'), 'physical');
     assert.equal(detectClassification('Microsoft Print to PDF', 'Microsoft PDF', 'PORTPROMPT:'), 'virtual');
     assert.equal(detectClassification('OneNote (Desktop)', 'OneNote Driver', 'nul:'), 'virtual');
+
+    // Regression: OneSided + TwoSided* must set supports_duplex=true (never negated by OneSided)
+    const epson = normalizePrinterRecord({
+      Name: 'EPSON L3150 Series',
+      DriverName: 'Epson ESC/P-R V4 Class Driver',
+      PortName: 'USB005',
+      PrinterStatus: 3,
+      ColorValues: ['Color'],
+      DuplexValues: ['OneSided', 'TwoSidedLongEdge', 'TwoSidedShortEdge'],
+      CapDesc: ['Copies', 'Color', 'Duplex', 'Collate']
+    });
+    assert.equal(epson.supports_duplex, true);
+    assert.equal(epson.supported_settings.sides.supported, true);
+    assert.deepEqual(epson.supported_settings.sides.modes, ['single', 'double_long', 'double_short']);
+
+    // Copier / imageRUNNER auto-classifies as xerox with duplex support
+    const canonCopier = normalizePrinterRecord({
+      Name: 'Canon iR3035/iR3045',
+      DriverName: 'Canon UFR II',
+      PortName: 'IP_192.168.1.80',
+      PrinterStatus: 3,
+      ColorValues: ['Monochrome'],
+      DuplexValues: ['OneSided', 'TwoSidedLongEdge', 'TwoSidedShortEdge']
+    });
+    assert.equal(canonCopier.device_type, 'xerox');
+    assert.equal(canonCopier.supports_duplex, true);
   });
 
   test('Normalizes 2-tray and 4-tray Xerox/Canon configurations with Bypass Tray independent of duplex', () => {

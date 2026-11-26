@@ -274,9 +274,21 @@ function setupSocket() {
       return;
     }
 
-    // Delivery may be replayed after reconnect; retry requires an explicit operator action.
+    // Delivery may be replayed after reconnect; retry requires an explicit operator action unless counter payment was just collected.
     if (!jobQueue.enqueue(job)) {
       const existing = jobQueue.jobs.get(job.job_id);
+      if ((job.payment_collected || job.auto_print || job.retry_authorized) && existing && ['waiting_approval', 'failed'].includes(existing.status)) {
+        jobQueue.updateStatus(job.job_id, 'pending', {
+          files: Array.isArray(job.files) && job.files.length ? job.files : existing.files,
+          file_url: job.file_url || existing.file_url,
+          print_config: job.print_config || existing.print_config,
+          error_message: null,
+          wait_reason: null
+        });
+        console.log(`[Agent] 💳 Payment confirmed for Order #${job.job_id} -> automatically queuing for device assignment.`);
+        void drainJobQueue();
+        return;
+      }
       console.log(`[Agent] Duplicate job ${job.job_id} ignored (local status: ${existing?.status || 'unknown'}).`);
       if (existing?.status === 'completed' || existing?.status === 'submitted') {
         socket.emit('agent:job_update', { job_id: job.job_id, status: 'submitted', printer_name: existing.printer_name || null });
@@ -293,7 +305,7 @@ function setupSocket() {
     console.log(`⚙️  Options       : ${job.print_config?.color_mode?.toUpperCase()} | ${job.print_config?.sides?.toUpperCase()} | Copies: ${job.print_config?.copies || 1}`);
     console.log(`--------------------------------------------------------`);
 
-    if (config.autoPrint === false) {
+    if (config.autoPrint === false && !job.is_test && !job.payment_collected && !job.auto_print) {
       jobQueue.updateStatus(job.job_id, 'waiting_approval');
       console.log(`[Agent] Job #${job.job_id} waiting for manual approval on dashboard.`);
       return;

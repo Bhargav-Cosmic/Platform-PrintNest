@@ -47,14 +47,28 @@ export function selectPrinterForJob(job, printers, selectedPrinterNames, busyPri
     return { printer: null, waiting: true, reason: `No selected ${wantsXerox ? 'Xerox machine' : 'printer'} is currently online.` };
   }
 
+  const filesList = Array.isArray(job?.files) && job.files.length > 0 ? job.files : [];
+  const mergedConfigs = filesList.length
+    ? filesList.map(file => mergeFilePrintSettings(config, file?.settings || {}))
+    : [config];
+
+  const wantsColor = mergedConfigs.some(c => ['color', 'colour'].includes(String(c.color_mode || '').toLowerCase()));
+  const duplexConfig = mergedConfigs.find(c => ['double', 'double_long', 'double_short'].includes(String(c.sides || '').toLowerCase()));
   const requirements = {
-    colorMode: config.color_mode || 'bw',
-    sides: config.sides || 'single',
+    colorMode: wantsColor ? 'color' : (config.color_mode || 'bw'),
+    sides: duplexConfig?.sides || config.sides || 'single',
     paperSize: config.paper_size || 'A4',
     tray: config.paper_tray || config.paperTray || ''
   };
 
-  const compatible = onlineQueues.filter(printer => findCompatiblePrinter([printer], requirements) !== null);
+  const compatible = onlineQueues.filter(printer =>
+    mergedConfigs.every(cfg => findCompatiblePrinter([printer], {
+      colorMode: cfg.color_mode || 'bw',
+      sides: cfg.sides || 'single',
+      paperSize: cfg.paper_size || 'A4',
+      tray: cfg.paper_tray || cfg.paperTray || ''
+    }) !== null)
+  );
   if (!compatible.length) {
     const details = [];
     if (requirements.colorMode === 'color') details.push('colour');
@@ -78,9 +92,9 @@ export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
     color_mode: ['color_mode', 'color'],
     paper_size: ['paper_size', 'paperSize'],
     pages_per_sheet: ['pages_per_sheet', 'pagesPerSheet'],
-    page_range: ['page_range', 'page_range_input', 'pageRangeInput'],
     paper_tray: ['paper_tray', 'paperTray'],
-    printer_name: ['printer_name', 'printerName']
+    printer_name: ['printer_name', 'printerName'],
+    print_order: ['print_order', 'printOrder']
   };
   for (const [key, candidates] of Object.entries(aliases)) {
     for (const candidate of candidates) {
@@ -90,11 +104,24 @@ export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
       }
     }
   }
-  for (const key of ['copies', 'sides', 'orientation', 'scaling', 'margins', 'quality', 'paper_type', 'paperType', 'scalePercent', 'scale_percent', 'selected_pages', 'selectedPages']) {
+  const pageSelectionMode = String(fileSettings.pageRange || fileSettings.page_selection || '').toLowerCase();
+  if (pageSelectionMode === 'all') {
+    merged.page_range = '';
+  } else if (pageSelectionMode === 'current') {
+    merged.page_range = '1';
+  } else {
+    for (const candidate of ['page_range', 'page_range_input', 'pageRangeInput']) {
+      if (fileSettings[candidate] !== undefined && fileSettings[candidate] !== '') {
+        merged.page_range = fileSettings[candidate];
+        break;
+      }
+    }
+  }
+  for (const key of ['copies', 'sides', 'orientation', 'scaling', 'margins', 'quality', 'paper_type', 'paperType', 'scalePercent', 'scale_percent', 'collate', 'selected_pages', 'selectedPages']) {
     if (fileSettings[key] !== undefined) merged[key] = fileSettings[key];
   }
   const selectedPages = fileSettings.selected_pages ?? fileSettings.selectedPages;
-  if (Array.isArray(selectedPages) && !merged.page_range) {
+  if (Array.isArray(selectedPages) && selectedPages.length > 0 && pageSelectionMode !== 'all' && !merged.page_range) {
     merged.page_range = [...new Set(selectedPages.map(Number))].sort((a, b) => a - b).join(',');
   }
   return merged;

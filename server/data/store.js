@@ -826,18 +826,24 @@ class DataStore {
     const byId = this.customers.find(c => c.id === raw);
     if (byId) return byId;
 
-    // 2. Email match
+    // 2. Email match (prefer accounts with credentials)
     const lower = raw.toLowerCase();
+    const byEmailCred = this.customers.find(c => c.email && c.email.toLowerCase() === lower && c.salt && c.hash);
+    if (byEmailCred) return byEmailCred;
     const byEmail = this.customers.find(c => c.email && c.email.toLowerCase() === lower);
     if (byEmail) return byEmail;
 
-    // 3. Exact 10-digit phone match
+    // 3. Exact 10-digit phone match (prefer accounts with credentials)
     const digits = raw.replace(/[^0-9]/g, '');
     if (digits.length >= 10) {
-      return this.customers.find(c => {
+      const target10 = digits.slice(-10);
+      const matchesPhone = (c) => {
         const cDigits = (c.phone || '').replace(/[^0-9]/g, '');
-        return cDigits && cDigits.endsWith(digits.slice(-10));
-      }) || null;
+        return cDigits && cDigits.endsWith(target10);
+      };
+      return this.customers.find(c => matchesPhone(c) && c.salt && c.hash)
+        || this.customers.find(matchesPhone)
+        || null;
     }
     return null;
   }

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import https from 'https';
-import { spawn } from 'child_process';
+import { spawn, execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
@@ -126,11 +126,23 @@ function resolveExecutable(executable, pathExists = fs.existsSync) {
     return executable;
   }
   if (process.platform === 'win32' && /sumatrapdf(?:\.exe)?$/i.test(executable)) {
+    const execDir = path.dirname(process.execPath);
     const installedCopies = [
+      process.env.PRINTNEST_AGENT_HOME && path.join(process.env.PRINTNEST_AGENT_HOME, 'tools', 'SumatraPDF.exe'),
+      process.env.PRINTNEST_AGENT_HOME && path.join(process.env.PRINTNEST_AGENT_HOME, 'SumatraPDF.exe'),
+      path.join(execDir, 'tools', 'SumatraPDF.exe'),
+      path.join(execDir, 'SumatraPDF.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'SumatraPDF', 'SumatraPDF.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'tools', 'SumatraPDF.exe'),
       process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'SumatraPDF', 'SumatraPDF.exe'),
-      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'SumatraPDF', 'SumatraPDF.exe')
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PrintNest Agent', 'tools', 'SumatraPDF.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PrintQR Agent', 'tools', 'SumatraPDF.exe'),
+      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'PrintQR Agent', 'tools', 'SumatraPDF.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'PrintQR Agent', 'tools', 'SumatraPDF.exe'),
+      process.env.ProgramData && path.join(process.env.ProgramData, 'chocolatey', 'bin', 'SumatraPDF.exe'),
+      process.env.USERPROFILE && path.join(process.env.USERPROFILE, 'scoop', 'shims', 'SumatraPDF.exe')
     ].filter(Boolean);
     const installedCopy = installedCopies.find(candidate => pathExists(candidate));
     if (installedCopy) return installedCopy;
@@ -201,6 +213,50 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   }
   const args = [...mapping.cliArgs, filePath];
 
+  const runPsConfig = (script) => new Promise((resolvePs) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true,
+      timeout: 5000
+    }, (error, stdout) => {
+      resolvePs({ ok: !error, stdout: String(stdout || '').trim() });
+    });
+  });
+
+  const applyDriverConfig = async () => {
+    if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName) return null;
+    const escaped = printerName.replace(/'/g, "''");
+    const targetDuplex = mapping.summary.sides === 'double_short'
+      ? 'TwoSidedShortEdge'
+      : (['double', 'double_long'].includes(mapping.summary.sides) ? 'TwoSidedLongEdge' : 'OneSided');
+    const targetColor = mapping.summary.color === 'color' ? '$true' : '$false';
+    const script = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      `$p = '${escaped}'`,
+      '$orig = Get-PrintConfiguration -PrinterName $p',
+      'if ($orig) {',
+      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color }',
+      `  Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null`,
+      `  Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null`,
+      '  $saved | ConvertTo-Json -Compress',
+      '}'
+    ].join('; ');
+    const res = await runPsConfig(script);
+    try { return res.stdout ? JSON.parse(res.stdout) : null; } catch { return null; }
+  };
+
+  const restoreDriverConfig = async (saved) => {
+    if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
+    const escaped = printerName.replace(/'/g, "''");
+    const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
+    if (saved.origDuplex && /^(OneSided|TwoSidedLongEdge|TwoSidedShortEdge)$/.test(saved.origDuplex)) {
+      cmds.push(`Set-PrintConfiguration -PrinterName $p -DuplexingMode '${saved.origDuplex}' | Out-Null`);
+    }
+    if (typeof saved.origColor === 'boolean') {
+      cmds.push(`Set-PrintConfiguration -PrinterName $p -Color ${saved.origColor ? '$true' : '$false'} | Out-Null`);
+    }
+    if (cmds.length > 2) await runPsConfig(cmds.join('; '));
+  };
+
   return new Promise((resolve, reject) => {
     let child;
     let spawned = false;
@@ -208,50 +264,61 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let stdout = '';
     let stderr = '';
     let timer = null;
-    const finish = (handler, value) => {
+    let savedDriverConfig = null;
+    const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (savedDriverConfig) {
+        await restoreDriverConfig(savedDriverConfig).catch(() => {});
+      }
       handler(value);
     };
 
-    try { child = spawnProcess(resolvedExecutable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch (error) {
-      finish(reject, new PrintExecutionError(`Could not start SumatraPDF: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
-      return;
-    }
-    child.stdout?.setEncoding?.('utf8');
-    child.stderr?.setEncoding?.('utf8');
-    child.stdout?.on('data', chunk => { stdout += chunk; });
-    child.stderr?.on('data', chunk => { stderr += chunk; });
-    child.once('spawn', () => {
-      spawned = true;
-      onSubmitted({ printer: printerName, processStarted: true });
-    });
-    child.once('error', error => finish(reject, new PrintExecutionError(
-      error.code === 'ENOENT' ? `SumatraPDF executable "${resolvedExecutable}" could not be started.` : `Could not start SumatraPDF: ${error.message}`,
-      { code: error.code || 'SPAWN_FAILED', stdout, stderr, submitted: spawned, cause: error }
-    )));
-    child.once('close', (code, signal) => {
-      if (code === 0) {
-        finish(resolve, {
-          success: true, status: 'submitted', spoolerCompletion: 'not_observable', exitCode: code,
-          signal: signal || null, stdout, stderr, warnings: mapping.warnings, printer: printerName
-        });
+    (async () => {
+      savedDriverConfig = await applyDriverConfig().catch(() => null);
+      if (settled) return;
+
+      try { child = spawnProcess(resolvedExecutable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      catch (error) {
+        void finish(reject, new PrintExecutionError(`Could not start SumatraPDF: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
         return;
       }
-      const message = SUMATRA_EXIT_MESSAGES[code] || `SumatraPDF exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
-      finish(reject, new PrintExecutionError(`${message}${stderr ? ` ${stderr.trim()}` : ''}`, {
-        code: code ?? signal ?? 'UNKNOWN_EXIT', stdout, stderr, submitted: spawned
-      }));
-    });
+      child.stdout?.setEncoding?.('utf8');
+      child.stderr?.setEncoding?.('utf8');
+      child.stdout?.on('data', chunk => { stdout += chunk; });
+      child.stderr?.on('data', chunk => { stderr += chunk; });
+      child.once('spawn', () => {
+        spawned = true;
+        onSubmitted({ printer: printerName, processStarted: true });
+      });
+      child.once('error', error => {
+        void finish(reject, new PrintExecutionError(
+          error.code === 'ENOENT' ? `SumatraPDF executable "${resolvedExecutable}" could not be started.` : `Could not start SumatraPDF: ${error.message}`,
+          { code: error.code || 'SPAWN_FAILED', stdout, stderr, submitted: spawned, cause: error }
+        ));
+      });
+      child.once('close', (code, signal) => {
+        if (code === 0) {
+          void finish(resolve, {
+            success: true, status: 'submitted', spoolerCompletion: 'not_observable', exitCode: code,
+            signal: signal || null, stdout, stderr, warnings: mapping.warnings, printer: printerName
+          });
+          return;
+        }
+        const message = SUMATRA_EXIT_MESSAGES[code] || `SumatraPDF exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
+        void finish(reject, new PrintExecutionError(`${message}${stderr ? ` ${stderr.trim()}` : ''}`, {
+          code: code ?? signal ?? 'UNKNOWN_EXIT', stdout, stderr, submitted: spawned
+        }));
+      });
 
-    timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch (_) { /* process may already have exited */ }
-      finish(reject, new PrintExecutionError(`SumatraPDF timed out after ${timeout} ms.`, {
-        code: 'TIMEOUT', stdout, stderr, submitted: spawned
-      }));
-    }, timeout);
+      timer = setTimeout(() => {
+        try { child.kill('SIGTERM'); } catch (_) { /* process may already have exited */ }
+        void finish(reject, new PrintExecutionError(`SumatraPDF timed out after ${timeout} ms.`, {
+          code: 'TIMEOUT', stdout, stderr, submitted: spawned
+        }));
+      }, timeout);
+    })();
   });
 }
 

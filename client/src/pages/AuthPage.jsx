@@ -6,9 +6,12 @@ import {
   Eye, EyeOff, Sparkles
 } from 'lucide-react';
 
+import { useCustomerAuth } from '../context/CustomerAuthContext';
+
 export default function AuthPage({ mode: initialMode = 'login' }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { login: customerLogin, register: customerRegister } = useCustomerAuth();
   const [role, setRole] = useState(() => {
     if (location.state?.from?.pathname?.startsWith('/customer') || location.search.includes('role=customer')) {
       return 'customer';
@@ -74,48 +77,46 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
     setLoading(true);
 
     try {
-      let endpoint = '';
-      let body = {};
-
       if (role === 'merchant') {
-        endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
-        body = {
+        const endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
+        const body = {
           shop_name: form.shop_name,
           owner_name: form.owner_name,
           email: trimmedEmail,
           phone: form.phone,
           password: form.password
         };
-      } else {
-        // Customer Auth
-        endpoint = isRegister ? '/api/auth/customer/register' : '/api/auth/customer/login';
-        body = isRegister
-          ? { name: form.name || form.owner_name, phone: form.phone, email: trimmedEmail, password: form.password }
-          : { identifier: trimmedEmail || form.phone, password: form.password };
-      }
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Authentication failed. Please check your credentials.');
-      }
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || 'Authentication failed. Please check your credentials.');
+        }
 
-      if (role === 'merchant') {
         localStorage.setItem('printnest_admin_token', data.data.session_token);
         localStorage.setItem('printqr_admin_token', data.data.session_token);
         sessionStorage.setItem('printqr_admin_token', data.data.session_token);
         localStorage.setItem('printniq_session', JSON.stringify(data.data));
         navigate('/admin');
       } else {
-        localStorage.setItem('printonlineqr_customer', JSON.stringify(data.data.customer));
-        localStorage.setItem('printonlineqr_customer_token', data.data.session_token);
+        // Customer Auth via CustomerAuthContext so protected routes update immediately
+        if (isRegister) {
+          await customerRegister({
+            name: (form.name || form.owner_name || '').trim(),
+            phone: form.phone.trim(),
+            email: trimmedEmail,
+            password: form.password
+          });
+        } else {
+          await customerLogin(trimmedEmail || form.phone.trim(), form.password);
+        }
         const destination = location.state?.from?.pathname || '/customer/dashboard';
-        navigate(destination);
+        navigate(destination, { replace: true });
       }
     } catch (err) {
       setError(err.message);

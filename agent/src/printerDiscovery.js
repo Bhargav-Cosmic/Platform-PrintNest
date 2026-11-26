@@ -165,19 +165,24 @@ export function normalizePrinterRecord(record = {}) {
 
   const colorConfigured = record.ColorConfigured ?? record.Color;
   const duplexConfigured = record.DuplexConfigured ?? record.DuplexingMode;
+  const capabilityDescriptions = list(record.CapabilityDescriptions ?? record.CapDesc ?? record.capability_descriptions).map(String);
+  const hasWmiDuplexDesc = capabilityDescriptions.some(desc => /\bduplex\b/i.test(desc));
+  const hasWmiColorDesc = capabilityDescriptions.some(desc => /\bcolou?r\b/i.test(desc));
+  const hasDuplexCapValue = rawDuplexValues.some(value => !/^(none|simplex|onesided)$/i.test(String(value).trim()));
+  const duplexStateFallback = record.DuplexCapabilityState || (hasWmiDuplexDesc ? 'detected' : 'unknown');
 
   const detectedCapabilities = {
     color: {
       state: capabilities.color?.state || (rawColorValues.length
         ? (rawColorValues.some(value => /color|colour/i.test(String(value))) ? 'detected' : 'unsupported')
-        : (record.ColorCapabilityState || 'unknown')),
+        : (record.ColorCapabilityState || (hasWmiColorDesc ? 'detected' : 'unknown'))),
       values: rawColorValues.map(String),
       configured: colorConfigured ?? null
     },
     duplex: {
       state: capabilities.duplex?.state || (rawDuplexValues.length
-        ? (rawDuplexValues.some(value => !/none|simplex|onesided/i.test(String(value))) ? 'detected' : 'unsupported')
-        : (record.DuplexCapabilityState || 'unknown')),
+        ? (hasDuplexCapValue ? 'detected' : 'unsupported')
+        : duplexStateFallback),
       values: rawDuplexValues.map(String),
       configured: duplexConfigured ?? null
     },
@@ -221,10 +226,12 @@ export function normalizePrinterRecord(record = {}) {
     }
   }
 
-  const duplexValues = detectedCapabilities.duplex.values.join(' ').toLowerCase();
-  let supportsDuplex = duplexValues && duplexValues.length > 0
-    ? !/(none|simplex|onesided)/i.test(duplexValues)
-    : (typeof record.supports_duplex === 'boolean' ? record.supports_duplex : null);
+  const duplexValueList = detectedCapabilities.duplex.values;
+  const duplexConfiguredStr = String(duplexConfigured ?? '').toLowerCase();
+  const hasDuplexConfigured = /twosided|duplex|^2$|^3$/i.test(duplexConfiguredStr);
+  let supportsDuplex = duplexValueList.length > 0
+    ? duplexValueList.some(v => !/^(none|simplex|onesided)$/i.test(String(v).trim()))
+    : (hasWmiDuplexDesc || hasDuplexConfigured ? true : (typeof record.supports_duplex === 'boolean' ? record.supports_duplex : null));
 
   // Heuristic Duplex Inference for commercial photocopiers and duplex printers
   if (supportsDuplex === null || supportsDuplex === false) {
@@ -238,13 +245,15 @@ export function normalizePrinterRecord(record = {}) {
   // Refined Status Normalization
   let friendlyStatusText = statusTextRaw;
   if (!friendlyStatusText || friendlyStatusText.toLowerCase() === 'unknown' || friendlyStatusText.toLowerCase() === 'ok') {
-    if (isOnline || statusCodeRaw === 3 || (!hasBlockingAlert && !isOffline)) {
+    if (!hasBlockingAlert && (isOnline || statusCodeRaw === 3 || !isOffline)) {
       friendlyStatusText = 'Ready';
       statusState = 'idle';
     } else if (isOffline) {
       friendlyStatusText = 'Offline';
+    } else if (hasBlockingAlert) {
+      friendlyStatusText = alerts[0] || 'Error';
     }
-  } else if (/degraded/i.test(friendlyStatusText)) {
+  } else if (!hasBlockingAlert && /degraded/i.test(friendlyStatusText)) {
     friendlyStatusText = 'Ready (Standby)';
     statusState = 'idle';
   }
@@ -309,7 +318,7 @@ export function normalizePrinterRecord(record = {}) {
   return {
     name,
     manufacturer,
-    device_type: record.device_type || (/xerox|copier|photocop|multifunction|mfp/i.test(`${name} ${driverName}`) ? 'xerox' : 'printer'),
+    device_type: record.device_type || (/xerox|copier|photocop|multifunction|mfp|imagerunner|\bir\s*\d{3,4}|bizhub|taskalfa|ecosys|workcentre|altalink|versalink|aficio|e-studio/i.test(`${name} ${driverName}`) ? 'xerox' : 'printer'),
     classification,
     is_virtual: isVirtual,
     driver_name: driverName,
@@ -402,6 +411,7 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
     QualityValues = $qualityValues
     ResolutionValues = $resValues
     MediaTypeValues = $mediaValues
+    CapabilityDescriptions = @($p.CapabilityDescriptions | ForEach-Object { [string]$_ })
     IsOffline = $isOffline
     IsPaperJammed = $isPaperJammed
     IsOutOfPaper = $isOutOfPaper

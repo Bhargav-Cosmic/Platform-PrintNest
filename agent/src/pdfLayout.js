@@ -100,12 +100,14 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const marginsMode = typeof marginsValue === 'string' ? marginsValue : String(marginsValue?.mode || 'custom');
   if (!['default', 'minimum', 'custom', 'none'].includes(marginsMode)) throw new Error(`Unsupported margins mode "${marginsMode}".`);
   const { mode: scalingMode, percent } = getScale(printConfig);
-  const needsLayout = pagesPerSheet > 1 || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill'].includes(scalingMode);
+  const reverseOrder = String(printConfig.print_order || printConfig.printOrder || 'normal').toLowerCase() === 'reverse';
+  const needsLayout = pagesPerSheet > 1 || reverseOrder || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill'].includes(scalingMode);
   if (!needsLayout) return { path: inputPath, generated: false, pageRangeApplied: false, layoutApplied: false };
 
   const source = await PDFDocument.load(fs.readFileSync(inputPath), { ignoreEncryption: true });
   const pageRange = printConfig.page_range || printConfig.page_range_input || '';
   const indices = parseNumericPageRange(pageRange, source.getPageCount());
+  if (reverseOrder) indices.reverse();
   const embeddedPages = await source.embedPdf(source, indices);
   const output = await PDFDocument.create();
   const mode = scalingMode === 'custom' || scalingMode === 'fill' ? scalingMode : (pagesPerSheet > 1 ? 'fit' : scalingMode);

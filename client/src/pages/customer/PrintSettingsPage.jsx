@@ -732,13 +732,43 @@ export default function PrintSettingsPage() {
                   id="opt-sides-double"
                   indicator="radio"
                   selected={isDuplex}
-                  onClick={() => updateFileSetting(activeDocument, 'sides', 'double')}
+                  onClick={() => updateFileSetting(activeDocument, 'sides', currentSettings.sides === 'double_short' ? 'double_short' : 'double_long')}
                 >
                   <span className="ps-opt-icon text-xs font-bold text-slate-500">📑</span>
                   <strong>Double Side</strong>
                   <small>Both sides</small>
                 </OptionBtn>
               </div>
+              {isDuplex && (
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    id="opt-sides-double-long"
+                    onClick={() => updateFileSetting(activeDocument, 'sides', 'double_long')}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      currentSettings.sides !== 'double_short'
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <strong className="block text-[11px]">Flip on Long Edge</strong>
+                    <small className="text-[10px] text-slate-500">Book / Standard duplex</small>
+                  </button>
+                  <button
+                    type="button"
+                    id="opt-sides-double-short"
+                    onClick={() => updateFileSetting(activeDocument, 'sides', 'double_short')}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      currentSettings.sides === 'double_short'
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <strong className="block text-[11px]">Flip on Short Edge</strong>
+                    <small className="text-[10px] text-slate-500">Top flip / Notepad</small>
+                  </button>
+                </div>
+              )}
             </SettingsSection>
 
             {/* 5. PAGE RANGE */}
@@ -859,8 +889,8 @@ export default function PrintSettingsPage() {
                   {/* Paper Size */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">Paper Size</label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {SUPPORTED_PAPER_SIZES.slice(0, 3).map((size) => (
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                      {SUPPORTED_PAPER_SIZES.map((size) => (
                         <button
                           key={size}
                           type="button"
@@ -873,7 +903,7 @@ export default function PrintSettingsPage() {
                         >
                           <strong className="block text-xs">{size}</strong>
                           <small className="text-[10px] text-slate-500">
-                            {size === 'A4' ? '210×297mm' : size === 'A3' ? '297×420mm' : '148×210mm'}
+                            {size === 'A4' ? '210×297mm' : size === 'A3' ? '297×420mm' : size === 'A5' ? '148×210mm' : size === 'Legal' ? '216×356mm' : '216×279mm'}
                           </small>
                         </button>
                       ))}
@@ -883,7 +913,7 @@ export default function PrintSettingsPage() {
                   {/* Scale */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">Scale</label>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       {SCALING_OPTIONS.map((opt) => (
                         <button
                           key={opt.id}
@@ -900,6 +930,25 @@ export default function PrintSettingsPage() {
                         </button>
                       ))}
                     </div>
+                    {currentSettings.scaling === 'custom' && (
+                      <div className="mt-2 flex items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                        <label htmlFor="input-scale-percent" className="text-[11px] font-bold text-slate-700 whitespace-nowrap">
+                          Scale % (50–200):
+                        </label>
+                        <input
+                          id="input-scale-percent"
+                          type="number"
+                          min={50}
+                          max={200}
+                          value={currentSettings.scalePercent ?? 100}
+                          onChange={(e) => {
+                            const val = Math.min(200, Math.max(50, Number(e.target.value) || 100));
+                            updateFileSetting(activeDocument, 'scalePercent', val);
+                          }}
+                          className="w-20 px-2 py-1 border border-slate-300 rounded-md text-xs font-bold text-slate-900 bg-white"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Margins */}
@@ -956,13 +1005,14 @@ export default function PrintSettingsPage() {
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 mb-0.5">Input Tray</label>
                       <select
-                        value={currentSettings.paperTray || 'Tray 1'}
+                        value={currentSettings.paperTray || 'default'}
                         onChange={(e) => updateFileSetting(activeDocument, 'paperTray', e.target.value)}
                         className="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none"
                       >
-                        <option value="Tray 1">Tray 1 (Simplex A4 / Drawer 1)</option>
-                        <option value="Manual">Manual Bypass Tray</option>
-                        <option value="Auto">Auto-Select Tray</option>
+                        <option value="default">Printer Default Tray</option>
+                        <option value="auto">Auto-Select Tray</option>
+                        <option value="Tray 1">Tray 1 / Drawer 1</option>
+                        <option value="Manual">Manual / Bypass Tray</option>
                       </select>
                     </div>
 

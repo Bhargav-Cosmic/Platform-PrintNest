@@ -353,8 +353,11 @@ router.patch('/orders/:id/payment', (req, res) => {
     if (result.error) return res.status(409).json({ success: false, message: result.error });
   }
 
-  const nextStatus = order.status === 'received' || order.status === 'pending' ? 'queued' : order.status;
-  const updated = result.alreadyCollected
+  const hasFiles = Array.isArray(order.files) && order.files.length > 0;
+  const nextStatus = (['received', 'pending'].includes(order.status) || (order.status === 'failed' && hasFiles))
+    ? 'queued'
+    : order.status;
+  const updated = result.alreadyCollected && nextStatus === order.status
     ? result.order
     : store.updateOrder(order.id, {
         status: nextStatus,
@@ -379,8 +382,12 @@ router.patch('/orders/:id/payment', (req, res) => {
   if (io) {
     io.to(`order_${updated.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     io.to(`shop_${updated.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
-    if (updated.status === 'queued') {
-      io.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+    if (updated.status === 'queued' && hasFiles) {
+      io.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', {
+        ...createAgentJobPayload(updated),
+        auto_print: true,
+        payment_collected: true
+      });
     }
   }
   return res.json({ success: true, data: publicOrder(updated), already_collected: result.alreadyCollected });

@@ -197,12 +197,22 @@ function handleOrderSubmission(req, res, paymentStatus) {
     type: 'print',
     files: orderFiles,
     print_config: {
-      print_type: primarySettings.printType === 'xerox' ? 'xerox' : 'printer',
-      color_mode: primarySettings.color || 'bw',
-      sides: primarySettings.sides || 'single',
-      paper_size: primarySettings.paperSize || 'A4',
-      copies: primarySettings.copies || 1,
-      orientation: primarySettings.orientation || 'portrait'
+      print_type: (primarySettings.printType || primarySettings.print_type) === 'xerox' ? 'xerox' : 'printer',
+      color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
+      sides: primarySettings.sides === 'double' ? 'double_long' : (primarySettings.sides || 'single'),
+      paper_size: primarySettings.paperSize || primarySettings.paper_size || 'A4',
+      copies: Number(primarySettings.copies) || 1,
+      orientation: primarySettings.orientation || 'portrait',
+      pages_per_sheet: Number(primarySettings.pagesPerSheet ?? primarySettings.pages_per_sheet ?? 1),
+      scaling: primarySettings.scaling || 'fit',
+      scale_percent: Number(primarySettings.scalePercent ?? primarySettings.scale_percent ?? 100),
+      margins: primarySettings.margins || 'default',
+      paper_tray: primarySettings.paperTray || primarySettings.paper_tray || 'default',
+      page_range: primarySettings.pageRange === 'custom'
+        ? (primarySettings.pageRangeInput || primarySettings.page_range || '')
+        : (primarySettings.pageRange === 'current' ? '1' : ''),
+      print_order: (primarySettings.printOrder || primarySettings.print_order || 'normal').toLowerCase(),
+      collate: primarySettings.collate !== false
     },
     pricing_breakdown: {
       pages: quote.totalPages,

@@ -17,6 +17,65 @@ const accountsFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..
 let savedAccounts = [];
 try { savedAccounts = JSON.parse(fs.readFileSync(accountsFile, 'utf8')); } catch { savedAccounts = []; }
 const accounts = new Map(savedAccounts.map(account => [account.email, account]));
+
+async function ensureSeededShopAdmins() {
+  const defaultSeeds = [
+    {
+      id: 'usr_smart_01',
+      name: 'Nani',
+      email: 'admin@smartprint.com',
+      shop_id: 'shop_smart_print',
+      role: 'shop_owner'
+    },
+    {
+      id: 'usr_smart_02',
+      name: 'Nani',
+      email: 'smartprint@printnest.local',
+      shop_id: 'shop_smart_print',
+      role: 'shop_owner'
+    }
+  ];
+
+  // Deterministic scrypt hash for Password@123 using fixed seed salt when not already present
+  const defaultSalt = 'c2c9e74031fc932c24289038091a58bd';
+  const defaultHash = '916712afeb1f982cf2a0878b4499f33c481519f8961e80b8f068b68e9d006a012b06e906ae5b780f89569ad736b0789326e96004789455250ba07ad2b56feeb3';
+  const defaultFingerprint = computePasswordFingerprint('Password@123');
+
+  let updatedLocal = false;
+  for (const seed of defaultSeeds) {
+    if (!accounts.has(seed.email)) {
+      accounts.set(seed.email, {
+        ...seed,
+        shop_memberships: [{ shop_id: seed.shop_id, role: seed.role, status: 'active', created_at: '2026-11-21T06:47:07.136Z' }],
+        salt: defaultSalt,
+        hash: defaultHash,
+        password_fingerprint: defaultFingerprint
+      });
+      updatedLocal = true;
+    }
+  }
+  if (updatedLocal) {
+    try { saveAccounts(); } catch (_) {}
+  }
+
+  if (process.env.DATABASE_MODE === 'postgres' || process.env.DATABASE_MODE === 'supabase') {
+    try {
+      await dbClient.query(`
+        INSERT INTO shop_admins (id, shop_id, username, password_hash, role, permissions, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+        ON CONFLICT (shop_id, username) DO NOTHING;
+      `, ['usr_smart_01', 'shop_smart_print', 'admin@smartprint.com', `${defaultSalt}:${defaultHash}`, 'shop_owner', JSON.stringify(['all'])]);
+      await dbClient.query(`
+        INSERT INTO shop_admins (id, shop_id, username, password_hash, role, permissions, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+        ON CONFLICT (shop_id, username) DO NOTHING;
+      `, ['usr_smart_02', 'shop_smart_print', 'smartprint@printnest.local', `${defaultSalt}:${defaultHash}`, 'shop_owner', JSON.stringify(['all'])]);
+    } catch (err) {
+      console.warn('[Auth] Default shop_admin seed skipped:', err.message);
+    }
+  }
+}
+void ensureSeededShopAdmins();
 const sessions = new Map();
 const ACCESS_TTL_MS = 15 * 60 * 1000;
 
@@ -323,30 +382,42 @@ router.post('/customer/register', rateLimit({ windowMs: 15 * 60 * 1000, max: 10,
   }
 
   const existingPhone = store.getCustomer(cleanPhone);
-  if (existingPhone) {
+  if (existingPhone && existingPhone.salt && existingPhone.hash) {
     return res.status(409).json({ success: false, message: 'An account with this mobile number already exists. Please sign in.' });
   }
 
-  if (await isEmailUsedAnywhere(email)) {
+  if (await isEmailUsedAnywhere(email, existingPhone?.id || null)) {
     return res.status(409).json({ success: false, message: 'This email address is already registered. Please sign in or use a unique email address.' });
   }
 
-  if (await isPasswordUsedAnywhere(password)) {
+  if (await isPasswordUsedAnywhere(password, existingPhone?.id || null)) {
     return res.status(409).json({ success: false, message: 'This password is already used by an existing account. Choose a completely unique strong password.' });
   }
 
   const credentials = await hashPassword(password);
-  const customerId = `cust_${uuidv4().slice(0, 8)}`;
-  const customer = {
-    id: customerId,
-    name,
-    phone: cleanPhone,
-    email,
-    created_at: new Date().toISOString(),
-    ...credentials
-  };
-
-  store.createCustomer(customer);
+  let customer;
+  if (existingPhone) {
+    // Upgrade a passwordless walk-in/guest record created during counter/guest orders
+    customer = store.updateCustomer(existingPhone.id, {
+      name,
+      phone: cleanPhone,
+      email,
+      ...credentials
+    });
+    await store._syncCustomerToDb?.(customer).catch(() => {});
+  } else {
+    const customerId = `cust_${uuidv4().slice(0, 8)}`;
+    customer = {
+      id: customerId,
+      name,
+      phone: cleanPhone,
+      email,
+      created_at: new Date().toISOString(),
+      ...credentials
+    };
+    store.createCustomer(customer);
+    await (store._pendingCustomerSyncs?.get(customer.id)?.catch(() => {}) || Promise.resolve());
+  }
   const sessionToken = `csess_${randomBytes(24).toString('hex')}`;
   customerSessions.set(sessionToken, { customerId: customer.id, expiresAt: Date.now() + CUSTOMER_SESSION_TTL_MS });
 
@@ -378,14 +449,18 @@ router.post('/customer/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 20, ke
 
   let customer = store.getCustomer(identifier);
 
-  if (!customer && (process.env.DATABASE_MODE === 'postgres' || process.env.DATABASE_MODE === 'supabase')) {
+  if ((!customer || !customer.salt || !customer.hash) && (process.env.DATABASE_MODE === 'postgres' || process.env.DATABASE_MODE === 'supabase')) {
     try {
       const cleanPhone = identifier.replace(/[^0-9]/g, '');
-      const dbRes = await dbClient.query('SELECT * FROM customers WHERE phone = $1 OR LOWER(email) = $2', [cleanPhone || identifier, identifier.toLowerCase()]);
+      const last10Phone = cleanPhone.length >= 10 ? cleanPhone.slice(-10) : cleanPhone;
+      const dbRes = await dbClient.query(
+        "SELECT * FROM customers WHERE ($1 <> '' AND (phone = $1 OR RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g'), 10) = $2)) OR LOWER(email) = $3 ORDER BY (password_hash IS NOT NULL) DESC LIMIT 1",
+        [cleanPhone || '', last10Phone || '', identifier.toLowerCase()]
+      );
       if (dbRes.rows.length > 0) {
         const row = dbRes.rows[0];
         const [salt, hash] = (row.password_hash || '').split(':');
-        customer = {
+        const hydrated = {
           id: row.id,
           name: row.name,
           phone: row.phone,
@@ -394,7 +469,10 @@ router.post('/customer/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 20, ke
           hash: hash || '',
           created_at: row.created_at
         };
-        store.customers.push(customer);
+        const existingIdx = store.customers.findIndex(c => c.id === row.id);
+        if (existingIdx !== -1) store.customers[existingIdx] = { ...store.customers[existingIdx], ...hydrated };
+        else store.customers.push(hydrated);
+        customer = hydrated;
       }
     } catch (e) {
       console.warn('[Auth] Error querying customer from DB:', e.message);

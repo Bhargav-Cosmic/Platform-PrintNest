@@ -104,8 +104,8 @@ test('Strong password validation requires 8+ chars, upper, lower, digit, special
 test('Customer register enforces unique email, valid @gmail.com format, strong password, and unique password', async () => {
   const register = getRouteHandler(authRouter, 'POST', '/customer/register');
   const uniqueSuffix = Date.now();
-  const strongPwd1 = `Pr!ntAlpha#9876`;
-  const strongPwd2 = `Pr!ntBeta$5432`;
+  const strongPwd1 = `Pr!ntAlpha_${String(uniqueSuffix).slice(-4)}#9`;
+  const strongPwd2 = `Pr!ntBeta_${String(uniqueSuffix).slice(-4)}$5`;
   const email1 = `uniquecust_${uniqueSuffix}@gmail.com`;
   const email2 = `uniquecust2_${uniqueSuffix}@gmail.com`;
   const createdPhone = `91${String(uniqueSuffix).slice(-8)}`;
@@ -135,6 +135,18 @@ test('Customer register enforces unique email, valid @gmail.com format, strong p
     }, resOk);
     assert.equal(resOk.statusCode, 201);
     assert.equal(resOk.body.success, true);
+
+    // Newly registered customer can immediately log in by email and phone
+    const login = getRouteHandler(authRouter, 'POST', '/customer/login');
+    const resLoginEmail = mockRes();
+    await login({ ip: '127.0.0.1', body: { identifier: email1, password: strongPwd1 } }, resLoginEmail);
+    assert.equal(resLoginEmail.statusCode, 200);
+    assert.equal(resLoginEmail.body.success, true);
+
+    const resLoginPhone = mockRes();
+    await login({ ip: '127.0.0.1', body: { identifier: createdPhone, password: strongPwd1 } }, resLoginPhone);
+    assert.equal(resLoginPhone.statusCode, 200);
+    assert.equal(resLoginPhone.body.success, true);
 
     // Duplicate email rejected with 409
     const resDupEmail = mockRes();
