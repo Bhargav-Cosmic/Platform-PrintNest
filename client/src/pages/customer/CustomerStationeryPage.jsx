@@ -253,7 +253,12 @@ export default function CustomerStationeryPage() {
 
             <div className="space-y-2">
               <Link
-                to={`/shop/${currentSlug}/track/${orderSuccess.id}`}
+                to={`/shop/${currentSlug}/track/${orderSuccess.id}${(() => {
+                  try {
+                    const t = orderSuccess.trackingToken || sessionStorage.getItem(`printnest_track_${orderSuccess.id}`) || localStorage.getItem(`printnest_track_${orderSuccess.id}`) || '';
+                    return t ? `?token=${encodeURIComponent(t)}` : '';
+                  } catch { return ''; }
+                })()}`}
                 className="w-full py-3 bg-slate-900 hover:bg-black text-white font-bold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
               >
                 <span>Track Order Status</span>

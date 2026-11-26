@@ -143,6 +143,7 @@ export default function PaymentPage() {
         sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
         if (trackingToken && createdOrderId) {
           sessionStorage.setItem(`printnest_track_${createdOrderId}`, trackingToken);
+          localStorage.setItem(`printnest_track_${createdOrderId}`, trackingToken);
         }
       } catch (_) {}
 
@@ -252,9 +253,9 @@ export default function PaymentPage() {
           {/* Cash Payment Notice */}
           {paymentMethod === 'cash' && (
             <div className="my-6 p-5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-              <strong>Pay when you collect your prints:</strong>
-              <p className="mt-1 text-slate-600">
-                Your print job will be sent to the counter. Please pay <strong>{formatCurrency(displayTotal)}</strong> in cash or counter UPI upon pickup.
+              <strong>Pay at counter before printing starts:</strong>
+              <p className="mt-1 text-slate-700">
+                Your order will be held in the shop queue. Once you pay <strong>{formatCurrency(displayTotal)}</strong> at the counter and the shop owner marks cash as collected, your job will start printing automatically.
               </p>
             </div>
           )}

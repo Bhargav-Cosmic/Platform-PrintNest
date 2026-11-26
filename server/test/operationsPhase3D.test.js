@@ -3,10 +3,18 @@ import assert from 'node:assert/strict';
 import { store, publicOrder } from '../data/store.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { calculateOrderQuote, handleCanonicalOrderCreation } from '../routes/orders.js';
-import adminRouter, { summarizeShopOrders, collectCounterPayment } from '../routes/admin.js';
+import adminRouter, { summarizeShopOrders, collectCounterPayment, isPaymentConfirmedForPrinting } from '../routes/admin.js';
 import { isAuthorizedShopSession } from '../routes/auth.js';
 
 // =============================================================================
+
+test('print release requires collected or completed payment', () => {
+  assert.equal(isPaymentConfirmedForPrinting({ payment: { status: 'pay_at_counter' } }), false);
+  assert.equal(isPaymentConfirmedForPrinting({ payment: { status: 'pending' } }), false);
+  assert.equal(isPaymentConfirmedForPrinting({ payment: { status: 'paid' } }), true);
+  const counter = collectCounterPayment({ payment: { status: 'pay_at_counter' } }, 'merchant');
+  assert.equal(isPaymentConfirmedForPrinting(counter.order), true);
+});
 // PrintNest Phase 3D Comprehensive Test Suite (19 Tests across 4 Tiers)
 // Opaque-box, requirement-driven verification for Shop Operations, Live Agent
 // Status & Notification System.

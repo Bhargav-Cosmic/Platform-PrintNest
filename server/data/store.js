@@ -697,7 +697,10 @@ class DataStore {
         order.status || 'queued',
         JSON.stringify(order.payment || {}),
         JSON.stringify(order.files || []),
-        JSON.stringify(order.summary || {}),
+        JSON.stringify({
+          ...(order.summary || {}),
+          ...(order.tracking_token && !(order.summary && order.summary.tracking_token) ? { tracking_token: order.tracking_token } : {})
+        }),
         order.pickup_code || null,
         order.notes || null,
         Boolean(order.file_expired),

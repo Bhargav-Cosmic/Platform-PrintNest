@@ -50,7 +50,13 @@ export default function CustomerHome() {
     e.preventDefault();
     const cleanId = trackOrderId.trim().replace(/^#/, '');
     if (cleanId) {
-      navigate(`/shop/${shopSlug || 'smart-printing'}/track/${encodeURIComponent(cleanId)}`);
+      let savedToken = '';
+      try {
+        savedToken = sessionStorage.getItem(`printnest_track_${cleanId}`) || localStorage.getItem(`printnest_track_${cleanId}`) || '';
+      } catch (_) {}
+      navigate(`/shop/${shopSlug || 'smart-printing'}/track/${encodeURIComponent(cleanId)}${savedToken ? `?token=${encodeURIComponent(savedToken)}` : ''}`, {
+        state: savedToken ? { trackingToken: savedToken } : undefined
+      });
     }
   };
 

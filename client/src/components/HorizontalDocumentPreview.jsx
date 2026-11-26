@@ -530,7 +530,9 @@ export default function HorizontalDocumentPreview({
         <span className="font-semibold text-slate-800">{settings.paperSize || 'A4'}</span> ·{' '}
         <span>{isLandscape ? 'Landscape' : 'Portrait'}</span> ·{' '}
         <span>{isColor ? 'Colour' : 'Black & White'}</span> ·{' '}
-        <span>Default Margin (10mm)</span> ·{' '}
+        <span>
+          {settings.margins === 'minimum' ? 'Minimum Margins' : settings.margins === 'custom' ? 'Custom Margins' : 'Default Margins'}
+        </span> ·{' '}
         <span>{isDuplex ? 'Double-sided' : 'Single-sided'}</span> ·{' '}
         <span>{pps} page{pps !== 1 ? 's' : ''}/sheet</span> ·{' '}
         <span className="text-blue-700 font-mono font-semibold">

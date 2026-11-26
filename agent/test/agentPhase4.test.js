@@ -46,6 +46,8 @@ test('Sumatra mappings use documented copies, color, sides, paper, orientation, 
   assert.ok(mapPrintSettingsToCli({ ...config, sides: 'single', color_mode: 'color' }, capPrinter).settingsTokens.includes('simplex'));
   assert.ok(mapPrintSettingsToCli({ ...config, sides: 'double_long' }, capPrinter).settingsTokens.includes('duplexlong'));
   assert.ok(mapPrintSettingsToCli({ ...config, scaling: 'fit' }, capPrinter).settingsTokens.includes('fit'));
+  const preLaidOutLandscape = mapPrintSettingsToCli({ ...config, pages_per_sheet: 8, orientation: 'landscape' }, capPrinter, { layoutApplied: true });
+  assert.equal(preLaidOutLandscape.settingsTokens.includes('landscape'), false, 'Pre-formatted landscape PDF must not pass duplicate landscape token to Sumatra');
 });
 
 test('Rejects unknown, unsupported and invalid driver settings instead of silently ignoring', () => {
@@ -77,6 +79,11 @@ test('PDF page imposition supports each requested N-up layout and numeric ranges
       assert.ok(rawBytes.toString('latin1').includes('/Subtype /Form'), `N-up ${nup} output must embed visible Form XObject content`);
     }
   }
+  const oneUpLandscape = await preparePrintPdf(sourcePath, path.join(tmp, 'oneup-landscape.pdf'), { ...config, pages_per_sheet: 1, orientation: 'landscape', paper_size: 'A4' });
+  assert.equal(oneUpLandscape.layoutApplied, true);
+  const oneUpPageSize = (await PDFDocument.load(fs.readFileSync(oneUpLandscape.path))).getPage(0).getSize();
+  assert.ok(oneUpPageSize.width > oneUpPageSize.height, '1-up landscape sheet must be wider than tall');
+
   const margins = await preparePrintPdf(sourcePath, path.join(tmp, 'margins.pdf'), { ...config, margins: { mode: 'custom', left: 10, right: 10, top: 12, bottom: 12 }, scaling: { mode: 'custom', percent: 80 } });
   assert.equal(margins.generated, true);
   assert.equal((await PDFDocument.load(fs.readFileSync(margins.path))).getPageCount(), 17);

@@ -67,6 +67,14 @@ function cleanPrintableText(str) {
     .replace(/\t/g, '    ');
 }
 
+function measureTextWidth(text, font, fontSize) {
+  try {
+    return font.widthOfTextAtSize(text, fontSize);
+  } catch (_) {
+    return text.length * (fontSize * 0.6);
+  }
+}
+
 function wrapLine(text, font, fontSize, usableWidth) {
   const words = text.split(/\s+/);
   const lines = [];
@@ -75,32 +83,36 @@ function wrapLine(text, font, fontSize, usableWidth) {
   for (const word of words) {
     if (!word) continue;
     const testLine = currentLine ? `${currentLine} ${word}` : word;
-    let width = 0;
-    try {
-      width = font.widthOfTextAtSize(testLine, fontSize);
-    } catch (_) {
-      width = testLine.length * (fontSize * 0.55);
+    if (measureTextWidth(testLine, font, fontSize) <= usableWidth) {
+      currentLine = testLine;
+      continue;
     }
 
-    if (width <= usableWidth) {
-      currentLine = testLine;
-    } else {
-      if (currentLine) lines.push(currentLine);
-      let wordChunk = word;
-      while (wordChunk.length > 0) {
-        let chunkWidth = 0;
-        try {
-          chunkWidth = font.widthOfTextAtSize(wordChunk, fontSize);
-        } catch (_) {
-          chunkWidth = wordChunk.length * (fontSize * 0.55);
-        }
-        if (chunkWidth <= usableWidth) {
-          currentLine = wordChunk;
-          break;
-        }
-        const sliceLen = Math.max(1, Math.floor(usableWidth / (fontSize * 0.55)));
-        lines.push(wordChunk.slice(0, sliceLen));
-        wordChunk = wordChunk.slice(sliceLen);
+    if (currentLine) {
+      lines.push(currentLine);
+      currentLine = '';
+    }
+
+    if (measureTextWidth(word, font, fontSize) <= usableWidth) {
+      currentLine = word;
+      continue;
+    }
+
+    let wordChunk = word;
+    while (wordChunk.length > 0) {
+      let end = wordChunk.length;
+      while (end > 1 && measureTextWidth(wordChunk.slice(0, end), font, fontSize) > usableWidth) {
+        end = Math.max(1, Math.floor(end * 0.85));
+      }
+      while (end < wordChunk.length && measureTextWidth(wordChunk.slice(0, end + 1), font, fontSize) <= usableWidth) {
+        end += 1;
+      }
+      const slice = wordChunk.slice(0, end);
+      wordChunk = wordChunk.slice(end);
+      if (wordChunk.length > 0) {
+        lines.push(slice);
+      } else {
+        currentLine = slice;
       }
     }
   }
@@ -319,56 +331,272 @@ async function convertPptx(filePath, outputDir, originalName) {
   return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
 }
 
-// Convert XLSX via sharedStrings / sheets extraction
+function decodeXmlEntities(str = '') {
+  return String(str)
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function colRefToIndex(ref = '') {
+  const letters = String(ref).replace(/[^A-Z]/gi, '').toUpperCase();
+  if (!letters) return -1;
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return col - 1;
+}
+
+function parseCsvRows(csvText = '') {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csvText[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && csvText[i + 1] === '\n') i++;
+      row.push(field.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  row.push(field.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+async function renderTablesToPdf(sheets, outputDir, documentTitle = '') {
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const maxColsAnySheet = Math.max(1, ...sheets.flatMap(s => s.rows.map(r => r.length)));
+  const useLandscape = maxColsAnySheet >= 5;
+  const pageWidth = useLandscape ? 841.89 : 595.28;
+  const pageHeight = useLandscape ? 595.28 : 841.89;
+  const marginX = 32;
+  const marginTop = 40;
+  const marginBottom = 38;
+  const usableWidth = pageWidth - 2 * marginX;
+  const fontSize = maxColsAnySheet >= 8 ? 7.5 : maxColsAnySheet >= 6 ? 8.5 : 9.5;
+  const lineHeight = fontSize + 3.5;
+
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sheet = sheets[sIdx];
+    const rows = sheet.rows.filter(r => r.some(cell => String(cell || '').trim() !== ''));
+    const colCount = Math.max(1, ...rows.map(r => r.length));
+
+    // Compute proportional column widths bounded nicely inside usableWidth
+    const rawColLens = Array.from({ length: colCount }, (_, c) => {
+      let maxLen = 6;
+      for (const r of rows.slice(0, 60)) {
+        const len = cleanPrintableText(r[c] || '').length;
+        if (len > maxLen) maxLen = len;
+      }
+      return Math.min(34, maxLen);
+    });
+    const totalWeight = rawColLens.reduce((a, b) => a + b, 0) || colCount;
+    const minColW = Math.min(48, usableWidth / colCount);
+    let colWidths = rawColLens.map(w => Math.max(minColW, (w / totalWeight) * usableWidth));
+    const widthSum = colWidths.reduce((a, b) => a + b, 0);
+    colWidths = colWidths.map(w => (w / widthSum) * usableWidth);
+
+    let page = pdfDoc.addPage([pageWidth, pageHeight]);
+    let y = pageHeight - marginTop;
+
+    const drawHeaderBanner = (isContinuation = false) => {
+      const title = cleanPrintableText(`${documentTitle}${sheets.length > 1 ? ` - ${sheet.name}` : ''}${isContinuation ? ' (cont.)' : ''}`).slice(0, 90);
+      page.drawText(title, {
+        x: marginX,
+        y,
+        size: 11.5,
+        font: boldFont,
+        color: rgb(0.09, 0.14, 0.24)
+      });
+      y -= 18;
+    };
+
+    drawHeaderBanner(false);
+
+    if (rows.length === 0) {
+      page.drawText('Empty spreadsheet', { x: marginX, y, size: 10, font, color: rgb(0.45, 0.5, 0.58) });
+      continue;
+    }
+
+    const headerRow = rows[0];
+    const drawTableRow = (rowCells, isHeaderRow) => {
+      const cellLinesList = [];
+      let maxLines = 1;
+      for (let c = 0; c < colCount; c++) {
+        const txt = cleanPrintableText(rowCells[c] ?? '');
+        const innerW = Math.max(12, colWidths[c] - 8);
+        const wrapped = wrapLine(txt, isHeaderRow ? boldFont : font, fontSize, innerW).slice(0, 3);
+        cellLinesList.push(wrapped);
+        if (wrapped.length > maxLines) maxLines = wrapped.length;
+      }
+      const rowHeight = Math.max(16, maxLines * lineHeight + 6);
+      if (y - rowHeight < marginBottom + 18) {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        y = pageHeight - marginTop;
+        drawHeaderBanner(true);
+        if (!isHeaderRow) {
+          drawTableRow(headerRow, true);
+        }
+      }
+
+      const rowBottom = y - rowHeight;
+      if (isHeaderRow) {
+        page.drawRectangle({
+          x: marginX,
+          y: rowBottom,
+          width: usableWidth,
+          height: rowHeight,
+          color: rgb(0.93, 0.96, 1)
+        });
+      }
+
+      let xCursor = marginX;
+      for (let c = 0; c < colCount; c++) {
+        page.drawRectangle({
+          x: xCursor,
+          y: rowBottom,
+          width: colWidths[c],
+          height: rowHeight,
+          borderColor: rgb(0.82, 0.86, 0.92),
+          borderWidth: 0.6
+        });
+        const lines = cellLinesList[c];
+        for (let l = 0; l < lines.length; l++) {
+          page.drawText(lines[l], {
+            x: xCursor + 4,
+            y: y - 3 - (l + 0.85) * fontSize - l * 2.5,
+            size: fontSize,
+            font: isHeaderRow ? boldFont : font,
+            color: isHeaderRow ? rgb(0.08, 0.16, 0.34) : rgb(0.15, 0.18, 0.22)
+          });
+        }
+        xCursor += colWidths[c];
+      }
+      y = rowBottom;
+    };
+
+    drawTableRow(headerRow, true);
+    for (let r = 1; r < rows.length; r++) {
+      drawTableRow(rows[r], false);
+    }
+  }
+
+  const totalPages = pdfDoc.getPageCount();
+  for (let i = 0; i < totalPages; i++) {
+    const p = pdfDoc.getPage(i);
+    const { width: pw } = p.getSize();
+    const footerText = `Page ${i + 1} of ${totalPages} · PrintNest Table Preview`;
+    const fw = measureTextWidth(footerText, font, 8.5);
+    p.drawText(footerText, {
+      x: pw - marginX - fw,
+      y: 18,
+      size: 8.5,
+      font,
+      color: rgb(0.45, 0.5, 0.58)
+    });
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  const pdfName = `doc_${Date.now()}_${crypto.randomUUID().substring(0, 8)}.pdf`;
+  const outPath = path.join(outputDir, pdfName);
+  fs.writeFileSync(outPath, pdfBytes);
+  return { pdfPath: outPath, pageCount: totalPages };
+}
+
+// Convert XLSX via sharedStrings / sheets extraction with accurate cell positions & table layout
 async function convertXlsx(filePath, outputDir, originalName) {
   const buf = fs.readFileSync(filePath);
   const stringsXml = extractXmlFromZip(buf, 'xl/sharedStrings', '.xml');
   const sharedStrings = [];
 
   if (stringsXml.length > 0) {
-    const matches = stringsXml[0].xml.matchAll(/<t[^>]*>(.*?)<\/t>/g);
-    for (const m of matches) {
-      sharedStrings.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
+    const siMatches = stringsXml[0].xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g);
+    for (const si of siMatches) {
+      const tPieces = [...si[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeXmlEntities(m[1]));
+      sharedStrings.push(tPieces.join(''));
     }
   }
 
-  const sheetsXml = extractXmlFromZip(buf, 'xl/worksheets/sheet', '.xml');
-  const paragraphs = [];
+  const sheetsXml = extractXmlFromZip(buf, 'xl/worksheets/sheet', '.xml')
+    .sort((a, b) => {
+      const na = parseInt((a.name.match(/sheet(\d+)\.xml/) || [])[1] || '0', 10);
+      const nb = parseInt((b.name.match(/sheet(\d+)\.xml/) || [])[1] || '0', 10);
+      return na - nb;
+    });
 
+  const sheets = [];
   for (let sIdx = 0; sIdx < sheetsXml.length; sIdx++) {
-    paragraphs.push({ text: `[Sheet ${sIdx + 1}]`, isHeading: true });
-    const rowMatches = sheetsXml[sIdx].xml.matchAll(/<row[^>]*>(.*?)<\/row>/g);
+    const parsedRows = [];
+    const rowMatches = sheetsXml[sIdx].xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g);
     for (const r of rowMatches) {
-      const cellMatches = r[1].matchAll(/<c[^>]*?(?:t="([a-zA-Z]+)")?[^>]*>([\s\S]*?)<\/c>/g);
-      const rowCells = [];
+      const cellMatches = r[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g);
+      const rowArr = [];
+      let fallbackCol = 0;
       for (const c of cellMatches) {
-        const type = c[1];
+        const attrs = c[1] || '';
+        const refMatch = attrs.match(/\br="([A-Z]+\d+)"/i);
+        const typeMatch = attrs.match(/\bt="([a-zA-Z]+)"/);
+        const type = typeMatch ? typeMatch[1] : '';
+        const colIdx = refMatch ? colRefToIndex(refMatch[1]) : fallbackCol;
+        fallbackCol = Math.max(fallbackCol + 1, colIdx + 1);
+
         const cellInner = c[2] || '';
         const vMatch = cellInner.match(/<v>([\s\S]*?)<\/v>/);
-        const isMatch = cellInner.match(/<is>[\s\S]*?<t[^>]*>([\s\S]*?)<\/t>[\s\S]*?<\/is>/);
+        const isMatch = [...cellInner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeXmlEntities(m[1])).join('');
+        let value = '';
         if (type === 's' && vMatch) {
-          rowCells.push(sharedStrings[parseInt(vMatch[1], 10)] || '');
-        } else if (type === 'inlineStr' && isMatch) {
-          rowCells.push(isMatch[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
+          value = sharedStrings[parseInt(vMatch[1], 10)] ?? '';
+        } else if (type === 'inlineStr' || isMatch) {
+          value = isMatch;
         } else if (vMatch) {
-          rowCells.push(vMatch[1]);
-        } else if (isMatch) {
-          rowCells.push(isMatch[1]);
+          value = decodeXmlEntities(vMatch[1]);
         }
+        if (colIdx >= 0) rowArr[colIdx] = value;
       }
-      if (rowCells.some(Boolean)) {
-        paragraphs.push({ text: rowCells.filter(Boolean).join('  |  '), isHeading: false });
+      if (rowArr.some(v => String(v || '').trim() !== '')) {
+        parsedRows.push(rowArr);
       }
     }
-    paragraphs.push({ text: '', isHeading: false });
+    sheets.push({ name: `Sheet ${sIdx + 1}`, rows: parsedRows });
   }
 
-  if (paragraphs.length === 0) {
-    paragraphs.push({ text: `[Spreadsheet: ${originalName}]`, isHeading: true });
-    paragraphs.push({ text: 'Data sheet successfully imported.', isHeading: false });
+  if (sheets.length === 0 || sheets.every(s => s.rows.length === 0)) {
+    const paragraphs = [
+      { text: `[Spreadsheet: ${originalName}]`, isHeading: true },
+      { text: 'Data sheet successfully imported.', isHeading: false }
+    ];
+    return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
   }
 
-  return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
+  return renderTablesToPdf(sheets, outputDir, originalName);
 }
 
 // Convert OpenDocument (.odt, .ods, .odp) via content.xml extraction
@@ -417,9 +645,16 @@ async function convertRtf(filePath, outputDir, originalName) {
   return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);
 }
 
-// Convert Plain Text or CSV
+// Convert Plain Text or CSV (renders CSV as clean tabular PDF)
 async function convertTextOrCsv(filePath, outputDir, originalName) {
+  const ext = path.extname(originalName || filePath).toLowerCase();
   const content = fs.readFileSync(filePath, 'utf8');
+  if (ext === '.csv') {
+    const csvRows = parseCsvRows(content);
+    if (csvRows.length > 0) {
+      return renderTablesToPdf([{ name: 'CSV Data', rows: csvRows }], outputDir, originalName);
+    }
+  }
   const lines = content.split(/\r?\n/);
   const paragraphs = lines.map(line => ({ text: line, isHeading: false }));
   return renderTextToA4Pdf(paragraphs, outputDir, path.basename(filePath), originalName);

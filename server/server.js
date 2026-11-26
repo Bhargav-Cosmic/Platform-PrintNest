@@ -56,13 +56,18 @@ const configuredOrigins = [
 ].filter(Boolean).join(',');
 
 const trustedOrigins = parseTrustedOrigins(configuredOrigins, process.env.NODE_ENV === 'production');
+if (process.env.NODE_ENV !== 'production') {
+  const localPort = process.env.PORT || 5000;
+  trustedOrigins.add(`http://localhost:${localPort}`);
+  trustedOrigins.add(`http://127.0.0.1:${localPort}`);
+}
 const corsOptions = {
   origin(origin, callback) {
     if (isTrustedOrigin(origin, trustedOrigins)) return callback(null, true);
     return callback(new Error('Origin is not allowed by CORS.'));
   },
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
-  allowedHeaders: ['Authorization', 'Content-Type', 'X-Customer-Token'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-Customer-Token', 'X-Track-Token'],
   credentials: true
 };
 
@@ -73,6 +78,12 @@ const io = new Server(server, {
 
 // Attach io instance to express app so routes can broadcast events
 app.set('io', io);
+
+// Serve frontend assets without blocking same-origin <script type="module" crossorigin> requests
+const earlyDistPath = path.join(__dirname, '../client/dist');
+if (fs.existsSync(earlyDistPath)) {
+  app.use('/assets', express.static(path.join(earlyDistPath, 'assets')));
+}
 
 // Middleware
 app.use(cors(corsOptions));
@@ -198,8 +209,8 @@ io.on('connection', (socket) => {
       device_types: Object.fromEntries(detectedPrinters.map(printer => [printer.name, printer.device_type]))
     });
 
-    // Deliver authorized queued jobs after agent reconnection; no inbound shop ports are needed.
-    for (const order of store.getOrdersByShopId(shop.id).filter(item => item.status === 'queued' && ['paid', 'pay_at_counter'].includes(item.payment?.status))) {
+    // Deliver authorized paid queued jobs after agent reconnection; cash-at-counter waits until collected in Admin.
+    for (const order of store.getOrdersByShopId(shop.id).filter(item => item.status === 'queued' && item.payment?.status === 'paid')) {
       if (order.type === 'print') socket.emit('NEW_PRINT_JOB', createAgentJobPayload(order));
     }
 
@@ -324,7 +335,10 @@ io.on('connection', (socket) => {
   });
 
   // 4. Customer Order Tracking Join Room
-  registerCustomerOrderJoin(socket, { findCustomer: findCustomerSession, findOrder: id => store.getOrderById(id) });
+  registerCustomerOrderJoin(socket, {
+    findCustomer: findCustomerSession,
+    findOrder: async id => (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id)
+  });
 
   // Disconnection handler
   socket.on('disconnect', () => {

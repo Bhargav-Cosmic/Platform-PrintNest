@@ -209,7 +209,12 @@ export default function CustomerOrdersPage() {
                     </div>
 
                     <Link
-                      to={`/shop/${shopSlug}/track/${order.id}`}
+                      to={`/shop/${shopSlug}/track/${order.id}${(() => {
+                        try {
+                          const t = sessionStorage.getItem(`printnest_track_${order.id}`) || localStorage.getItem(`printnest_track_${order.id}`) || '';
+                          return t ? `?token=${encodeURIComponent(t)}` : '';
+                        } catch { return ''; }
+                      })()}`}
                       className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl flex items-center gap-1 transition"
                     >
                       Track <ChevronRight className="w-3.5 h-3.5" />

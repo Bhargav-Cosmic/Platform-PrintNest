@@ -242,8 +242,8 @@ function handleOrderSubmission(req, res, paymentStatus) {
     // 1. Send live order event to merchant dashboard room
     io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
 
-    // 2. If Cash-at-counter or Paid, send to Desktop Print Agent room
-    if (newOrder.payment.status === 'pay_at_counter' || newOrder.payment.status === 'paid') {
+    // 2. Dispatch to Desktop Print Agent room ONLY once payment is completed (paid)
+    if (newOrder.payment.status === 'paid') {
       const payload = createAgentJobPayload(newOrder);
       io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
     }

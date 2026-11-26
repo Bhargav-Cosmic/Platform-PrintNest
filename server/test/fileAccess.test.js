@@ -15,13 +15,21 @@ function makeOrder(overrides = {}) {
 }
 
 test('agent PDF grant is private, payment-gated, and one-use', () => {
-  const order = makeOrder();
+  const order = makeOrder({ payment: { status: 'paid' } });
   const grants = createAgentFileGrantStore({ findOrder: id => id === order.id ? order : null });
   const payload = grants.createJobPayload(order);
   const token = payload.files[0].url.split('/').at(-1);
 
   assert.match(payload.files[0].url, /^\/api\/files\/[a-f0-9]{64}$/);
   assert.equal(grants.consume(token)?.fileName, 'doc_123_ab12.pdf');
+  assert.equal(grants.consume(token), null);
+});
+
+test('cash-at-counter grants remain unusable until the shop records collection', () => {
+  const order = makeOrder();
+  const grants = createAgentFileGrantStore({ findOrder: id => id === order.id ? order : null });
+  const token = grants.createJobPayload(order).files[0].url.split('/').at(-1);
+
   assert.equal(grants.consume(token), null);
 });
 
@@ -32,7 +40,7 @@ test('agent PDF grant cannot be used before authorization or after link expiry',
   const token = grants.createJobPayload(pendingOrder).files[0].url.split('/').at(-1);
 
   assert.equal(grants.consume(token), null);
-  pendingOrder.payment.status = 'pay_at_counter';
+  pendingOrder.payment.status = 'paid';
   const retryToken = grants.createJobPayload(pendingOrder).files[0].url.split('/').at(-1);
   now += 101;
   assert.equal(grants.consume(retryToken), null);

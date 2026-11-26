@@ -71,6 +71,10 @@ export function collectCounterPayment(order, actorId, collectedAt = new Date().t
   };
 }
 
+export function isPaymentConfirmedForPrinting(order) {
+  return order?.payment?.status === 'paid';
+}
+
 function resolveShopId(req) {
   return req.shopMembership?.shop_id || req.query.shop_id || req.body.shop_id || DEFAULT_SHOP_ID;
 }
@@ -245,8 +249,8 @@ router.patch('/orders/:id/status', (req, res) => {
   const current = store.getOrderById(id);
   if (status === 'queued') {
     const shop = current && store.getShopById(current.shop_id);
-    if (!current || !['paid', 'pay_at_counter'].includes(current.payment?.status)) {
-      return res.status(409).json({ success: false, message: 'This order has no confirmed payment authorization.' });
+    if (!current || !isPaymentConfirmedForPrinting(current)) {
+      return res.status(409).json({ success: false, message: 'Payment must be collected and confirmed before printing.' });
     }
     if (current.file_expired || !current.files?.length) {
       return res.status(409).json({ success: false, message: 'The original document has expired. Ask the customer to upload it again.' });
@@ -260,21 +264,20 @@ router.patch('/orders/:id/status', (req, res) => {
     return res.status(404).json({ success: false, message: 'Order not found' });
   }
 
-  if (status === 'queued' && updated.status === 'queued') {
+  if (status === 'queued' && current?.status !== 'queued' && updated.status === 'queued' && isPaymentConfirmedForPrinting(updated)) {
     // Create customer notification on payment collection
-  try {
-    const shop = store.getShopById(updated.shop_id);
-    store.createNotification({
-      customer_id: updated.customer_id,
-      customer_phone: updated.customer_phone,
-      order_id: updated.id,
-      title: 'Payment Confirmed',
-      message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
-      type: 'payment'
-    });
-  } catch (_) {}
-
-  const io = req.app.get('io');
+    try {
+      const shop = store.getShopById(updated.shop_id);
+      store.createNotification({
+        customer_id: updated.customer_id,
+        customer_phone: updated.customer_phone,
+        order_id: updated.id,
+        title: 'Payment Confirmed',
+        message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
+        type: 'payment'
+      });
+    } catch (_) {}
+    const io = req.app.get('io');
     io?.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
   }
 

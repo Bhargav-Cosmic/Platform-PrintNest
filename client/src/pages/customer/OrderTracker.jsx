@@ -3,10 +3,11 @@ import { useParams, useLocation, useSearchParams, Link } from 'react-router-dom'
 import io from 'socket.io-client';
 import confetti from 'canvas-confetti';
 import CustomerNavbar from '../../components/CustomerNavbar';
+import CustomerAuthModal from '../../components/CustomerAuthModal';
 import { 
   Printer, CheckCircle2, Clock, MapPin, Phone, 
   ArrowLeft, ShieldCheck, Zap, AlertCircle, FileText, Download,
-  CreditCard, RefreshCw
+  CreditCard, RefreshCw, KeyRound
 } from 'lucide-react';
 
 export default function OrderTracker() {
@@ -15,12 +16,41 @@ export default function OrderTracker() {
   const [searchParams] = useSearchParams();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [accessState, setAccessState] = useState('ok'); // 'ok' | 'auth_required' | 'not_found'
   const [shop, setShop] = useState(null);
   const [simulating, setSimulating] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [verifyError, setVerifyError] = useState('');
+  const [verifyingPhone, setVerifyingPhone] = useState(false);
 
-  const trackingToken = searchParams.get('token')
+  const initialToken = searchParams.get('token')
     || location.state?.trackingToken
-    || (() => { try { return sessionStorage.getItem(`printnest_track_${orderId}`) || ''; } catch { return ''; } })();
+    || (() => {
+      try {
+        return sessionStorage.getItem(`printnest_track_${orderId}`)
+          || localStorage.getItem(`printnest_track_${orderId}`)
+          || '';
+      } catch { return ''; }
+    })();
+
+  const [trackingToken, setTrackingToken] = useState(initialToken);
+  const [customerToken, setCustomerToken] = useState(() => {
+    try { return localStorage.getItem('printonlineqr_customer_token') || ''; } catch { return ''; }
+  });
+
+  useEffect(() => {
+    setTrackingToken(initialToken);
+  }, [initialToken]);
+
+  useEffect(() => {
+    if (trackingToken && orderId) {
+      try {
+        sessionStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+        localStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+      } catch (_) {}
+    }
+  }, [trackingToken, orderId]);
 
   const handleSimulatePayment = async () => {
     if (!order) return;
@@ -41,24 +71,65 @@ export default function OrderTracker() {
     }
   };
 
+  const handleVerifyPhone = async (e) => {
+    e.preventDefault();
+    const cleaned = phoneInput.replace(/[^0-9]/g, '');
+    if (cleaned.length < 10) {
+      setVerifyError('Enter the full mobile number used for this order.');
+      return;
+    }
+    setVerifyingPhone(true);
+    setVerifyError('');
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/track-access`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cleaned })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.trackingToken) {
+        setTrackingToken(data.trackingToken);
+        setAccessState('ok');
+      } else {
+        setVerifyError(data.message || 'Phone number did not match this order.');
+      }
+    } catch (_) {
+      setVerifyError('Could not verify order phone number. Please try again.');
+    } finally {
+      setVerifyingPhone(false);
+    }
+  };
+
   useEffect(() => {
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
       .then(r => r.json())
       .then(d => d.success && setShop(d.data));
 
-    const customerToken = localStorage.getItem('printonlineqr_customer_token');
-
     async function fetchOrder() {
       try {
-        if (!customerToken && !trackingToken) return;
+        if (!customerToken && !trackingToken) {
+          setAccessState('auth_required');
+          return;
+        }
         const headers = {};
         if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
         if (trackingToken) headers['x-track-token'] = trackingToken;
         const trackUrl = `/api/orders/${orderId}/track${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`;
         const res = await fetch(trackUrl, { headers });
+        if (res.status === 404) {
+          setOrder(null);
+          setAccessState('not_found');
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          setOrder(null);
+          setAccessState('auth_required');
+          return;
+        }
         if (!res.ok) return;
         const data = await res.json();
         if (data.success) {
+          setAccessState('ok');
           setOrder(data.data);
           if (data.data.status === 'ready' || data.data.status === 'completed') {
             confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
@@ -95,14 +166,14 @@ export default function OrderTracker() {
       if (pollInterval) clearInterval(pollInterval);
       socket?.disconnect();
     };
-  }, [orderId, shopSlug, trackingToken]);
+  }, [orderId, shopSlug, trackingToken, customerToken]);
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-500">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600">
         <div className="flex flex-col items-center gap-3">
           <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-          <p className="text-xs font-bold font-mono">Tracking Live Print Status...</p>
+          <p className="text-xs font-bold font-mono text-slate-800">Tracking Live Print Status...</p>
         </div>
       </div>
     );
@@ -110,19 +181,83 @@ export default function OrderTracker() {
 
   if (!order) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="brand-card p-8 rounded-2xl max-w-sm text-center">
-          <AlertCircle className="w-10 h-10 text-red-500 mx-auto mb-2" />
-          <h3 className="text-base font-bold text-slate-900">Order Not Found</h3>
-          <p className="text-xs text-slate-500 mt-1 mb-4">Could not retrieve order details for #{orderId}</p>
-          <Link to={`/shop/${shopSlug || 'smart-printing'}`} className="btn-primary text-xs">Back to Shop</Link>
+      <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800">
+        <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
+        <CustomerAuthModal
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={() => {
+            try {
+              setCustomerToken(localStorage.getItem('printonlineqr_customer_token') || '');
+            } catch (_) {}
+          }}
+        />
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="brand-card p-6 sm:p-8 rounded-2xl max-w-sm w-full text-center bg-white space-y-4">
+            {accessState === 'auth_required' ? (
+              <>
+                <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                  <KeyRound className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Verify Order Access</h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Sign in to your account or enter the phone number linked to <span className="font-mono font-bold text-slate-900">#{orderId}</span>.
+                  </p>
+                </div>
+
+                <form onSubmit={handleVerifyPhone} className="space-y-2.5 text-left">
+                  <input
+                    type="tel"
+                    placeholder="Phone number used for order"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white"
+                  />
+                  {verifyError && <p className="text-[11px] font-bold text-red-600">{verifyError}</p>}
+                  <button
+                    type="submit"
+                    disabled={verifyingPhone}
+                    className="w-full btn-primary text-xs py-2.5"
+                  >
+                    {verifyingPhone ? 'Checking...' : 'Track with Phone Number'}
+                  </button>
+                </form>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="text-xs font-bold text-blue-600 hover:text-blue-700"
+                  >
+                    Customer Sign In →
+                  </button>
+                  <Link to={`/shop/${shopSlug || 'smart-printing'}`} className="text-xs font-bold text-slate-600 hover:text-slate-900">
+                    Back to Shop
+                  </Link>
+                </div>
+              </>
+            ) : (
+              <>
+                <AlertCircle className="w-10 h-10 text-red-500 mx-auto mb-2" />
+                <h3 className="text-base font-bold text-slate-900">Order Not Found</h3>
+                <p className="text-xs text-slate-600 mt-1 mb-4">Could not retrieve order details for #{orderId}</p>
+                <Link to={`/shop/${shopSlug || 'smart-printing'}`} className="btn-primary text-xs">Back to Shop</Link>
+              </>
+            )}
+          </div>
         </div>
       </div>
     );
   }
 
+  const isWaitingCash = order.status === 'queued' && order.payment?.status === 'pay_at_counter';
   const steps = [
-    { key: 'queued', label: 'Order Queued', desc: 'Payment verified & in print line' },
+    {
+      key: 'queued',
+      label: isWaitingCash ? 'Order Queued (Cash Pending)' : 'Order Queued',
+      desc: isWaitingCash ? 'Pay cash at counter to dispatch to printer' : 'Payment verified & dispatched to printer'
+    },
     { key: 'printing', label: 'Printing to Hardware', desc: 'Desktop print agent spooling' },
     { key: 'ready', label: 'Ready for Counter Pickup', desc: 'Collect your printout at the desk' }
   ];
@@ -137,11 +272,11 @@ export default function OrderTracker() {
   const currentIdx = getCurrentStepIndex();
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800 pb-20">
+    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900 pb-20">
       <CustomerNavbar shop={shop} />
 
       <main className="max-w-md w-full mx-auto px-4 pt-6 space-y-5 flex-1">
-        <Link to={`/shop/${shopSlug}`} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-blue-600">
+        <Link to={`/shop/${shopSlug}`} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600">
           <ArrowLeft className="w-4 h-4" />
           Back to Shop
         </Link>
@@ -159,15 +294,21 @@ export default function OrderTracker() {
           </div>
 
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-            {order.status === 'ready' || order.status === 'completed'
+            {order.status === 'completed'
+              ? 'Order Completed!'
+              : order.status === 'ready'
               ? 'Ready at Counter!'
               : order.status === 'printing'
               ? 'Printing Now...'
+              : isWaitingCash
+              ? 'Awaiting Cash at Counter'
               : 'Order Queued'}
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-600 mt-1 font-medium">
             {order.status === 'ready' || order.status === 'completed'
               ? `Your pages have printed. Please collect at ${order.shop_name}.`
+              : isWaitingCash
+              ? `Pay ₹${order.pricing_breakdown?.total_amount} at ${order.shop_name} desk to start automatic printing.`
               : 'Our Windows print agent has received your job.'}
           </p>
 
@@ -182,7 +323,7 @@ export default function OrderTracker() {
                     <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black transition ${
                       isPast || isCurrent
                         ? 'bg-blue-600 text-white shadow-brand'
-                        : 'bg-slate-100 text-slate-400'
+                        : 'bg-slate-100 text-slate-500'
                     }`}>
                       {isPast ? '✓' : idx + 1}
                     </div>
@@ -191,10 +332,10 @@ export default function OrderTracker() {
                     )}
                   </div>
                   <div>
-                    <h4 className={`text-xs font-bold ${isPast || isCurrent ? 'text-slate-900' : 'text-slate-400'}`}>
+                    <h4 className={`text-xs font-bold ${isPast || isCurrent ? 'text-slate-900' : 'text-slate-500'}`}>
                       {st.label}
                     </h4>
-                    <p className="text-[11px] text-slate-500">{st.desc}</p>
+                    <p className="text-[11px] text-slate-600">{st.desc}</p>
                   </div>
                 </div>
               );
@@ -269,39 +410,59 @@ export default function OrderTracker() {
         {/* Order Details Card */}
         <div className="brand-card p-5 space-y-3 bg-white">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-            <h4 className="text-xs font-bold text-slate-800">Order Summary</h4>
-            <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full">
+            <h4 className="text-xs font-bold text-slate-900">Order Summary</h4>
+            <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
               #{order.id}
             </span>
           </div>
           
-          <div className="text-xs space-y-2 font-mono text-slate-600">
-            <div className="flex justify-between py-1 border-b border-slate-50">
-              <span className="text-slate-400 font-sans">Customer:</span>
-              <span className="text-slate-800 font-bold font-sans">{order.customer_name}</span>
+          <div className="text-xs space-y-2 font-mono text-slate-800">
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-600 font-sans font-medium">Order Status:</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                order.status === 'completed' || order.status === 'ready'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : order.status === 'printing'
+                  ? 'bg-blue-100 text-blue-800'
+                  : 'bg-amber-100 text-amber-900'
+              }`}>
+                {order.status}
+              </span>
             </div>
-            <div className="flex justify-between py-1 border-b border-slate-50">
-              <span className="text-slate-400 font-sans">Document:</span>
-              <span className="text-blue-700 truncate max-w-[180px]">
-                {order.files?.[0]?.original_name || 'Document'}
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-600 font-sans font-medium">Customer:</span>
+              <span className="text-slate-900 font-bold font-sans">{order.customer_name || 'Walk-in Customer'}</span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-600 font-sans font-medium">Document:</span>
+              <span className="text-blue-700 font-bold truncate max-w-[200px]">
+                {order.files?.[0]?.original_name || order.files?.[0]?.name || 'Document'}
               </span>
             </div>
             {order.print_config && (
-              <div className="flex justify-between py-1 border-b border-slate-50">
-                <span className="text-slate-400 font-sans">Configuration:</span>
-                <span className="text-slate-800 font-bold">
-                  {order.print_config.color_mode?.toUpperCase()} • {order.print_config.sides?.toUpperCase()} • {order.print_config.copies} Copy
-                </span>
-              </div>
+              <>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-600 font-sans font-medium">Configuration:</span>
+                  <span className="text-slate-900 font-bold">
+                    {String(order.print_config.color_mode || 'bw').toUpperCase()} • {String(order.print_config.sides || 'single').toUpperCase()} • {order.print_config.copies || 1} Copy
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-600 font-sans font-medium">Layout &amp; Paper:</span>
+                  <span className="text-slate-900 font-bold">
+                    {order.print_config.paper_size || 'A4'} • {(order.print_config.orientation || 'portrait').toUpperCase()} • {order.print_config.pages_per_sheet || 1} pages/sheet
+                  </span>
+                </div>
+              </>
             )}
             <div className="flex justify-between py-1 font-bold pt-2">
-              <span className="text-slate-700 font-sans">
+              <span className="text-slate-800 font-sans">
                 {order.payment?.status === 'paid' ? 'Amount Paid:' : 'Amount Due:'}
               </span>
               <div className="text-right">
-                <span className="text-blue-600 text-sm">₹{order.pricing_breakdown?.total_amount}</span>
-                <span className={`ml-2 text-[10px] px-2 py-0.5 rounded-full uppercase font-mono ${
-                  order.payment?.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                <span className="text-blue-700 text-sm font-black">₹{order.pricing_breakdown?.total_amount ?? 0}</span>
+                <span className={`ml-2 text-[10px] px-2 py-0.5 rounded-full uppercase font-mono font-bold ${
+                  order.payment?.status === 'paid' ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900'
                 }`}>
                   {order.payment?.status === 'pay_at_counter' ? 'PAY AT COUNTER' : order.payment?.status || 'PENDING'}
                 </span>

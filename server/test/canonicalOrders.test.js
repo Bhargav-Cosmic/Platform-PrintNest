@@ -146,7 +146,7 @@ test('Test 4: File grants via /api/files/:token are private, authorized, single-
   const mockOrder = {
     id: 'ORD-SEC-01',
     status: 'queued',
-    payment: { status: 'pay_at_counter' },
+    payment: { status: 'paid' },
     files: [{ stored_name: 'doc_sample.pdf', original_name: 'secret.pdf' }]
   };
 
@@ -216,11 +216,11 @@ test('Test 5: Customer orders reach the correct shop repository and order record
   assert.equal(customer.phone, uniquePhone);
 });
 
-test('Test 6: Agent and merchant socket rooms receive correct events', async () => {
+test('Test 6: Cash-at-counter orders wait for admin collection while paid orders dispatch to agent room', async () => {
   const shop = await shopRepository.getById('shop_smart_print');
   const mockIo = createMockIo();
 
-  const req = {
+  const cashReq = {
     app: { get: (k) => (k === 'io' ? mockIo : null) },
     body: {
       shopId: shop.id,
@@ -231,18 +231,18 @@ test('Test 6: Agent and merchant socket rooms receive correct events', async () 
     }
   };
 
-  const res = createMockRes();
-  await handleCanonicalOrderCreation(req, res);
+  const cashRes = createMockRes();
+  await handleCanonicalOrderCreation(cashReq, cashRes);
 
-  assert.equal(res.statusCode, 201);
+  assert.equal(cashRes.statusCode, 201);
 
   // Must emit ORDER_CREATED to shop_${shop.id}
   const merchantEvent = mockIo.emitted.find((e) => e.room === `shop_${shop.id}` && e.event === 'ORDER_CREATED');
   assert.ok(merchantEvent, `Expected ORDER_CREATED emitted to shop_${shop.id}`);
 
-  // Must emit NEW_PRINT_JOB to agent_${shop.id} (not old disconnected shop:${shop.id})
-  const agentEvent = mockIo.emitted.find((e) => e.room === `agent_${shop.id}` && e.event === 'NEW_PRINT_JOB');
-  assert.ok(agentEvent, `Expected NEW_PRINT_JOB emitted to agent_${shop.id}`);
+  // Cash-at-counter must NOT emit NEW_PRINT_JOB before admin collects cash
+  const cashAgentEvent = mockIo.emitted.find((e) => e.room === `agent_${shop.id}` && e.event === 'NEW_PRINT_JOB');
+  assert.equal(cashAgentEvent, undefined, 'Cash-at-counter order must NOT print automatically before cash collection');
 
   // Must NEVER emit to legacy disconnected room syntax
   const disconnectedRoomEvent = mockIo.emitted.find((e) => e.room === `shop:${shop.id}`);

@@ -726,7 +726,9 @@ export async function handleCanonicalOrderCreation(req, res) {
       io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
 
       // 2. If Cash-at-counter or already paid, dispatch print job to Desktop Agent room (if print files present)
-      if (hasFiles && (newOrder.payment.status === 'pay_at_counter' || newOrder.payment.status === 'paid')) {
+      // Dispatch to Desktop Print Agent room ONLY once payment is completed (paid).
+      // Cash-at-counter (pay_at_counter) orders wait until shop admin collects cash in Dashboard.
+      if (hasFiles && newOrder.payment.status === 'paid') {
         const payload = createAgentJobPayload(newOrder);
         io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
       }
@@ -1098,7 +1100,7 @@ router.post('/:id/pay', async (req, res) => {
   const io = req.app.get('io');
   if (io) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updatedOrder));
-    if (updatedOrder.type === 'print') {
+    if (updatedOrder.type === 'print' && updatedOrder.payment?.status === 'paid') {
       io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updatedOrder));
     }
   }
@@ -1131,12 +1133,44 @@ function trackingTokenMatches(supplied, expected) {
 }
 
 /**
+ * Verify phone number linked to an order to recover guest tracking token across tabs/devices
+ * POST /api/orders/:id/track-access
+ */
+router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: 'order-track-access' }), async (req, res) => {
+  const { id } = req.params;
+  const rawPhone = String(req.body?.phone || '').replace(/[^0-9]/g, '');
+  if (rawPhone.length < 10) {
+    return res.status(400).json({ success: false, message: 'Enter the full phone number used for this order.' });
+  }
+  const order = (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id);
+  if (!order) {
+    return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+  const orderPhone = String(order.customer_phone || '').replace(/[^0-9]/g, '');
+  if (!orderPhone || orderPhone.slice(-10) !== rawPhone.slice(-10)) {
+    return res.status(403).json({ success: false, message: 'Phone number does not match this order.' });
+  }
+  const trackingToken = order.tracking_token || order.summary?.tracking_token || '';
+  if (!trackingToken) {
+    return res.status(403).json({ success: false, message: 'Tracking token not available. Please sign in.' });
+  }
+  return res.json({ success: true, trackingToken });
+});
+
+/**
  * Customer Live Order Tracking
  * GET /api/orders/:id/track
  */
 router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
   const { id } = req.params;
-  const order = (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id);
+  const pgOrder = await orderRepository.getById(id).catch(() => null);
+  const memOrder = store.getOrderById(id);
+  const order = pgOrder
+    ? {
+        ...pgOrder,
+        tracking_token: pgOrder.tracking_token || pgOrder.summary?.tracking_token || memOrder?.tracking_token || memOrder?.summary?.tracking_token
+      }
+    : memOrder;
   if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
   const expectedToken = order.tracking_token || order.summary?.tracking_token;
   const hasCustomerAccess = req.customer && customerOwnsOrder(order, req.customer.id);

@@ -90,7 +90,11 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
 
   const orientation = String(printConfig.orientation || 'portrait').toLowerCase();
   if (!['portrait', 'landscape'].includes(orientation)) throw new Error(`Unsupported orientation "${orientation}".`);
-  settingsTokens.push(orientation);
+  // When pdfLayout has already formatted physical sheet pages (e.g. [841.89, 595.28] for landscape),
+  // sending "landscape" again to SumatraPDF causes double-rotation on Windows print drivers.
+  if (!options.layoutApplied || orientation === 'portrait') {
+    settingsTokens.push(orientation);
+  }
 
   const tray = String(printConfig.paper_tray ?? printConfig.paperTray ?? 'default').trim();
   if (tray && !['default', 'auto', 'automatic'].includes(tray.toLowerCase())) {

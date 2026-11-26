@@ -1,13 +1,22 @@
 import React from 'react';
 import DocumentCanvasPreview from './DocumentCanvasPreview';
 
-// N-up grid definitions
-const NUP_GRID_SPECS = {
+// Orientation-aware N-up grid definitions matching pdfLayout.js
+const NUP_GRID_LANDSCAPE = {
   1: { cols: 1, rows: 1 },
   2: { cols: 2, rows: 1 },
   4: { cols: 2, rows: 2 },
   6: { cols: 3, rows: 2 },
   8: { cols: 4, rows: 2 },
+  9: { cols: 3, rows: 3 },
+  16: { cols: 4, rows: 4 },
+};
+const NUP_GRID_PORTRAIT = {
+  1: { cols: 1, rows: 1 },
+  2: { cols: 1, rows: 2 },
+  4: { cols: 2, rows: 2 },
+  6: { cols: 2, rows: 3 },
+  8: { cols: 2, rows: 4 },
   9: { cols: 3, rows: 3 },
   16: { cols: 4, rows: 4 },
 };
@@ -42,7 +51,8 @@ export default function PhysicalSheetPreview({
 }) {
   const isLandscape = orientation === 'landscape';
   const pps = Number(pagesPerSheet) || 1;
-  const grid = NUP_GRID_SPECS[pps] || NUP_GRID_SPECS[1];
+  const gridTable = isLandscape ? NUP_GRID_LANDSCAPE : NUP_GRID_PORTRAIT;
+  const grid = gridTable[pps] || NUP_GRID_PORTRAIT[1];
 
   // Intelligently calculate base dimensions so both sheets fit side-by-side without left-edge clipping
   const isBoth = viewMode === 'both';
@@ -129,16 +139,16 @@ export default function PhysicalSheetPreview({
 
         {/* Printable Margins & N-Up Grid Container */}
         <div
-          className="w-full flex-1 flex items-center justify-center overflow-hidden"
+          className="w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden"
           style={{
             padding: `${paddingPx}px`,
           }}
         >
           <div
-            className="w-full h-full grid gap-1.5 p-1 rounded-xs bg-slate-50/40 border border-dashed border-slate-200/60"
+            className="w-full h-full min-h-0 min-w-0 grid gap-1.5 p-1 rounded-xs bg-slate-50/40 border border-dashed border-slate-200/60"
             style={{
-              gridTemplateColumns: `repeat(${grid.cols}, 1fr)`,
-              gridTemplateRows: `repeat(${grid.rows}, 1fr)`,
+              gridTemplateColumns: `repeat(${grid.cols}, minmax(0, 1fr))`,
+              gridTemplateRows: `repeat(${grid.rows}, minmax(0, 1fr))`,
               transform:
                 scaling === 'custom'
                   ? `scale(${Math.min(1.4, Math.max(0.6, (Number(scalePercent) || 100) / 100))})`
@@ -151,16 +161,17 @@ export default function PhysicalSheetPreview({
                 return (
                   <div
                     key={cellIdx}
-                    className="relative bg-white border border-slate-200 rounded-xs shadow-2xs overflow-hidden flex flex-col justify-between p-0.5 group hover:border-blue-400 transition"
+                    className="relative min-h-0 min-w-0 w-full h-full bg-white border border-slate-200 rounded-xs shadow-2xs overflow-hidden flex flex-col justify-between p-0.5 group hover:border-blue-400 transition"
                   >
                     {/* Page Content Rendering via Canvas / Image */}
-                    <div className="w-full flex-1 flex items-center justify-center overflow-hidden">
+                    <div className="w-full flex-1 min-h-0 min-w-0 flex items-center justify-center overflow-hidden">
                       <DocumentCanvasPreview
                         storedName={storedName}
                         previewUrl={previewUrl}
                         pageNumber={docPageNum}
                         isColor={isColor}
                         orientation={orientation}
+                        layoutKey={`${orientation}-${pps}-${paperSize}-${zoomLevel}-${viewMode}`}
                         className="w-full h-full"
                       />
                     </div>

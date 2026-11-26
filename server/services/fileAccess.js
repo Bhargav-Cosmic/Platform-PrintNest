@@ -35,7 +35,7 @@ export function createAgentFileGrantStore({ findOrder, now = () => Date.now(), t
       if (!grant || grant.expiresAt < now()) return null;
 
       const order = findOrder(grant.orderId);
-      if (!order || order.shop_id !== grant.shopId || !['paid', 'pay_at_counter'].includes(order.payment?.status)) return null;
+      if (!order || order.shop_id !== grant.shopId || order.payment?.status !== 'paid') return null;
       if (!['queued', 'printing'].includes(order.status)) return null;
       return grant;
     }

@@ -171,7 +171,9 @@ export default function CustomerShop() {
 
       const data = await res.json();
       if (data.success) {
-        setCurrentOrder(data.data);
+        // Keep the one-time tracking bearer token returned with order creation.
+        // The payment confirmation response intentionally contains only safe order data.
+        setCurrentOrder({ ...data.data, trackingToken: data.trackingToken || '' });
         setShowPaymentModal(true);
       } else {
         alert(data.message || 'Order creation failed.');
@@ -198,7 +200,16 @@ export default function CustomerShop() {
 
       const data = await res.json();
       if (data.success) {
-        navigate(`/shop/${shop.slug}/track/${currentOrder.id}`);
+        const tok = data.trackingToken || data.data?.tracking_token || currentOrder.trackingToken || '';
+        if (tok) {
+          try {
+            sessionStorage.setItem(`printnest_track_${currentOrder.id}`, tok);
+            localStorage.setItem(`printnest_track_${currentOrder.id}`, tok);
+          } catch (_) {}
+        }
+        navigate(`/shop/${shop.slug}/track/${currentOrder.id}${tok ? `?token=${encodeURIComponent(tok)}` : ''}`, {
+          state: tok ? { trackingToken: tok } : undefined
+        });
       }
     } catch (err) {
       alert('Payment confirmation error.');

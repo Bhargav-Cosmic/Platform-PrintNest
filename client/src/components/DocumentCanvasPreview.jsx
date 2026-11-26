@@ -32,6 +32,7 @@ export default function DocumentCanvasPreview({
   pageNumber = 1,
   isColor = false,
   orientation = 'portrait',
+  layoutKey = '',
   className = '',
   style = {},
   onPageLoaded
@@ -99,12 +100,16 @@ export default function DocumentCanvasPreview({
         const availableH = Math.max(40, rect.height || 226);
 
         // Get unscaled viewport
-        const initialViewport = page.getViewport({ scale: 1 });
-        const scale = Math.min(
-          availableW / initialViewport.width,
-          availableH / initialViewport.height
-        );
-        const viewport = page.getViewport({ scale: Math.max(0.2, scale) });
+        const baseRotation = ((Number(page.rotate) || 0) % 360 + 360) % 360;
+        const initialViewport = page.getViewport({ scale: 1, rotation: baseRotation });
+        const rotatedViewport = page.getViewport({ scale: 1, rotation: (baseRotation + 90) % 360 });
+        const normalScale = Math.min(availableW / initialViewport.width, availableH / initialViewport.height);
+        const rotatedScale = Math.min(availableW / rotatedViewport.width, availableH / rotatedViewport.height);
+        // Match the agent's PDF imposition: rotate a page only when doing so lets it
+        // use more of the actual sheet cell. This makes landscape and N-up previews agree.
+        const rotation = rotatedScale > normalScale ? (baseRotation + 90) % 360 : baseRotation;
+        const scale = Math.max(normalScale, rotatedScale);
+        const viewport = page.getViewport({ scale: Math.max(0.2, scale), rotation });
 
         // Cancel previous render if still in progress
         if (renderTaskRef.current) {
@@ -158,7 +163,7 @@ export default function DocumentCanvasPreview({
         } catch (_) {}
       }
     };
-  }, [effectiveUrl, pageNumber, isImageFile]);
+  }, [effectiveUrl, pageNumber, isImageFile, orientation, layoutKey]);
 
   const grayscaleFilter = !isColor ? 'grayscale(100%) contrast(1.1)' : 'none';
 

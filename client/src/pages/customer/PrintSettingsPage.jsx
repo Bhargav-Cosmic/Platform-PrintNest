@@ -17,8 +17,8 @@ import {
   MARGINS_OPTIONS
 } from '../../utils/order';
 
-// SVG N-up layout definitions for 1, 2, 4, 6, 8, 9, 16
-const NUP_LAYOUTS = {
+// SVG N-up layout definitions matching PhysicalSheetPreview & pdfLayout.js
+const NUP_LAYOUTS_LANDSCAPE = {
   1: { cols: 1, rows: 1 },
   2: { cols: 2, rows: 1 },
   4: { cols: 2, rows: 2 },
@@ -27,11 +27,22 @@ const NUP_LAYOUTS = {
   9: { cols: 3, rows: 3 },
   16: { cols: 4, rows: 4 },
 };
+const NUP_LAYOUTS_PORTRAIT = {
+  1: { cols: 1, rows: 1 },
+  2: { cols: 1, rows: 2 },
+  4: { cols: 2, rows: 2 },
+  6: { cols: 2, rows: 3 },
+  8: { cols: 2, rows: 4 },
+  9: { cols: 3, rows: 3 },
+  16: { cols: 4, rows: 4 },
+};
 
-function NUpSVGIcon({ pages }) {
-  const layout = NUP_LAYOUTS[pages] || NUP_LAYOUTS[1];
+function NUpSVGIcon({ pages, orientation = 'portrait' }) {
+  const isLandscape = orientation === 'landscape';
+  const table = isLandscape ? NUP_LAYOUTS_LANDSCAPE : NUP_LAYOUTS_PORTRAIT;
+  const layout = table[pages] || NUP_LAYOUTS_PORTRAIT[1];
   const { cols, rows } = layout;
-  const W = 22, H = 20;
+  const W = isLandscape ? 24 : 18, H = isLandscape ? 18 : 24;
   const gap = 1.0;
   const cellW = (W - gap * (cols + 1)) / cols;
   const cellH = (H - gap * (rows + 1)) / rows;
@@ -453,7 +464,8 @@ export default function PrintSettingsPage() {
   const pps = isXerox
     ? (currentSettings.microXerox === 'twoPerSheet' ? 2 : currentSettings.microXerox === 'fourPerSheet' ? 4 : currentSettings.microXerox === 'sixPerSheet' ? 6 : 1)
     : (Number(currentSettings.pagesPerSheet) || 1);
-  const nup = NUP_LAYOUTS[pps] || NUP_LAYOUTS[1];
+  const nupTable = currentSettings.orientation === 'landscape' ? NUP_LAYOUTS_LANDSCAPE : NUP_LAYOUTS_PORTRAIT;
+  const nup = nupTable[pps] || NUP_LAYOUTS_PORTRAIT[1];
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] text-slate-800 pb-20 pt-4 overflow-x-hidden">
@@ -861,7 +873,7 @@ export default function PrintSettingsPage() {
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                     }`}
                   >
-                    <NUpSVGIcon pages={ppsVal} />
+                    <NUpSVGIcon pages={ppsVal} orientation={currentSettings.orientation || 'portrait'} />
                     <strong className="text-xs mt-1">{ppsVal}</strong>
                   </button>
                 ))}

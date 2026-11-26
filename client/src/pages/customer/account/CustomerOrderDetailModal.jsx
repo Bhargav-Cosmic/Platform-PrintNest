@@ -218,7 +218,12 @@ export default function CustomerOrderDetailModal({ order, onClose, onViewReceipt
           </button>
 
           <Link
-            to={`/shop/${order.shop_slug || 'smart-printing'}/track/${order.id}`}
+            to={`/shop/${order.shop_slug || 'smart-printing'}/track/${order.id}${(() => {
+              try {
+                const t = sessionStorage.getItem(`printnest_track_${order.id}`) || localStorage.getItem(`printnest_track_${order.id}`) || '';
+                return t ? `?token=${encodeURIComponent(t)}` : '';
+              } catch { return ''; }
+            })()}`}
             className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-sm transition flex items-center gap-1.5"
           >
             <span>Live Hardware Spooler</span>
