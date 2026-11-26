@@ -4,7 +4,8 @@ param(
     [string]$ServerUrl,
     [string]$InnoCompilerPath,
     [string]$OutputDirectory,
-    [switch]$StageOnly
+    [switch]$StageOnly,
+    [switch]$Publish
 )
 
 $ErrorActionPreference = 'Stop'
@@ -258,5 +259,25 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $
 $installerPath = Join-Path $OutputDirectory "PrintNestAgent-$($agentPackage.version)-x64-Setup.exe"
 if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw "ISCC returned success but installer output is missing: $installerPath" }
 $installerSize = (Get-Item -LiteralPath $installerPath).Length
+$installerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "Installer: $installerPath"
 Write-Host ("Installer size: {0:N2} MB" -f ($installerSize / 1MB))
+Write-Host "Installer SHA-256: $installerSha256"
+
+$signScript = Join-Path $PSScriptRoot 'Sign-UpdateManifest.mjs'
+$signingKey = Join-Path $PSScriptRoot '.update-signing-key.pem'
+$manifestOut = Join-Path $OutputDirectory 'update-manifest.json'
+if ((Test-Path -LiteralPath $signScript) -and ((Test-Path -LiteralPath $signingKey) -or $env:PRINTNEST_UPDATE_SIGNING_KEY)) {
+    & $runtime $signScript $installerPath $agentPackage.version $manifestOut
+    if ($LASTEXITCODE -ne 0) { throw "Signed update manifest generation failed with exit code $LASTEXITCODE." }
+}
+
+if ($Publish) {
+    $serverDownloads = Join-Path $RepoRoot 'server/public/downloads'
+    New-Item -ItemType Directory -Path $serverDownloads -Force | Out-Null
+    Copy-Item -LiteralPath $installerPath -Destination (Join-Path $serverDownloads 'PrintNest-Agent-Setup.exe') -Force
+    if (Test-Path -LiteralPath $manifestOut) {
+        Copy-Item -LiteralPath $manifestOut -Destination (Join-Path $serverDownloads 'update-manifest.json') -Force
+    }
+    Write-Host "Published installer and signed manifest to $serverDownloads"
+}

@@ -20,7 +20,7 @@ export function startAgentDashboardServer(agentContext, port = 4820) {
 
     // API: GET /api/status
     if (url.pathname === '/api/status' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify({
         success: true,
         data: {
@@ -30,8 +30,12 @@ export function startAgentDashboardServer(agentContext, port = 4820) {
           connected: Boolean(agentContext.socket?.connected),
           version: agentContext.config.version,
           auto_print: Boolean(agentContext.config.autoPrint !== false),
+          sumatra_health: agentContext.sumatraHealth || null,
+          diagnostics: agentContext.diagnostics || null,
+          update_status: agentContext.updateStatus || null,
           printers: agentContext.cachedPrinters || [],
-          queue: agentContext.jobQueue ? agentContext.jobQueue.getAllJobs().slice(-20).reverse() : []
+          queue: agentContext.jobQueue ? agentContext.jobQueue.getAllJobs().slice(-20).reverse() : [],
+          logs: agentContext.logs ? agentContext.logs.slice(-50) : []
         }
       }));
     }
@@ -142,6 +146,42 @@ export function startAgentDashboardServer(agentContext, port = 4820) {
         }
       });
       return;
+    }
+
+    // API: POST /api/run-diagnostics
+    if (url.pathname === '/api/run-diagnostics' && req.method === 'POST') {
+      try {
+        const result = agentContext.runDiagnostics ? await agentContext.runDiagnostics() : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, data: result }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, message: err.message }));
+      }
+    }
+
+    // API: POST /api/check-updates
+    if (url.pathname === '/api/check-updates' && req.method === 'POST') {
+      try {
+        const result = agentContext.checkForUpdates ? await agentContext.checkForUpdates() : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, data: result }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, message: err.message }));
+      }
+    }
+
+    // API: POST /api/apply-update
+    if (url.pathname === '/api/apply-update' && req.method === 'POST') {
+      try {
+        const result = agentContext.applyUpdate ? await agentContext.applyUpdate() : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, data: result }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, message: err.message }));
+      }
     }
 
     // Serve Modern HTML Dashboard

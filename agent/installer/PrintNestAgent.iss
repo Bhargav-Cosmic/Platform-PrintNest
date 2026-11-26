@@ -91,17 +91,25 @@ begin
 
     if UrlStr = '' then UrlStr := '{#ServerUrl}';
 
-    ConfigContent := '{' + #13#10 +
-      '  "serverUrl": "' + UrlStr + '",' + #13#10 +
-      '  "shopToken": "",' + #13#10 +
-      '  "version": "{#AppVersion}",' + #13#10 +
-      '  "silentPrint": true,' + #13#10 +
-      '  "autoPrint": true,' + #13#10 +
-      '  "autoDeleteAfterPrint": true,' + #13#10 +
-      '  "sumatraPath": "tools/SumatraPDF/SumatraPDF.exe",' + #13#10 +
-      '  "uiPort": 4820' + #13#10 +
-      '}';
-    SaveStringToFile(ConfigPath, ConfigContent, False);
+    if not FileExists(ConfigPath) then begin
+      ConfigContent := '{' + #13#10 +
+        '  "serverUrl": "' + UrlStr + '",' + #13#10 +
+        '  "shopToken": "",' + #13#10 +
+        '  "version": "{#AppVersion}",' + #13#10 +
+        '  "silentPrint": true,' + #13#10 +
+        '  "autoPrint": true,' + #13#10 +
+        '  "autoDeleteAfterPrint": true,' + #13#10 +
+        '  "sumatraPath": "' + ExpandConstant('{app}\tools\SumatraPDF\SumatraPDF.exe') + '",' + #13#10 +
+        '  "uiPort": 4820' + #13#10 +
+        '}';
+      StringChangeEx(ConfigContent, '\', '\\', True);
+      SaveStringToFile(ConfigPath, ConfigContent, False);
+    end else begin
+      Exec(ExpandConstant('{app}\PrintNestRuntime.exe'),
+           ExpandConstant('"{app}\PrintNestAgent.mjs" --migrate-config "{app}\tools\SumatraPDF\SumatraPDF.exe"'),
+           ExpandConstant('{app}'),
+           SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
 
     if Length(CodeStr) = 6 then begin
       Exec(ExpandConstant('{app}\PrintNestRuntime.exe'),

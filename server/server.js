@@ -23,13 +23,14 @@ import agentRoutes from './routes/agent.js';
 import customerRoutes from './routes/customer.js';
 import productsRoutes from './routes/products.js';
 import jobsRoutes from './routes/jobs.js';
-import { consumeAgentFileGrant, createAgentJobPayload } from './services/fileAccess.js';
+import { consumeAgentFileGrant, consumeAgentFileGrantAsync, createAgentJobPayload, revokeAgentOrderGrants } from './services/fileAccess.js';
 import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
 import { localFileStorage } from './services/storage/localFileStorage.js';
 import { fileStorage, activeStorageMode } from './services/storage/index.js';
 import { parseTrustedOrigins, isTrustedOrigin } from './services/trustedOrigins.js';
 import { registerCustomerOrderJoin } from './services/customerSocketAccess.js';
 import { orderRepository } from './repositories/index.js';
+import { appendShopAgentLog } from './services/agentDiagnostics.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -105,7 +106,10 @@ app.use('/api/customer', customerRoutes);
 app.use('/api/products', productsRoutes);
 
 app.get('/api/files/:token', async (req, res) => {
-  const grant = consumeAgentFileGrant(req.params.token);
+  const grant = await consumeAgentFileGrantAsync(
+    req.params.token,
+    async (orderId) => store.getOrderById(orderId) || (await orderRepository.getById(orderId).catch(() => null))
+  );
   if (!grant) return res.status(404).json({ success: false, message: 'This file link expired or has already been used.' });
   let filePath;
   try { filePath = localFileStorage.resolveForRead(grant.storageKey, grant.fileName); }
@@ -163,8 +167,16 @@ io.on('connection', (socket) => {
   console.log(`[Socket] New connection: ${socket.id}`);
 
   // 1. Desktop Agent Authentication & Connection
-  socket.on('agent:register', (data) => {
-    const { token, version = 'v1.0.0', printers = [], device_name = 'Windows print station' } = data;
+  socket.on('agent:register', async (data) => {
+    const {
+      token,
+      version = '1.1.0',
+      printers = [],
+      device_name = 'Windows print station',
+      sumatra_health = null,
+      update_status = null,
+      diagnostics = null
+    } = data || {};
     console.log('[Agent] Validating agent credentials.');
 
     const shop = store.getShopByAgentToken(token);
@@ -182,24 +194,36 @@ io.on('connection', (socket) => {
     socket.join(`agent_${shop.id}`);
     const detectedPrinters = printers.map(printer => ({
       ...printer,
-      device_type: shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type || printer.device_type || 'printer'
+      device_type: shop.agent_status?.device_configs?.[printer.name]?.device_type
+        || shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type
+        || printer.device_type
+        || 'printer'
     }));
 
+    const updatedAgentStatus = {
+      ...shop.agent_status,
+      connected: true,
+      version,
+      device_name,
+      last_seen: new Date().toISOString(),
+      ink_status: 'All OK',
+      paper_status: 'Ready - No jams',
+      detected_printers: detectedPrinters,
+      ...(sumatra_health ? { sumatra_health } : {}),
+      ...(update_status ? { update_status } : {}),
+      ...(diagnostics ? { diagnostics } : {})
+    };
+
     // Update shop agent state
-    store.updateShop(shop.id, {
-      agent_status: {
-        ...shop.agent_status,
-        connected: true,
-        version: version,
-        device_name,
-        last_seen: new Date().toISOString(),
-        ink_status: 'All OK',
-        paper_status: 'Ready - No jams',
-        detected_printers: detectedPrinters
-      }
-    });
+    store.updateShop(shop.id, { agent_status: updatedAgentStatus });
 
     console.log(`[Agent] Registered successfully for shop: ${shop.name} (${shop.id})`);
+    const connectLog = appendShopAgentLog(shop.id, {
+      level: 'SUCCESS',
+      message: `Agent v${version} connected from ${device_name} (${detectedPrinters.length} printer(s) detected).`,
+      source: 'server'
+    });
+    if (connectLog) io.to(`shop_${shop.id}`).emit('AGENT_LOG_ENTRY', connectLog);
 
     // Notify agent it is paired
     socket.emit('agent:authenticated', {
@@ -207,21 +231,30 @@ io.on('connection', (socket) => {
       shop_id: shop.id,
       shop_name: shop.name,
       selected_printers: shop.agent_status?.selected_printers || (shop.agent_status?.default_printer ? [shop.agent_status.default_printer] : []),
-      device_types: Object.fromEntries(detectedPrinters.map(printer => [printer.name, printer.device_type]))
+      device_types: Object.fromEntries(detectedPrinters.map(printer => [printer.name, printer.device_type])),
+      device_configs: shop.agent_status?.device_configs || {}
     });
 
     // Deliver authorized paid queued jobs after agent reconnection; cash-at-counter waits until collected in Admin.
-    for (const order of store.getOrdersByShopId(shop.id).filter(item => item.status === 'queued' && item.payment?.status === 'paid')) {
-      if (order.type === 'print') socket.emit('NEW_PRINT_JOB', createAgentJobPayload(order));
+    let shopOrders = store.getOrdersByShopId(shop.id);
+    try {
+      const dbOrders = await orderRepository.getByShopId(shop.id);
+      if (Array.isArray(dbOrders) && dbOrders.length > 0) {
+        const seen = new Set(shopOrders.map(o => o.id));
+        for (const dbOrder of dbOrders) {
+          if (!seen.has(dbOrder.id)) shopOrders.push(dbOrder);
+        }
+      }
+    } catch (_) {}
+
+    for (const order of shopOrders.filter(item => item.status === 'queued' && item.payment?.status === 'paid')) {
+      if (order.type === 'print' || (Array.isArray(order.files) && order.files.length > 0)) {
+        socket.emit('NEW_PRINT_JOB', createAgentJobPayload(order));
+      }
     }
 
     // Notify shopkeeper dashboard in real-time
-    io.to(`shop_${shop.id}`).emit('AGENT_STATUS_CHANGED', {
-      connected: true,
-      version: version,
-      detected_printers: detectedPrinters,
-      selected_printers: shop.agent_status?.selected_printers || []
-    });
+    io.to(`shop_${shop.id}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
   });
 
   socket.on('agent:heartbeat', (data = {}) => {
@@ -231,22 +264,65 @@ io.on('connection', (socket) => {
     const incomingPrinters = Array.isArray(data.printers) ? data.printers : shop.agent_status.detected_printers;
     const printers = incomingPrinters.map(printer => ({
       ...printer,
-      device_type: shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type || printer.device_type || 'printer'
+      device_type: shop.agent_status?.device_configs?.[printer.name]?.device_type
+        || shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type
+        || printer.device_type
+        || 'printer'
     }));
-    store.updateShop(socket.shopId, {
-      agent_status: {
-        ...shop.agent_status,
-        connected: true,
-        last_seen: new Date().toISOString(),
-        detected_printers: printers
-      }
-    });
-    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', { connected: true, detected_printers: printers });
+    const updatedAgentStatus = {
+      ...shop.agent_status,
+      connected: true,
+      last_seen: new Date().toISOString(),
+      detected_printers: printers,
+      ...(data.version ? { version: data.version } : {}),
+      ...(data.sumatra_health ? { sumatra_health: data.sumatra_health } : {}),
+      ...(data.update_status ? { update_status: data.update_status } : {}),
+      ...(data.diagnostics ? { diagnostics: data.diagnostics } : {}),
+      ...(data.current_job !== undefined ? { current_job: data.current_job } : {})
+    };
+    store.updateShop(socket.shopId, { agent_status: updatedAgentStatus });
+    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+  });
+
+  socket.on('agent:logs', (payload = {}) => {
+    if (!socket.isAgent || !socket.shopId) return;
+    const entries = Array.isArray(payload) ? payload : (Array.isArray(payload.entries) ? payload.entries : [payload]);
+    for (const entry of entries) {
+      const saved = appendShopAgentLog(socket.shopId, entry);
+      if (saved) io.to(`shop_${socket.shopId}`).emit('AGENT_LOG_ENTRY', saved);
+    }
+  });
+
+  socket.on('agent:diagnostics_report', (report = {}) => {
+    if (!socket.isAgent || !socket.shopId) return;
+    const shop = store.getShopById(socket.shopId);
+    if (!shop) return;
+    const updatedAgentStatus = {
+      ...shop.agent_status,
+      ...(report.sumatra_health ? { sumatra_health: report.sumatra_health } : {}),
+      diagnostics: report
+    };
+    store.updateShop(socket.shopId, { agent_status: updatedAgentStatus });
+    io.to(`shop_${socket.shopId}`).emit('AGENT_DIAGNOSTICS_UPDATE', report);
+    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+  });
+
+  socket.on('agent:update_status', (updateStatus = {}) => {
+    if (!socket.isAgent || !socket.shopId) return;
+    const shop = store.getShopById(socket.shopId);
+    if (!shop) return;
+    const updatedAgentStatus = {
+      ...shop.agent_status,
+      update_status: updateStatus
+    };
+    store.updateShop(socket.shopId, { agent_status: updatedAgentStatus });
+    io.to(`shop_${socket.shopId}`).emit('AGENT_UPDATE_STATUS', updateStatus);
+    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
   });
 
   // 2. Desktop Agent Job Status Update (ACK)
-  socket.on('agent:job_update', (data) => {
-    const { job_id, status, error_message } = data;
+  socket.on('agent:job_update', async (data) => {
+    const { job_id, status, error_message } = data || {};
     console.log(`[Agent] Job update: ${job_id} -> ${status}`);
 
     // Handle Hardware Test Prints
@@ -255,9 +331,12 @@ io.on('connection', (socket) => {
       const shop = store.getShopById(socket.shopId);
       if (shop) {
         const printerName = data.printer_name || shop.agent_status?.last_test_print?.printer_name || null;
+        const spoolerCompletion = data.spooler_completion || (status === 'ready' ? 'confirmed' : (status === 'submitted' ? 'submitted' : 'failed'));
         const testUpdate = {
           job_id,
-          status: status === 'submitted' ? 'ready' : status,
+          status,
+          spooler_completion: spoolerCompletion,
+          physical_output_verified: false,
           printer_name: printerName,
           error_message: error_message || null,
           timestamp: new Date().toISOString()
@@ -271,58 +350,79 @@ io.on('connection', (socket) => {
             [printerName]: testUpdate
           } : currentResults
         };
-        store.updateShop(socket.shopId, {
-          agent_status: updatedStatus
+        store.updateShop(socket.shopId, { agent_status: updatedStatus });
+        const testLog = appendShopAgentLog(socket.shopId, {
+          level: status === 'failed' ? 'ERROR' : (status === 'ready' ? 'SUCCESS' : 'INFO'),
+          job_id,
+          printer_name: printerName,
+          message: status === 'failed'
+            ? `Test print failed on ${printerName || 'printer'}: ${error_message || 'Unknown error'}`
+            : `Test print ${status} on ${printerName || 'printer'} (${spoolerCompletion}).`,
+          source: 'spooler'
         });
+        if (testLog) io.to(`shop_${socket.shopId}`).emit('AGENT_LOG_ENTRY', testLog);
         io.to(`shop_${socket.shopId}`).emit('AGENT_TEST_PRINT_UPDATE', testUpdate);
         io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedStatus);
       }
       return;
     }
 
-    const order = store.getOrderById(job_id);
+    const order = store.getOrderById(job_id) || (await orderRepository.getById(job_id).catch(() => null));
     if (!socket.isAgent || !order || order.shop_id !== socket.shopId) return;
-    if (!['printing', 'submitted', 'ready', 'failed', 'queued'].includes(status)) return;
+    const validJobStatuses = ['queued', 'downloading', 'validating', 'printing', 'submitted', 'ready', 'completed', 'failed', 'needs_attention'];
+    if (!validJobStatuses.includes(status)) return;
     if (!['paid', 'pay_at_counter'].includes(order.payment?.status)) return;
-    const operatorConfirmedRetry = status === 'queued' && data.retry_authorized === true && order.status === 'failed';
-    const allowedTransition = (order.status === 'queued' && ['printing', 'submitted', 'failed'].includes(status))
-      || (order.status === 'printing' && ['ready', 'failed', 'queued'].includes(status))
-      || (order.status === 'printing' && status === 'submitted')
+
+    const operatorConfirmedRetry = status === 'queued' && data.retry_authorized === true && ['failed', 'needs_attention'].includes(order.status);
+    const activePhases = ['queued', 'downloading', 'validating', 'printing'];
+    const allowedTransition = (activePhases.includes(order.status) && ['downloading', 'validating', 'printing', 'submitted', 'ready', 'completed', 'failed', 'needs_attention'].includes(status))
       || operatorConfirmedRetry;
     if (!allowedTransition) return;
-    if (order) {
-      const printAgent = {
-        ...(order.print_agent || {}),
-        status,
-        printer_name: typeof data.printer_name === 'string' ? data.printer_name : (order.print_agent?.printer_name || null),
-        error_message: error_message || null,
-        retry_confirmation_required: Boolean(data.retry_confirmation_required),
-        last_update: new Date().toISOString()
-      };
-      // Sumatra's successful process exit means submitted to Windows, not physical completion.
-      const orderStatus = status === 'submitted' ? 'printing' : status;
-      const updated = store.updateOrder(job_id, { status: orderStatus, print_agent: printAgent });
 
-      if (status === 'ready') {
-        (order.files || []).forEach((file) => {
-          const safeName = path.basename(file.stored_name || '');
-          if (!safeName || safeName !== file.stored_name) return;
-          try { localFileStorage.deleteObject(file.storage_key || null, safeName); }
-          catch (error) { console.warn(`[Privacy] Could not remove completed job file: ${error.message}`); }
-        });
-      }
+    const printAgent = {
+      ...(order.print_agent || {}),
+      status,
+      printer_name: typeof data.printer_name === 'string' ? data.printer_name : (order.print_agent?.printer_name || null),
+      error_message: error_message || null,
+      spooler_completion: data.spooler_completion || order.print_agent?.spooler_completion || null,
+      retry_confirmation_required: Boolean(data.retry_confirmation_required),
+      last_update: new Date().toISOString()
+    };
 
-      // Notify customer live tracking
-      io.to(`order_${job_id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    // Map granular agent execution states to customer-facing order status cleanly
+    const orderStatus = ['downloading', 'validating', 'submitted'].includes(status) ? 'printing' : status;
+    const updated = store.updateOrder(job_id, { status: orderStatus, print_agent: printAgent }) || { ...order, status: orderStatus, print_agent: printAgent };
+    try {
+      await orderRepository.update(job_id, { status: orderStatus });
+    } catch (_) {}
 
-      // Notify shop dashboard
-      io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+    const jobLog = appendShopAgentLog(order.shop_id, {
+      level: ['failed', 'needs_attention'].includes(status) ? 'ERROR' : (['ready', 'completed'].includes(status) ? 'SUCCESS' : 'INFO'),
+      job_id,
+      printer_name: printAgent.printer_name,
+      message: error_message
+        ? `Job ${status} on ${printAgent.printer_name || 'agent'}: ${error_message}`
+        : `Job transitioned to "${status}"${printAgent.printer_name ? ` on ${printAgent.printer_name}` : ''}.`,
+      source: 'print_pipeline'
+    });
+    if (jobLog) io.to(`shop_${order.shop_id}`).emit('AGENT_LOG_ENTRY', jobLog);
 
-      // Auto-privacy cleanup: if completed, schedule file wipe
-      if (status === 'completed') {
-        console.log(`[Privacy] Job ${job_id} completed. Privacy timer started.`);
-      }
+    if (['ready', 'completed'].includes(status)) {
+      revokeAgentOrderGrants(job_id);
+      (order.files || []).forEach((file) => {
+        const safeName = path.basename(file.stored_name || '');
+        if (!safeName || safeName !== file.stored_name) return;
+        try { localFileStorage.deleteObject(file.storage_key || null, safeName); }
+        catch (error) { console.warn(`[Privacy] Could not remove completed job file: ${error.message}`); }
+      });
     }
+
+    if (operatorConfirmedRetry && updated.payment?.status === 'paid') {
+      socket.emit('NEW_PRINT_JOB', { ...createAgentJobPayload(updated), retry_authorized: true });
+    }
+
+    io.to(`order_${job_id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
   });
 
   // 3. Shop Dashboard Join Room

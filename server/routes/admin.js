@@ -10,6 +10,9 @@ import { rateLimit } from '../middleware/rateLimit.js';
 import { validatePricingConfiguration } from '../services/printOptions.js';
 import { writeAuditEvent } from '../services/auditLog.js';
 import { fileStorage, localFileStorage, activeStorageMode } from '../services/storage/index.js';
+import { resolveInstallerPath, readSignedUpdateManifest } from './agent.js';
+import { appendShopAgentLog, getShopAgentLogs, buildHonestDiagnosticsSummary } from '../services/agentDiagnostics.js';
+import { orderRepository } from '../repositories/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -278,7 +281,7 @@ router.patch('/orders/:id/status', (req, res) => {
       });
     } catch (_) {}
     const io = req.app.get('io');
-    io?.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+    io?.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', { ...createAgentJobPayload(updated), retry_authorized: true });
   }
 
   // Create customer notification on status update
@@ -528,24 +531,31 @@ router.get('/agent/status', (req, res) => {
 
   const status = shop.agent_status || {};
   const printers = Array.isArray(status.detected_printers) ? status.detected_printers : [];
-  const defaultPrinter = status.default_printer || (printers.find(p => p.is_default)?.name || (printers[0]?.name || null));
+  const physicalPrinters = printers.filter(p => p.classification !== 'virtual');
+  const selectedPrinters = Array.isArray(status.selected_printers)
+    ? status.selected_printers
+    : (status.default_printer ? [status.default_printer] : []);
+  const defaultPrinter = status.default_printer
+    || selectedPrinters[0]
+    || physicalPrinters.find(p => p.is_default)?.name
+    || physicalPrinters[0]?.name
+    || null;
 
-  const candidateInstallerPaths = [
-    path.join(__dirname, '../public/downloads/PrintNest-Agent-Setup.exe'),
-    path.join(__dirname, '../../agent/release/PrintNestAgent-1.0.0-x64-Setup.exe')
-  ];
-  let installerSizeFormatted = '23.80 MB';
-  let installerSizeBytes = 24959584;
-  for (const candidate of candidateInstallerPaths) {
-    if (fs.existsSync(candidate)) {
-      try {
-        const stat = fs.statSync(candidate);
-        installerSizeBytes = stat.size;
-        installerSizeFormatted = `${(stat.size / (1024 * 1024)).toFixed(2)} MB`;
-        break;
-      } catch (_) {}
-    }
+  const targetInstaller = resolveInstallerPath();
+  const latestManifest = readSignedUpdateManifest();
+  let installerSizeFormatted = '—';
+  let installerSizeBytes = 0;
+  if (targetInstaller && fs.existsSync(targetInstaller)) {
+    try {
+      const stat = fs.statSync(targetInstaller);
+      installerSizeBytes = stat.size;
+      installerSizeFormatted = `${(stat.size / (1024 * 1024)).toFixed(2)} MB`;
+    } catch (_) {}
+  } else if (latestManifest?.size_bytes) {
+    installerSizeBytes = Number(latestManifest.size_bytes);
+    installerSizeFormatted = `${(installerSizeBytes / (1024 * 1024)).toFixed(2)} MB`;
   }
+  const diagnosticsSummary = buildHonestDiagnosticsSummary(shop);
 
   return res.json({
     success: true,
@@ -555,15 +565,26 @@ router.get('/agent/status', (req, res) => {
       installed: Boolean(shop.agent_token),
       connected: Boolean(status.connected),
       device_name: status.device_name || null,
-      version: status.version || 'v1.4.0-win64',
+      version: status.version || '1.0.0',
       last_seen: status.last_seen || null,
       detected_printers: printers,
-      selected_printers: status.selected_printers || (defaultPrinter ? [defaultPrinter] : []),
+      selected_printers: selectedPrinters,
+      device_configs: status.device_configs || {},
       printer_limit: store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1,
       subscription_plan: shop.subscription_plan || 'Starter',
       default_printer: defaultPrinter,
       last_test_print: status.last_test_print || null,
       printer_test_results: status.printer_test_results || {},
+      sumatra_health: status.sumatra_health || null,
+      diagnostics: diagnosticsSummary,
+      update_status: status.update_status || null,
+      latest_version: latestManifest?.version || null,
+      latest_manifest: latestManifest ? {
+        version: latestManifest.version,
+        release_notes: latestManifest.release_notes || '',
+        minimum_supported_version: latestManifest.minimum_supported_version || '1.0.0',
+        signed_at: latestManifest.signed_at || null
+      } : null,
       download_url: '/api/agent/download',
       installer_size: installerSizeFormatted,
       installer_size_bytes: installerSizeBytes
@@ -572,7 +593,7 @@ router.get('/agent/status', (req, res) => {
 });
 
 /**
- * Select the active default printer for the shop
+ * Select active printers / default printer / preserve device configs
  * POST /api/admin/agent/select-printer
  */
 router.post('/agent/select-printer', (req, res) => {
@@ -581,27 +602,54 @@ router.post('/agent/select-printer', (req, res) => {
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
   const available = Array.isArray(shop.agent_status?.detected_printers) ? shop.agent_status.detected_printers : [];
-  const requested = Array.isArray(req.body?.printer_names) ? req.body.printer_names : [req.body?.printer_name];
-  const printerNames = [...new Set(requested.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
+  const requestedRaw = Array.isArray(req.body?.printer_names)
+    ? req.body.printer_names
+    : (req.body?.printer_name ? [req.body.printer_name] : []);
+  const printerNames = [...new Set(requestedRaw.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
   const deviceTypes = req.body?.device_types && typeof req.body.device_types === 'object' && !Array.isArray(req.body.device_types) ? req.body.device_types : {};
+  const incomingConfigs = req.body?.device_configs && typeof req.body.device_configs === 'object' && !Array.isArray(req.body.device_configs) ? req.body.device_configs : {};
   const printerLimit = store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1;
-  if (!printerNames.length || printerNames.some(name => !available.some(printer => printer.name === name))) {
-    return res.status(400).json({ success: false, message: 'Select one or more detected printers.' });
+
+  if (printerNames.some(name => !available.some(printer => printer.name === name))) {
+    return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });
+  }
+  const virtualSelected = printerNames.find(name => available.find(p => p.name === name)?.classification === 'virtual');
+  if (virtualSelected && available.some(p => p.classification !== 'virtual')) {
+    return res.status(400).json({ success: false, message: `Virtual printer "${virtualSelected}" cannot be activated for customer physical print jobs.` });
   }
   if (printerNames.length > printerLimit) {
     return res.status(403).json({ success: false, message: `Your ${shop.subscription_plan || 'current'} plan allows ${printerLimit} printer${printerLimit === 1 ? '' : 's'}.` });
   }
-  const printer_name = printerNames[0];
+
+  const requestedDefault = typeof req.body?.default_printer === 'string' ? req.body.default_printer.trim() : '';
+  const printer_name = (requestedDefault && printerNames.includes(requestedDefault))
+    ? requestedDefault
+    : (printerNames[0] || null);
+
+  // Merge preserved device configs even when a device is deactivated
+  const existingConfigs = shop.agent_status?.device_configs || {};
+  const mergedConfigs = { ...existingConfigs };
+  for (const p of available) {
+    const prev = mergedConfigs[p.name] || {};
+    const nextRole = deviceTypes[p.name] === 'xerox' || deviceTypes[p.name] === 'printer'
+      ? deviceTypes[p.name]
+      : (incomingConfigs[p.name]?.device_type || prev.device_type || p.device_type || 'printer');
+    mergedConfigs[p.name] = {
+      ...prev,
+      ...(incomingConfigs[p.name] || {}),
+      device_type: nextRole,
+      active: printerNames.includes(p.name)
+    };
+  }
 
   const updatedStatus = {
     ...shop.agent_status,
     default_printer: printer_name,
     selected_printers: printerNames,
+    device_configs: mergedConfigs,
     detected_printers: available.map(printer => ({
       ...printer,
-      device_type: deviceTypes[printer.name] === 'xerox' || deviceTypes[printer.name] === 'printer'
-        ? deviceTypes[printer.name]
-        : (printer.device_type || 'printer')
+      device_type: mergedConfigs[printer.name]?.device_type || printer.device_type || 'printer'
     }))
   };
 
@@ -612,12 +660,189 @@ router.post('/agent/select-printer', (req, res) => {
     io.to(`shop_${shopId}`).emit('AGENT_STATUS_CHANGED', updatedStatus);
     io.to(`agent_${shopId}`).emit('agent:set_printers', {
       printer_names: printerNames,
+      default_printer: printer_name,
+      device_configs: mergedConfigs,
       device_types: Object.fromEntries(updatedStatus.detected_printers.map(printer => [printer.name, printer.device_type]))
     });
+    if (printer_name) {
+      io.to(`agent_${shopId}`).emit('agent:set_default_printer', { printer_name });
+    }
   }
 
-  writeAuditEvent('agent.select_printer', shopId, req.user?.id, { printer_names: printerNames });
-  return res.json({ success: true, default_printer: printer_name, selected_printers: printerNames, detected_printers: updatedStatus.detected_printers });
+  const log = appendShopAgentLog(shopId, {
+    level: 'INFO',
+    printer_name,
+    message: printerNames.length
+      ? `Active customer devices updated (${printerNames.length}): ${printerNames.join(', ')}.`
+      : 'All customer print devices were deactivated.',
+    source: 'admin'
+  });
+  if (log && io) io.to(`shop_${shopId}`).emit('AGENT_LOG_ENTRY', log);
+
+  writeAuditEvent('agent.select_printer', shopId, req.user?.id, { printer_names: printerNames, default_printer: printer_name });
+  return res.json({
+    success: true,
+    default_printer: printer_name,
+    selected_printers: printerNames,
+    device_configs: mergedConfigs,
+    detected_printers: updatedStatus.detected_printers
+  });
+});
+
+/**
+ * Diagnostics & Live Console API
+ * GET /api/admin/agent/diagnostics
+ */
+router.get('/agent/diagnostics', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const status = shop.agent_status || {};
+  const latestManifest = readSignedUpdateManifest();
+  const diagnostics = buildHonestDiagnosticsSummary(shop);
+  const logs = getShopAgentLogs(shopId);
+
+  return res.json({
+    success: true,
+    data: {
+      shop_id: shop.id,
+      shop_name: shop.name,
+      connected: Boolean(status.connected),
+      installed: Boolean(shop.agent_token),
+      device_name: status.device_name || null,
+      version: status.version || '1.0.0',
+      last_seen: status.last_seen || null,
+      current_job: status.current_job || null,
+      sumatra_health: status.sumatra_health || null,
+      update_status: status.update_status || null,
+      latest_version: latestManifest?.version || null,
+      latest_manifest: latestManifest ? {
+        version: latestManifest.version,
+        release_notes: latestManifest.release_notes || '',
+        minimum_supported_version: latestManifest.minimum_supported_version || '1.0.0',
+        signed_at: latestManifest.signed_at || null
+      } : null,
+      default_printer: status.default_printer || null,
+      selected_printers: status.selected_printers || [],
+      detected_printers: status.detected_printers || [],
+      last_test_print: status.last_test_print || null,
+      diagnostics,
+      logs
+    }
+  });
+});
+
+router.post('/agent/diagnostics/run', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({
+      success: false,
+      message: 'Print Agent is offline. Connect the Windows agent before running live diagnostics.',
+      data: buildHonestDiagnosticsSummary(shop)
+    });
+  }
+  const io = req.app.get('io');
+  io?.to(`agent_${shopId}`).emit('agent:run_diagnostics');
+  const log = appendShopAgentLog(shopId, { level: 'INFO', message: 'Diagnostic suite requested from Merchant Admin.', source: 'admin' });
+  if (log && io) io.to(`shop_${shopId}`).emit('AGENT_LOG_ENTRY', log);
+  return res.json({ success: true, message: 'Live diagnostics probe initiated on Print Agent.' });
+});
+
+router.post('/agent/restart', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({ success: false, message: 'Print Agent is offline and cannot be restarted remotely.' });
+  }
+  const io = req.app.get('io');
+  io?.to(`agent_${shopId}`).emit('agent:restart');
+  const log = appendShopAgentLog(shopId, { level: 'WARNING', message: 'Remote restart requested from Merchant Admin.', source: 'admin' });
+  if (log && io) io.to(`shop_${shopId}`).emit('AGENT_LOG_ENTRY', log);
+  return res.json({ success: true, message: 'Restart command sent to Windows Print Agent.' });
+});
+
+router.post('/agent/check-updates', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const latestManifest = readSignedUpdateManifest();
+  const io = req.app.get('io');
+  if (shop.agent_status?.connected) {
+    io?.to(`agent_${shopId}`).emit('agent:check_updates');
+  }
+  return res.json({
+    success: true,
+    data: {
+      installed_version: shop.agent_status?.version || '1.0.0',
+      latest_version: latestManifest?.version || null,
+      manifest_available: Boolean(latestManifest)
+    }
+  });
+});
+
+router.post('/agent/apply-update', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({ success: false, message: 'Print Agent must be online to apply an automatic update.' });
+  }
+  const latestManifest = readSignedUpdateManifest();
+  if (!latestManifest) {
+    return res.status(404).json({ success: false, message: 'No signed update release is currently published.' });
+  }
+  const io = req.app.get('io');
+  io?.to(`agent_${shopId}`).emit('agent:apply_update', { target_version: latestManifest.version });
+  const log = appendShopAgentLog(shopId, { level: 'INFO', message: `Automatic update to v${latestManifest.version} initiated from Merchant Admin.`, source: 'updater' });
+  if (log && io) io.to(`shop_${shopId}`).emit('AGENT_LOG_ENTRY', log);
+  return res.json({ success: true, message: `Update to v${latestManifest.version} triggered on Print Agent.` });
+});
+
+router.post('/agent/retry-job/:jobId', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  if (!shop.agent_status?.connected) {
+    return res.status(409).json({ success: false, message: 'Print Agent is offline. Reconnect before retrying.' });
+  }
+  const { jobId } = req.params;
+  const order = store.getOrderById(jobId) || (await orderRepository.getById(jobId).catch(() => null));
+  if (!order || order.shop_id !== shopId) {
+    return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
+  }
+  if (!['failed', 'needs_attention'].includes(order.status)) {
+    return res.status(409).json({ success: false, message: `Only failed or needs-attention orders can be retried (current status: ${order.status}).` });
+  }
+  if (order.payment?.status !== 'paid') {
+    return res.status(409).json({ success: false, message: 'Payment must be collected before retrying print dispatch.' });
+  }
+  if (order.print_agent?.retry_confirmation_required && req.body?.confirm_no_duplicate_output !== true) {
+    return res.status(409).json({
+      success: false,
+      requires_confirmation: true,
+      message: 'This job may have already reached the printer spooler. Confirm the pages did not print before retrying to avoid duplicate copies.'
+    });
+  }
+  const updated = store.updateOrder(jobId, {
+    status: 'queued',
+    print_agent: { ...(order.print_agent || {}), status: 'queued', error_message: null, retry_confirmation_required: false, retried_at: new Date().toISOString() }
+  });
+  try { await orderRepository.update(jobId, { status: 'queued' }); } catch (_) {}
+
+  const io = req.app.get('io');
+  const payload = { ...createAgentJobPayload(updated), retry_authorized: true };
+  io?.to(`agent_${shopId}`).emit('NEW_PRINT_JOB', payload);
+  io?.to(`order_${jobId}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+  io?.to(`shop_${shopId}`).emit('ORDER_UPDATED', publicOrder(updated));
+
+  const log = appendShopAgentLog(shopId, { level: 'INFO', job_id: jobId, message: `Safe operator retry dispatched with fresh file grants.`, source: 'admin' });
+  if (log && io) io.to(`shop_${shopId}`).emit('AGENT_LOG_ENTRY', log);
+
+  return res.json({ success: true, data: publicOrder(updated), message: 'Job safely re-queued with fresh download grants.' });
 });
 
 /**

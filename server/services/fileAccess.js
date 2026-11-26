@@ -2,10 +2,16 @@ import { randomBytes } from 'crypto';
 import path from 'path';
 import { store } from '../data/store.js';
 
-const GRANT_TTL_MS = 2 * 60 * 1000;
+const GRANT_TTL_MS = 15 * 60 * 1000;
+const ACTIVE_AGENT_STATUSES = new Set(['queued', 'downloading', 'validating', 'printing']);
 
 export function createAgentFileGrantStore({ findOrder, now = () => Date.now(), ttlMs = GRANT_TTL_MS }) {
   const grants = new Map();
+
+  const validateGrantOrder = (grant, order) => {
+    if (!order || order.shop_id !== grant.shopId || order.payment?.status !== 'paid') return false;
+    return ACTIVE_AGENT_STATUSES.has(order.status);
+  };
 
   return {
     createJobPayload(order) {
@@ -35,9 +41,24 @@ export function createAgentFileGrantStore({ findOrder, now = () => Date.now(), t
       if (!grant || grant.expiresAt < now()) return null;
 
       const order = findOrder(grant.orderId);
-      if (!order || order.shop_id !== grant.shopId || order.payment?.status !== 'paid') return null;
-      if (!['queued', 'printing'].includes(order.status)) return null;
+      if (!validateGrantOrder(grant, order)) return null;
       return grant;
+    },
+
+    async consumeAsync(token, asyncFindOrder = findOrder) {
+      const grant = grants.get(token);
+      grants.delete(token);
+      if (!grant || grant.expiresAt < now()) return null;
+
+      const order = await asyncFindOrder(grant.orderId);
+      if (!validateGrantOrder(grant, order)) return null;
+      return grant;
+    },
+
+    revokeOrderGrants(orderId) {
+      for (const [token, grant] of grants) {
+        if (grant.orderId === orderId) grants.delete(token);
+      }
     }
   };
 }
@@ -45,3 +66,5 @@ export function createAgentFileGrantStore({ findOrder, now = () => Date.now(), t
 const grantStore = createAgentFileGrantStore({ findOrder: id => store.getOrderById(id) });
 export const createAgentJobPayload = order => grantStore.createJobPayload(order);
 export const consumeAgentFileGrant = token => grantStore.consume(token);
+export const consumeAgentFileGrantAsync = (token, asyncFindOrder) => grantStore.consumeAsync(token, asyncFindOrder);
+export const revokeAgentOrderGrants = orderId => grantStore.revokeOrderGrants(orderId);

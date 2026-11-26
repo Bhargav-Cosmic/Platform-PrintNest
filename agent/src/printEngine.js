@@ -8,12 +8,28 @@ import { PDFDocument } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
 import { preparePrintPdf } from './pdfLayout.js';
 
+export class PrintDownloadError extends Error {
+  constructor(message, { statusCode = null, url = '', code = 'DOWNLOAD_FAILED', cause = null } = {}) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'PrintDownloadError';
+    this.statusCode = statusCode;
+    this.url = url;
+    this.code = code;
+  }
+}
+
 /**
  * Download a file from the server via private file grant URL
  */
-export function downloadDocument(fileUrl, destPath, serverUrl = 'http://localhost:5000') {
-  return new Promise((resolve, reject) => {
-    const fullUrl = fileUrl.startsWith('http') ? fileUrl : `${serverUrl.replace(/\/+$/, '')}${fileUrl}`;
+export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://localhost:5000', options = {}) {
+  const { maxRetries = 3, timeoutMs = 60000 } = options;
+  const fullUrl = fileUrl.startsWith('http') ? fileUrl : `${serverUrl.replace(/\/+$/, '')}${fileUrl}`;
+  const safePathLabel = (() => {
+    try { return new URL(fullUrl).pathname.replace(/\/api\/files\/[a-f0-9]+/i, '/api/files/[TOKEN]'); }
+    catch { return '/api/files/[TOKEN]'; }
+  })();
+
+  const attemptOnce = () => new Promise((resolve, reject) => {
     const client = fullUrl.startsWith('https') ? https : http;
     let settled = false;
 
@@ -32,19 +48,28 @@ export function downloadDocument(fileUrl, destPath, serverUrl = 'http://localhos
     const request = client.get(fullUrl, (response) => {
       if (response.statusCode !== 200) {
         response.resume();
-        return fail(new Error(`Download failed with HTTP ${response.statusCode}`), response, stream);
+        const status = response.statusCode;
+        return fail(
+          new PrintDownloadError(`Download failed with HTTP ${status} (${safePathLabel})`, {
+            statusCode: status,
+            url: safePathLabel,
+            code: status === 404 ? 'HTTP_404' : `HTTP_${status}`
+          }),
+          response,
+          stream
+        );
       }
 
       const maxBytes = 100 * 1024 * 1024;
       const contentLength = Number(response.headers['content-length'] || 0);
       if (contentLength > maxBytes) {
-        return fail(new Error('Document exceeds maximum agent size limit (100 MB).'), response, stream);
+        return fail(new PrintDownloadError('Document exceeds maximum agent size limit (100 MB).', { code: 'SIZE_LIMIT' }), response, stream);
       }
 
       let receivedBytes = 0;
       response.on('data', chunk => {
         receivedBytes += chunk.length;
-        if (receivedBytes > maxBytes) fail(new Error('Document exceeds maximum agent size limit (100 MB).'), response, stream);
+        if (receivedBytes > maxBytes) fail(new PrintDownloadError('Document exceeds maximum agent size limit (100 MB).', { code: 'SIZE_LIMIT' }), response, stream);
       });
       response.pipe(stream);
       stream.on('finish', () => {
@@ -56,25 +81,49 @@ export function downloadDocument(fileUrl, destPath, serverUrl = 'http://localhos
       });
     });
 
-    request.setTimeout(60000, () => request.destroy(new Error('Document download timed out.')));
+    request.setTimeout(timeoutMs, () => request.destroy(new PrintDownloadError('Document download timed out.', { code: 'TIMEOUT' })));
     request.on('error', (err) => fail(err, null, stream));
     stream.on('error', (err) => fail(err, null, stream));
   });
+
+  let lastErr;
+  for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await attemptOnce();
+    } catch (err) {
+      lastErr = err;
+      // Do not retry deterministic 4xx client/grant errors
+      if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
+        throw err;
+      }
+      if (attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, 800 * attempt));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 /**
- * Convert standard image files (JPG, PNG) to a single-page PDF if not already converted
+ * Convert standard image files (JPG, PNG) to a single-page PDF if not already converted, and validate PDF structure
  */
 export async function ensurePrintablePdf(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.pdf') {
-    // Validate PDF header signature
     const descriptor = fs.openSync(filePath, 'r');
     const header = Buffer.alloc(5);
-    fs.readSync(descriptor, header, 0, 5, 0);
-    fs.closeSync(descriptor);
+    try { fs.readSync(descriptor, header, 0, 5, 0); } finally { fs.closeSync(descriptor); }
     if (header.toString('ascii') !== '%PDF-') {
       throw new Error('Downloaded document is not a valid PDF file.');
+    }
+    try {
+      const pdfBytes = fs.readFileSync(filePath);
+      const parsed = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      if (parsed.getPageCount() < 1) {
+        throw new Error('PDF contains zero pages.');
+      }
+    } catch (parseErr) {
+      throw new Error(`PDF validation failed: ${parseErr.message}`);
     }
     return filePath;
   }
@@ -130,15 +179,20 @@ function resolveExecutable(executable, pathExists = fs.existsSync) {
   }
   if (process.platform === 'win32' && /sumatrapdf(?:\.exe)?$/i.test(executable)) {
     const execDir = path.dirname(process.execPath);
+    const homeDir = process.env.PRINTNEST_AGENT_HOME || '';
     const installedCopies = [
-      process.env.PRINTNEST_AGENT_HOME && path.join(process.env.PRINTNEST_AGENT_HOME, 'tools', 'SumatraPDF.exe'),
-      process.env.PRINTNEST_AGENT_HOME && path.join(process.env.PRINTNEST_AGENT_HOME, 'SumatraPDF.exe'),
+      homeDir && path.join(homeDir, 'tools', 'SumatraPDF', 'SumatraPDF.exe'),
+      homeDir && path.join(homeDir, 'tools', 'SumatraPDF.exe'),
+      homeDir && path.join(homeDir, 'SumatraPDF.exe'),
+      path.join(execDir, 'tools', 'SumatraPDF', 'SumatraPDF.exe'),
       path.join(execDir, 'tools', 'SumatraPDF.exe'),
       path.join(execDir, 'SumatraPDF.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'tools', 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'tools', 'SumatraPDF.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'SumatraPDF', 'SumatraPDF.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'SumatraPDF', 'SumatraPDF.exe'),
-      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'tools', 'SumatraPDF.exe'),
       process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'SumatraPDF', 'SumatraPDF.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PrintNest Agent', 'tools', 'SumatraPDF', 'SumatraPDF.exe'),
       process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PrintNest Agent', 'tools', 'SumatraPDF.exe'),
       process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PrintQR Agent', 'tools', 'SumatraPDF.exe'),
       process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'SumatraPDF', 'SumatraPDF.exe'),

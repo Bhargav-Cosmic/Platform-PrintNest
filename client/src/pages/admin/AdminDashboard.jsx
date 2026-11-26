@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createSocket } from '../../utils/socket';
 import { QRCodeSVG } from 'qrcode.react';
 import PrinterAndAgentSetup from '../../components/PrinterAndAgentSetup';
+import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
 import { 
   Printer, LayoutDashboard, ListOrdered, Settings, QrCode, Sparkles, 
   Cpu, CheckCircle2, AlertTriangle, RefreshCw, DollarSign,
@@ -767,6 +768,18 @@ export default function AdminDashboard() {
                 <Printer className="w-4 h-4 shrink-0" />
                 <span>Print Station & Agent</span>
                 <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('diagnostics')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                  activeTab === 'diagnostics'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Zap className="w-4 h-4 shrink-0" />
+                <span>Diagnostics &amp; Console</span>
               </button>
 
               <button
@@ -3193,7 +3206,7 @@ export default function AdminDashboard() {
           {/* ========================================================= */}
           {/* TAB: PRINTER & AGENT SETUP (PHASE 4 REDESIGN)             */}
           {/* ========================================================= */}
-          {(activeTab === 'agent' || activeTab === 'diagnostics') && (
+          {activeTab === 'agent' && (
             <div className="max-w-4xl">
               <PrinterAndAgentSetup
                 shopId={currentShopId}
@@ -3206,6 +3219,17 @@ export default function AdminDashboard() {
                   } : prev);
                   fetchData();
                 }}
+              />
+            </div>
+          )}
+
+          {activeTab === 'diagnostics' && (
+            <div className="max-w-5xl">
+              <DiagnosticsAndConsole
+                shopId={currentShopId}
+                authHeaders={authHeaders}
+                socket={dashboardSocket}
+                orders={orders}
               />
             </div>
           )}

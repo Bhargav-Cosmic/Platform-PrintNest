@@ -14,6 +14,10 @@ agent/build/
 agent/release/
 agent/config.local.json
 agent-token.dpapi
+agent/installer/.update-signing-key.pem
+agent/logs/
+agent/updates/
+server/public/downloads/*.exe
 .env
 .env.*
 !.env.example

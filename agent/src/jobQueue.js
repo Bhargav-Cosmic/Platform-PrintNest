@@ -1,9 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 
-const ACTIVE_STATUSES = new Set(['pending', 'processing', 'submitted', 'waiting_approval']);
+const ACTIVE_STATUSES = new Set(['pending', 'queued', 'downloading', 'validating', 'printing', 'processing', 'submitted', 'waiting_approval']);
 const TERMINAL_STATUSES = new Set(['completed', 'failed']);
-const VALID_STATUSES = new Set([...ACTIVE_STATUSES, ...TERMINAL_STATUSES, 'uncertain']);
+const VALID_STATUSES = new Set([...ACTIVE_STATUSES, ...TERMINAL_STATUSES, 'uncertain', 'needs_attention']);
 
 /** Durable queue with explicit uncertainty recovery to avoid automatic duplicate output after a crash. */
 export class DurableJobQueue {
@@ -24,9 +24,15 @@ export class DurableJobQueue {
       for (const item of parsed) {
         if (!item?.job_id) continue;
         const job = { ...item };
-        if (['downloading', 'preparing', 'printing', 'submitted'].includes(job.status)) {
+        if (['processing', 'printing', 'submitted'].includes(job.status)) {
           job.status = 'uncertain';
           job.error_message ||= 'Agent restarted while this job may have reached the printer. Confirm output before retrying.';
+          job.recovered_at = new Date().toISOString();
+          recovered = true;
+        } else if (['downloading', 'validating', 'preparing'].includes(job.status)) {
+          // Interrupted prior to SumatraPDF execution: mark needs_attention so operator/agent refreshes grants safely without blind assumptions.
+          job.status = 'needs_attention';
+          job.error_message ||= 'Agent restarted during document download/validation before printing.';
           job.recovered_at = new Date().toISOString();
           recovered = true;
         } else if (['ready', 'completed'].includes(job.status)) {
@@ -108,8 +114,8 @@ export class DurableJobQueue {
     if (job.status === 'uncertain' && !confirmUncertainOutput) {
       return { success: false, message: 'Confirm that the printer did not produce this job before retrying.' };
     }
-    if (!['failed', 'uncertain'].includes(job.status)) {
-      return { success: false, message: `Only failed or uncertain jobs can be retried (current: ${job.status}).` };
+    if (!['failed', 'uncertain', 'needs_attention'].includes(job.status)) {
+      return { success: false, message: `Only failed, uncertain, or needs_attention jobs can be retried (current: ${job.status}).` };
     }
     if (job.retry_count >= this.maxRetries) return { success: false, message: `Retry limit (${this.maxRetries}) reached.` };
     job.retry_count += 1;
