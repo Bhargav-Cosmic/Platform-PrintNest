@@ -134,6 +134,30 @@ test('Print engine reports missing/offline printer and missing Sumatra explicitl
   assert.throws(() => executeSumatraPrint(pdfPath, { ...config }, { sumatraPath: 'missing.exe', pathExists: () => false }), /not found on PATH/);
 });
 
+test('Print engine resolves the installer-bundled Sumatra path from the agent home', async () => {
+  const pdf = await PDFDocument.create(); pdf.addPage();
+  const pdfPath = path.join(tmp, 'bundled-sumatra.pdf'); fs.writeFileSync(pdfPath, await pdf.save());
+  const previousHome = process.env.PRINTNEST_AGENT_HOME;
+  process.env.PRINTNEST_AGENT_HOME = tmp;
+  const expectedPath = path.join(tmp, 'tools', 'SumatraPDF', 'SumatraPDF.exe');
+  const seen = [];
+  try {
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
+    process.nextTick(() => { child.emit('spawn'); child.emit('close', 0, null); });
+    await executeSumatraPrint(pdfPath, config, {
+      sumatraPath: 'tools/SumatraPDF/SumatraPDF.exe',
+      pathExists: value => { seen.push(value); return value === expectedPath; },
+      printers: [capPrinter],
+      spawnProcess: executable => { assert.equal(executable, expectedPath); return child; },
+      timeout: 300
+    });
+    assert.deepEqual(seen, [expectedPath]);
+  } finally {
+    if (previousHome === undefined) delete process.env.PRINTNEST_AGENT_HOME;
+    else process.env.PRINTNEST_AGENT_HOME = previousHome;
+  }
+});
+
 test('Print engine handles process failure and only reports successful CLI submission', async () => {
   const pdf = await PDFDocument.create(); pdf.addPage();
   const pdfPath = path.join(tmp, 'process.pdf'); fs.writeFileSync(pdfPath, await pdf.save());

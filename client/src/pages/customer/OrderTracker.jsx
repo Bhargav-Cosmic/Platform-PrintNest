@@ -16,7 +16,8 @@ export default function OrderTracker() {
   const [searchParams] = useSearchParams();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [accessState, setAccessState] = useState('ok'); // 'ok' | 'auth_required' | 'not_found'
+  const [accessState, setAccessState] = useState('ok'); // 'ok' | 'auth_required' | 'not_found' | 'unavailable'
+  const [retryVersion, setRetryVersion] = useState(0);
   const [shop, setShop] = useState(null);
   const [simulating, setSimulating] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -126,7 +127,11 @@ export default function OrderTracker() {
           setAccessState('auth_required');
           return;
         }
-        if (!res.ok) return;
+        if (!res.ok) {
+          setOrder(null);
+          setAccessState('unavailable');
+          return;
+        }
         const data = await res.json();
         if (data.success) {
           setAccessState('ok');
@@ -137,6 +142,8 @@ export default function OrderTracker() {
         }
       } catch (err) {
         console.error(err);
+        setOrder(null);
+        setAccessState('unavailable');
       } finally {
         setLoading(false);
       }
@@ -166,7 +173,7 @@ export default function OrderTracker() {
       if (pollInterval) clearInterval(pollInterval);
       socket?.disconnect();
     };
-  }, [orderId, shopSlug, trackingToken, customerToken]);
+  }, [orderId, shopSlug, trackingToken, customerToken, retryVersion]);
 
   if (loading) {
     return (
@@ -236,6 +243,13 @@ export default function OrderTracker() {
                     Back to Shop
                   </Link>
                 </div>
+              </>
+            ) : accessState === 'unavailable' ? (
+              <>
+                <RefreshCw className="w-10 h-10 text-amber-500 mx-auto mb-2" />
+                <h3 className="text-base font-bold text-slate-900">Tracking Temporarily Unavailable</h3>
+                <p className="text-xs text-slate-600 mt-1 mb-4">Your order may still exist. Please retry in a moment.</p>
+                <button type="button" onClick={() => { setLoading(true); setRetryVersion(value => value + 1); }} className="btn-primary text-xs">Retry</button>
               </>
             ) : (
               <>

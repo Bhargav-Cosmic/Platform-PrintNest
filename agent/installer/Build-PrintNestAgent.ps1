@@ -18,6 +18,15 @@ $NodeVersion = '24.22.3'
 $NodeArchiveName = "node-v$NodeVersion-win-x64.zip"
 $NodeArchiveUrl = "https://nodejs.org/download/release/v$NodeVersion/$NodeArchiveName"
 $NodeArchiveSha256 = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
+$SumatraVersion = '3.6.1'
+$SumatraArchiveName = "SumatraPDF-$SumatraVersion-64.zip"
+$SumatraArchiveUrl = "https://www.sumatrapdfreader.org/dl/rel/$SumatraVersion/$SumatraArchiveName"
+$SumatraArchiveSha256 = '98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544'
+$SumatraExecutableSha256 = '719f689b34f47be8ca105ce8484948474dafde0e106bab599e4a89326070c3d0'
+$SumatraSourceRevision = '16c59fd'
+$SumatraSourceArchiveName = "sumatrapdf-$SumatraSourceRevision.zip"
+$SumatraSourceArchiveUrl = "https://github.com/sumatrapdfreader/sumatrapdf/archive/$SumatraSourceRevision.zip"
+$SumatraSourceArchiveSha256 = 'cba9278da178c37e73dd1b55ee6f3a1284307777ea75cc3be26daabdd121fde2'
 
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This installer target is Windows x64; run the build on an AMD64 Windows machine.' }
 
@@ -73,7 +82,7 @@ $config = [ordered]@{
     silentPrint = $true
     autoPrint = $true
     autoDeleteAfterPrint = $true
-    sumatraPath = 'SumatraPDF.exe'
+    sumatraPath = 'tools/SumatraPDF/SumatraPDF.exe'
     uiPort = 4820
 }
 $configPath = Join-Path $StageRoot 'config.json'
@@ -106,6 +115,72 @@ try {
 }
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LaunchPrintNest.vbs') -Destination $StageRoot
+
+# Bundle the official stable SumatraPDF x64 package and its exact corresponding source.
+# The executable is checked for a valid Authenticode signature before it can enter the installer.
+foreach ($download in @(
+    @{ Name = $SumatraArchiveName; Url = $SumatraArchiveUrl },
+    @{ Name = $SumatraSourceArchiveName; Url = $SumatraSourceArchiveUrl }
+)) {
+    $destination = Join-Path $DownloadRoot $download.Name
+    if (-not (Test-Path -LiteralPath $destination)) {
+        Write-Host "Downloading official SumatraPDF package material: $($download.Name)"
+        Invoke-WebRequest -Uri $download.Url -OutFile $destination -UseBasicParsing
+    }
+}
+foreach ($verification in @(
+    @{ Name = $SumatraArchiveName; Sha256 = $SumatraArchiveSha256 },
+    @{ Name = $SumatraSourceArchiveName; Sha256 = $SumatraSourceArchiveSha256 }
+)) {
+    $downloadPath = Join-Path $DownloadRoot $verification.Name
+    $actualSha256 = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha256 -ne $verification.Sha256) {
+        Remove-Item -LiteralPath $downloadPath -Force
+        throw "Sumatra package SHA-256 verification failed for $($verification.Name). Expected $($verification.Sha256), got $actualSha256."
+    }
+}
+
+$sumatraExtractRoot = Join-Path $BuildRoot ("sumatra-extract-" + [Guid]::NewGuid().ToString('N'))
+try {
+    Expand-Archive -LiteralPath (Join-Path $DownloadRoot $SumatraArchiveName) -DestinationPath $sumatraExtractRoot -Force
+    $sumatraExecutable = Get-ChildItem -LiteralPath $sumatraExtractRoot -Recurse -File -Filter "SumatraPDF-$SumatraVersion-64.exe" | Select-Object -First 1
+    if (-not $sumatraExecutable) { throw 'Official SumatraPDF archive does not contain SumatraPDF.exe.' }
+    $sumatraExecutableHash = (Get-FileHash -LiteralPath $sumatraExecutable.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($sumatraExecutableHash -ne $SumatraExecutableSha256) { throw 'The SumatraPDF executable hash does not match the pinned official binary.' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $sumatraExecutable.FullName
+    if ($signature.Status -ne 'Valid') { throw "SumatraPDF Authenticode signature is not valid ($($signature.Status)); refusing to bundle it." }
+    $sumatraStage = Join-Path $StageRoot 'tools/SumatraPDF'
+    New-Item -ItemType Directory -Path $sumatraStage -Force | Out-Null
+    Copy-Item -LiteralPath $sumatraExecutable.FullName -Destination (Join-Path $sumatraStage 'SumatraPDF.exe')
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $sourceZip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $DownloadRoot $SumatraSourceArchiveName))
+    try {
+        $sourceRootPrefix = ($sourceZip.Entries | Where-Object { $_.FullName -match '^[^/]+/COPYING$' } | Select-Object -First 1).FullName -replace 'COPYING$', ''
+        if (-not $sourceRootPrefix) { throw 'Corresponding SumatraPDF source archive root was not found.' }
+        foreach ($noticeFile in @('COPYING', 'COPYING.BSD', 'AUTHORS')) {
+            $entry = $sourceZip.GetEntry("$sourceRootPrefix$noticeFile")
+            if (-not $entry) { throw "SumatraPDF source archive is missing required license/attribution file $noticeFile." }
+            $targetPath = Join-Path $StageRoot "tools/SumatraPDF-$noticeFile.txt"
+            $inputStream = $entry.Open()
+            try {
+                $outputStream = [IO.File]::Create($targetPath)
+                try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $inputStream.Dispose() }
+        }
+    } finally { $sourceZip.Dispose() }
+    $sumatraSourceDestination = Join-Path $StageRoot "tools/SumatraPDF-source-$SumatraVersion.zip"
+    Copy-Item -LiteralPath (Join-Path $DownloadRoot $SumatraSourceArchiveName) -Destination $sumatraSourceDestination
+    @(
+        "SumatraPDF $SumatraVersion (x64) from official upstream release archive.",
+        "Corresponding source revision: https://github.com/sumatrapdfreader/sumatrapdf/tree/$SumatraSourceRevision",
+        'License: GNU GPL version 3; some components carry separate BSD terms.',
+        'Corresponding source archive, COPYING, COPYING.BSD, and AUTHORS are included under tools/.',
+        'PrintNest distributes SumatraPDF without modifications and does not claim ownership.'
+    ) | Set-Content -LiteralPath (Join-Path $StageRoot 'tools/SumatraPDF-NOTICE.txt') -Encoding UTF8
+} finally {
+    if (Test-Path -LiteralPath $sumatraExtractRoot) { Remove-Item -LiteralPath $sumatraExtractRoot -Recurse -Force }
+}
 
 # Include license texts for the locked production dependency tree bundled into the single app artifact.
 # In PowerShell 5.1, ConvertFrom-Json throws if an object has an empty string key (""), which npm uses for the root package.
@@ -142,18 +217,20 @@ try {
     Remove-Item Env:\PRINTNEST_AGENT_HOME -ErrorAction SilentlyContinue
 }
 
-$requiredFiles = @('PrintNestAgent.mjs', 'PrintNestRuntime.exe', 'Node-LICENSE.txt', 'config.json', 'LaunchPrintNest.vbs', 'THIRD-PARTY-NOTICES.txt')
+$requiredFiles = @('PrintNestAgent.mjs', 'PrintNestRuntime.exe', 'Node-LICENSE.txt', 'config.json', 'LaunchPrintNest.vbs', 'THIRD-PARTY-NOTICES.txt', 'tools/SumatraPDF/SumatraPDF.exe', "tools/SumatraPDF-source-$SumatraVersion.zip", 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
 foreach ($requiredFile in $requiredFiles) {
     $requiredPath = Join-Path $StageRoot $requiredFile
     if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) { throw "Required staged file is missing: $requiredFile" }
 }
+# The signed, hash-pinned official portable executable is validated above. Do not
+# invoke a printer-list command here: Sumatra's CLI may open a UI on some systems.
 if (Get-ChildItem -LiteralPath $StageRoot -Recurse -File -Filter '*.js' | Select-Object -First 1) {
     throw 'Loose JavaScript source files were found in the stage; the installer must contain only the bundled app artifact.'
 }
 
 Write-Host "Staging validation passed: $StageRoot"
 Write-Host "Node.js bundled: $runtimeVersion"
-Write-Host 'SumatraPDF bundled: no (redistribution is intentionally excluded).'
+Write-Host "SumatraPDF bundled: $SumatraVersion x64 with corresponding source and license notices."
 if ($StageOnly) { return }
 
 if (-not $InnoCompilerPath) {

@@ -122,8 +122,11 @@ export class PrintExecutionError extends Error {
 function resolveExecutable(executable, pathExists = fs.existsSync) {
   if (!executable || typeof executable !== 'string') throw new Error('SumatraPDF executable path is not configured.');
   if (path.isAbsolute(executable) || executable.includes(path.sep) || executable.includes('/')) {
-    if (!pathExists(executable)) throw new Error(`SumatraPDF was not found at "${executable}".`);
-    return executable;
+    const configuredPath = path.isAbsolute(executable)
+      ? executable
+      : path.resolve(process.env.PRINTNEST_AGENT_HOME || path.dirname(process.execPath), executable);
+    if (!pathExists(configuredPath)) throw new Error(`SumatraPDF was not found at "${configuredPath}".`);
+    return configuredPath;
   }
   if (process.platform === 'win32' && /sumatrapdf(?:\.exe)?$/i.test(executable)) {
     const execDir = path.dirname(process.execPath);

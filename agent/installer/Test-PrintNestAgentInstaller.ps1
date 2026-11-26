@@ -27,7 +27,7 @@ try {
     $installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList $arguments -Wait -PassThru
     if ($installerProcess.ExitCode -ne 0) { throw "Installer exited with code $($installerProcess.ExitCode)." }
 
-    $requiredFiles = @('PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'LaunchPrintNest.vbs', 'config.json', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt')
+    $requiredFiles = @('PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'LaunchPrintNest.vbs', 'config.json', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'tools/SumatraPDF/SumatraPDF.exe', 'tools/SumatraPDF-source-3.6.1.zip', 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
     foreach ($name in $requiredFiles) {
         if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed file is missing: $name" }
     }

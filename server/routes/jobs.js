@@ -9,6 +9,7 @@ import { store, publicOrder } from '../data/store.js';
 import { createAgentJobPayload } from '../services/fileAccess.js';
 import { localFileStorage } from '../services/storage/localFileStorage.js';
 import { calculateOrderQuote } from './orders.js';
+import { persistOrder } from '../services/orderPersistence.js';
 
 const router = express.Router();
 
@@ -122,20 +123,22 @@ router.post('/jobs', upload.array('documents', 20), async (req, res) => {
  * Legacy Pay-at-counter endpoint
  * POST /api/payment/cash
  */
-router.post('/payment/cash', (req, res) => {
-  return handleOrderSubmission(req, res, 'pay_at_counter');
+router.post('/payment/cash', async (req, res) => {
+  try { return await handleOrderSubmission(req, res, 'pay_at_counter'); }
+  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' }); }
 });
 
 /**
  * Legacy Online confirmation endpoint
  * POST /api/payment/confirm
  */
-router.post('/payment/confirm', (req, res) => {
+router.post('/payment/confirm', async (req, res) => {
   // Safe payment transition: online payments without real gateway are marked pending verification
-  return handleOrderSubmission(req, res, 'pending');
+  try { return await handleOrderSubmission(req, res, 'pending'); }
+  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' }); }
 });
 
-function handleOrderSubmission(req, res, paymentStatus) {
+async function handleOrderSubmission(req, res, paymentStatus) {
   const {
     shopId,
     shopSlug,
@@ -234,7 +237,7 @@ function handleOrderSubmission(req, res, paymentStatus) {
     created_at: new Date().toISOString()
   };
 
-  store.createOrder(newOrder);
+  await persistOrder(newOrder);
 
   // Broadcast WebSocket events to CORRECT rooms
   const io = req.app.get('io');

@@ -19,6 +19,7 @@ import { isOfficeDocument, convertOfficeDocumentToPdf } from '../services/office
 import { findCustomerSession, verifyCustomerSession, verifyShopSession } from './auth.js';
 import { prepareProductOrder } from './products.js';
 import { customerOwnsOrder, customerOrderQueryMatches } from '../services/orderAccess.js';
+import { persistOrder } from '../services/orderPersistence.js';
 
 const router = express.Router();
 
@@ -689,10 +690,7 @@ export async function handleCanonicalOrderCreation(req, res) {
       created_at: new Date().toISOString()
     };
 
-    store.createOrder(newOrder);
-    try {
-      await orderRepository.create(newOrder);
-    } catch (_) {}
+    await persistOrder(newOrder);
 
     // Create real notification for customer
     try {
@@ -1002,10 +1000,7 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       created_at: new Date().toISOString()
     };
 
-    store.createOrder(newOrder);
-    try {
-      await orderRepository.create(newOrder);
-    } catch (_) {}
+    await persistOrder(newOrder);
 
     // Create real notification for customer
     try {
@@ -1142,7 +1137,14 @@ router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, k
   if (rawPhone.length < 10) {
     return res.status(400).json({ success: false, message: 'Enter the full phone number used for this order.' });
   }
-  const order = (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id);
+  let order;
+  try {
+    order = await orderRepository.getById(id);
+  } catch (error) {
+    console.error('[Orders] Tracking access lookup failed:', error);
+    return res.status(503).json({ success: false, message: 'Order tracking is temporarily unavailable. Please try again shortly.' });
+  }
+  order = order || store.getOrderById(id);
   if (!order) {
     return res.status(404).json({ success: false, message: 'Order not found' });
   }
@@ -1163,7 +1165,13 @@ router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, k
  */
 router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
   const { id } = req.params;
-  const pgOrder = await orderRepository.getById(id).catch(() => null);
+  let pgOrder;
+  try {
+    pgOrder = await orderRepository.getById(id);
+  } catch (error) {
+    console.error('[Orders] Tracking lookup failed:', error);
+    return res.status(503).json({ success: false, message: 'Order tracking is temporarily unavailable. Please try again shortly.' });
+  }
   const memOrder = store.getOrderById(id);
   const order = pgOrder
     ? {

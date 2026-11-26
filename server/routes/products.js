@@ -4,6 +4,7 @@ import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { store, defaultStationeryProducts } from '../data/store.js';
 import { verifyShopSession } from './auth.js';
+import { persistOrder } from '../services/orderPersistence.js';
 import { 
   validateImageBuffer, 
   saveProductImage, 
@@ -185,7 +186,7 @@ router.post('/shop/:slug/quote', (req, res) => {
  * Customer Checkout for Stationery Products (Phase 3B Pickup Orders)
  * POST /api/products/shop/:slug/order
  */
-router.post('/shop/:slug/order', (req, res) => {
+router.post('/shop/:slug/order', async (req, res) => {
   const { slug } = req.params;
   const { 
     customer_name, 
@@ -255,7 +256,12 @@ router.post('/shop/:slug/order', (req, res) => {
     created_at: new Date().toISOString()
   };
 
-  store.createOrder(newOrder);
+  try {
+    await persistOrder(newOrder);
+  } catch (error) {
+    console.error('[Products] Order persistence failed:', error);
+    return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' });
+  }
 
   // Notify merchant in real-time
   const io = req.app.get ? req.app.get('io') : null;

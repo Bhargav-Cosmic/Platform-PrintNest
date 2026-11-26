@@ -31,7 +31,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename=PrintNestAgent-{#AppVersion}-x64-Setup
 SetupLogging=yes
 UninstallDisplayIcon={app}\PrintNestRuntime.exe
-Compression=lzma2/ultra64
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
@@ -98,7 +98,7 @@ begin
       '  "silentPrint": true,' + #13#10 +
       '  "autoPrint": true,' + #13#10 +
       '  "autoDeleteAfterPrint": true,' + #13#10 +
-      '  "sumatraPath": "SumatraPDF.exe",' + #13#10 +
+      '  "sumatraPath": "tools/SumatraPDF/SumatraPDF.exe",' + #13#10 +
       '  "uiPort": 4820' + #13#10 +
       '}';
     SaveStringToFile(ConfigPath, ConfigContent, False);
@@ -111,52 +111,6 @@ begin
     end;
   end;
 end;
-function SumatraFound(): Boolean;
-var
-  SearchPath: string;
-  Candidate: string;
-  StartAt: Integer;
-  EndAt: Integer;
-begin
-  Result := False;
-  Candidate := ExpandConstant('{localappdata}\Programs\PrintNest Agent\tools\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{localappdata}\SumatraPDF\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{localappdata}\Programs\SumatraPDF\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{commonpf}\SumatraPDF\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{commonpf}\PrintQR Agent\tools\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{commonpf32}\SumatraPDF\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{commonpf32}\PrintQR Agent\tools\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-  Candidate := ExpandConstant('{commonappdata}\chocolatey\bin\SumatraPDF.exe');
-  if FileExists(Candidate) then begin Result := True; exit; end;
-
-  SearchPath := GetEnv('PATH');
-  StartAt := 1;
-  while StartAt <= Length(SearchPath) do begin
-    EndAt := StartAt;
-    while (EndAt <= Length(SearchPath)) and (SearchPath[EndAt] <> ';') do EndAt := EndAt + 1;
-    Candidate := RemoveQuotes(Trim(Copy(SearchPath, StartAt, EndAt - StartAt)));
-    if (Candidate <> '') and FileExists(AddBackslash(Candidate) + 'SumatraPDF.exe') then begin
-      Result := True;
-      exit;
-    end;
-    StartAt := EndAt + 1;
-  end;
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  Result := True;
-  if not SumatraFound() then
-    MsgBox('PrintNest Agent does not include SumatraPDF. It is not installed on this computer. Printing will stay unavailable until SumatraPDF is installed from its official website: https://www.sumatrapdfreader.org/download-free-pdf-viewer', mbInformation, MB_OK);
-end;
-
 function StopPrintNestRuntime(): Boolean;
 var
   ResultCode: Integer;
