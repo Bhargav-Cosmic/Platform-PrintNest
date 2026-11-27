@@ -30,6 +30,17 @@ async function apiRequest(url, options = {}) {
   return data.data;
 }
 
+function compareAgentSemver(a = '0.0.0', b = '0.0.0') {
+  const parse = (v) => String(v || '0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 // Format relative time: "2 mins ago", "1 hr ago", "Yesterday"
 function formatRelativeTime(dateString) {
   if (!dateString) return 'Recent';
@@ -67,6 +78,10 @@ export default function AdminDashboard() {
   // Subscription Plan Modal
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
   const [activatingPlan, setActivatingPlan] = useState(false);
+
+  // Global Print Agent Update Prompt State
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(null);
+  const [triggeringGlobalUpdate, setTriggeringGlobalUpdate] = useState(false);
 
   // Pricing State
   const [pricingData, setPricingData] = useState(null);
@@ -173,6 +188,20 @@ export default function AdminDashboard() {
 
     socket.on('AGENT_STATUS_CHANGED', () => {
       fetchData();
+    });
+
+    socket.on('AGENT_UPDATE_STATUS', (updateStatus) => {
+      setOverview(prev => prev ? {
+        ...prev,
+        hardware_status: {
+          ...prev.hardware_status,
+          agent_update_status: updateStatus
+        }
+      } : prev);
+      if (updateStatus?.status === 'completed') {
+        showToast(`✅ Print Agent updated cleanly to v${updateStatus.installed_version || updateStatus.target_version || ''}`);
+        fetchData();
+      }
     });
 
     socket.on('SHOP_UPDATED', () => {
@@ -533,6 +562,39 @@ export default function AdminDashboard() {
   const shopInfo = overview?.shop_info || {};
   const hw = overview?.hardware_status || {};
   const metrics = overview?.metrics || {};
+  const latestAgentVer = hw.latest_agent_version || null;
+  const currentAgentVer = hw.agent_version || '1.0.0';
+  const agentUpdateStatus = hw.agent_update_status || null;
+  const agentUpdateInProgress = ['downloading', 'verifying', 'waiting_for_idle_queue', 'installing'].includes(agentUpdateStatus?.status);
+  const hasNewAgentRelease = Boolean(hw.agent_paired && hw.agent_connected && latestAgentVer && compareAgentSemver(latestAgentVer, currentAgentVer) > 0);
+  const isLegacyPreOta = compareAgentSemver(currentAgentVer, '1.1.0') < 0;
+  const showGlobalUpdateModal = Boolean(
+    hasNewAgentRelease &&
+    (agentUpdateInProgress || dismissedUpdateVersion !== latestAgentVer)
+  );
+
+  const handleGlobalUpdateNow = async () => {
+    setTriggeringGlobalUpdate(true);
+    try {
+      await apiRequest('/api/admin/agent/apply-update', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shop_id: currentShopId })
+      });
+      setOverview(prev => prev ? {
+        ...prev,
+        hardware_status: {
+          ...prev.hardware_status,
+          agent_update_status: { ...(prev.hardware_status?.agent_update_status || {}), status: 'downloading', progress: 0 }
+        }
+      } : prev);
+      showToast(`Starting automatic update to v${latestAgentVer}...`);
+    } catch (err) {
+      setAdminError(err.message);
+    } finally {
+      setTriggeringGlobalUpdate(false);
+    }
+  };
 
   // Smart Filtered Orders
   const filteredOrders = useMemo(() => {
@@ -615,6 +677,93 @@ export default function AdminDashboard() {
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold animate-bounce">
           <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
           <span>{successToast}</span>
+        </div>
+      )}
+
+      {/* GLOBAL AGENT UPDATE AVAILABLE MODAL (ALL REGISTERED SHOPS) */}
+      {showGlobalUpdateModal && (
+        <div className="fixed bottom-6 right-6 z-40 w-[390px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 text-slate-900">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-orange-500 to-pink-500 flex items-center justify-center text-white shadow-sm shrink-0">
+                <Printer className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">PrintNest Agent</div>
+                <h3 className="text-base font-black text-slate-900 leading-tight">
+                  {agentUpdateInProgress ? 'Updating Print Agent...' : 'Update available'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Version {latestAgentVer} is ready · you have {currentAgentVer}
+                </p>
+              </div>
+            </div>
+            {!agentUpdateInProgress && (
+              <button
+                onClick={() => setDismissedUpdateVersion(latestAgentVer)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+                title="Remind me later"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3.5 px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              {isLegacyPreOta
+                ? 'One-time v1.1.0 installer upgrades in-place (pairing kept) and unlocks 1-click updates.'
+                : 'Your pairing & printer settings stay intact. No keys to enter again.'}
+            </span>
+          </div>
+
+          {agentUpdateStatus?.error && (
+            <div className="mt-2.5 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+              {agentUpdateStatus.error}
+            </div>
+          )}
+
+          {agentUpdateInProgress ? (
+            <div className="mt-3.5 space-y-1.5">
+              <div className="flex justify-between text-xs font-bold text-slate-700">
+                <span className="capitalize">{(agentUpdateStatus?.status || 'downloading').replace(/_/g, ' ')}...</span>
+                <span>{agentUpdateStatus?.progress || 0}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-blue-600 to-violet-600 transition-all duration-300"
+                  style={{ width: `${agentUpdateStatus?.progress || 0}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="mt-4 flex items-center gap-2.5">
+              {isLegacyPreOta ? (
+                <a
+                  href="/api/agent/download"
+                  download={`PrintNestAgent-${latestAgentVer}-x64-Setup.exe`}
+                  className="flex-1 text-center py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 text-white text-xs font-black shadow-sm hover:opacity-95 transition"
+                >
+                  Download v{latestAgentVer} Setup
+                </a>
+              ) : (
+                <button
+                  onClick={handleGlobalUpdateNow}
+                  disabled={triggeringGlobalUpdate}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 text-white text-xs font-black shadow-sm hover:opacity-95 disabled:opacity-60 transition cursor-pointer"
+                >
+                  {triggeringGlobalUpdate ? 'Starting update...' : (agentUpdateStatus?.status === 'failed' ? 'Retry update' : 'Update now')}
+                </button>
+              )}
+              <button
+                onClick={() => setDismissedUpdateVersion(latestAgentVer)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
+              >
+                Later
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -780,6 +929,11 @@ export default function AdminDashboard() {
               >
                 <Zap className="w-4 h-4 shrink-0" />
                 <span>Diagnostics &amp; Console</span>
+                {hasNewAgentRelease && (
+                  <span className="ml-auto text-[10px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                    v{latestAgentVer}
+                  </span>
+                )}
               </button>
 
               <button

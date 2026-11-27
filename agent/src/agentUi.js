@@ -478,13 +478,44 @@ function renderDashboardHtml(ctx) {
       </div>
     </div>
     <div style="display: flex; align-items: center; gap: 12px;">
+      <button class="btn btn-outline" style="font-size: 11.5px; padding: 6px 12px;" onclick="checkForAgentUpdates()">Check Updates</button>
       <span class="status-badge ${isConnected ? 'status-live' : 'status-off'}" id="cloudStatusBadge">
         <span class="dot ${isConnected ? 'live' : ''}"></span>
         <span id="cloudStatusText">${isConnected ? 'Cloud Connected' : 'Disconnected from Cloud'}</span>
       </span>
-      <span style="font-size: 11.5px; color: #64748b; font-family: var(--font-mono);">${ctx.config.version}</span>
+      <span style="font-size: 11.5px; color: #64748b; font-family: var(--font-mono);">v${ctx.config.version}</span>
     </div>
   </header>
+
+  <!-- Update Available Banner / Modal Card -->
+  <div id="agentUpdateCard" style="display: none; background: #ffffff; color: #0f172a; border-radius: 16px; padding: 18px 20px; margin-bottom: 22px; box-shadow: 0 18px 40px rgba(0,0,0,0.35); border: 1px solid #e2e8f0;">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+      <div style="display: flex; align-items: center; gap: 14px;">
+        <div style="width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #f97316, #ec4899); display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff; flex-shrink: 0;">🖨️</div>
+        <div>
+          <div style="font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b;">PrintNest Agent</div>
+          <div style="font-size: 17px; font-weight: 800; color: #0f172a;" id="updateCardTitle">Update available</div>
+          <div style="font-size: 12.5px; color: #475569; margin-top: 2px;" id="updateCardSubtitle">Checking latest release...</div>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <button id="btnApplyAgentUpdate" onclick="applyAgentUpdateNow()" style="padding: 10px 20px; border-radius: 10px; border: none; background: linear-gradient(90deg, #f59e0b, #7c3aed); color: #fff; font-weight: 700; font-size: 13px; cursor: pointer;">Update now</button>
+        <button id="btnLaterAgentUpdate" onclick="dismissAgentUpdate()" style="padding: 10px 16px; border-radius: 10px; border: 1px solid #e2e8f0; background: #f8fafc; color: #334155; font-weight: 700; font-size: 13px; cursor: pointer;">Later</button>
+      </div>
+    </div>
+    <div style="margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; font-size: 12px; font-weight: 600;">
+      ✓ Your shop pairing &amp; printer settings stay intact. No keys to enter again.
+    </div>
+    <div id="updateProgressWrap" style="display: none; margin-top: 10px;">
+      <div style="display: flex; justify-content: space-between; font-size: 11.5px; color: #334155; font-weight: 700; margin-bottom: 4px;">
+        <span id="updateProgressLabel">Downloading update...</span>
+        <span id="updateProgressPct">0%</span>
+      </div>
+      <div style="height: 6px; border-radius: 99px; background: #e2e8f0; overflow: hidden;">
+        <div id="updateProgressBar" style="height: 100%; width: 0%; background: linear-gradient(90deg, #3b82f6, #7c3aed); transition: width 0.25s ease;"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Control Grid -->
   <div class="grid-main">
@@ -797,8 +828,91 @@ function renderDashboardHtml(ctx) {
       }
     }
 
-    // Auto-poll status every 4 seconds to update connection badge dynamically
-    setInterval(async () => {
+    let updateDismissedVersion = null;
+    function dismissAgentUpdate() {
+      const card = document.getElementById('agentUpdateCard');
+      if (card?.dataset?.latestVersion) {
+        updateDismissedVersion = card.dataset.latestVersion;
+      }
+      if (card) card.style.display = 'none';
+    }
+
+    function renderAgentUpdateCard(updateStatus, currentVersion) {
+      const card = document.getElementById('agentUpdateCard');
+      if (!card || !updateStatus) return;
+      const latest = updateStatus.latest_version;
+      const st = updateStatus.status || 'idle';
+      const inProgress = ['downloading', 'verifying', 'waiting_for_idle_queue', 'installing'].includes(st);
+      const showAvailable = st === 'update_available' && latest && latest !== updateDismissedVersion;
+      const showFailed = st === 'failed' && latest && latest !== updateDismissedVersion;
+      if (!inProgress && !showAvailable && !showFailed) {
+        card.style.display = 'none';
+        return;
+      }
+      card.dataset.latestVersion = latest || '';
+      card.style.display = 'block';
+      document.getElementById('updateCardTitle').textContent = inProgress
+        ? 'Updating PrintNest Agent...'
+        : (showFailed ? 'Agent update paused' : 'Update available');
+      document.getElementById('updateCardSubtitle').textContent = latest
+        ? ('Version ' + latest + ' is ready · you have ' + currentVersion + (updateStatus.error ? ' — ' + updateStatus.error : ''))
+        : (updateStatus.error || 'Checking version...');
+      const btnApply = document.getElementById('btnApplyAgentUpdate');
+      const btnLater = document.getElementById('btnLaterAgentUpdate');
+      const progWrap = document.getElementById('updateProgressWrap');
+      if (inProgress) {
+        btnApply.disabled = true;
+        btnApply.textContent = 'Updating...';
+        btnLater.style.display = 'none';
+        progWrap.style.display = 'block';
+        const pct = Number(updateStatus.progress || 0);
+        document.getElementById('updateProgressLabel').textContent = 'Status: ' + st.replace(/_/g, ' ');
+        document.getElementById('updateProgressPct').textContent = pct + '%';
+        document.getElementById('updateProgressBar').style.width = pct + '%';
+      } else {
+        btnApply.disabled = false;
+        btnApply.textContent = showFailed ? 'Retry update' : 'Update now';
+        btnLater.style.display = 'inline-block';
+        progWrap.style.display = 'none';
+      }
+    }
+
+    async function checkForAgentUpdates() {
+      try {
+        updateDismissedVersion = null;
+        const r = await fetch('/api/check-updates', { method: 'POST' });
+        const json = await r.json();
+        if (json?.data) {
+          renderAgentUpdateCard(json.data, '${ctx.config.version}');
+          if (json.data.status === 'up_to_date') {
+            alert('You are on the latest version (v${ctx.config.version}).');
+          } else if (json.data.status === 'failed') {
+            alert('Update check failed: ' + (json.data.error || 'Unable to reach update server.'));
+          }
+        }
+      } catch (err) {
+        alert('Update check error: ' + err.message);
+      }
+    }
+
+    async function applyAgentUpdateNow() {
+      try {
+        const btn = document.getElementById('btnApplyAgentUpdate');
+        if (btn) { btn.disabled = true; btn.textContent = 'Starting update...'; }
+        const r = await fetch('/api/apply-update', { method: 'POST' });
+        const json = await r.json();
+        if (!json?.success) {
+          alert(json?.message || 'Could not start update.');
+        } else if (json?.data) {
+          renderAgentUpdateCard(json.data, '${ctx.config.version}');
+        }
+      } catch (err) {
+        alert('Update error: ' + err.message);
+      }
+    }
+
+    // Auto-poll status every 3 seconds to update connection badge and updater card dynamically
+    async function pollAgentUiStatus() {
       try {
         const r = await fetch('/api/status');
         const json = await r.json();
@@ -814,9 +928,14 @@ function renderDashboardHtml(ctx) {
             badge.querySelector('.dot').className = 'dot';
             text.textContent = 'Disconnected from Cloud';
           }
+          if (json.data.update_status) {
+            renderAgentUpdateCard(json.data.update_status, json.data.version || '${ctx.config.version}');
+          }
         }
       } catch (_) {}
-    }, 4000);
+    }
+    pollAgentUiStatus();
+    setInterval(pollAgentUiStatus, 3000);
   </script>
 </body>
 </html>`;

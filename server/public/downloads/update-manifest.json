@@ -1,12 +1,11 @@
 {
   "version": "1.1.0",
   "download_url": "/api/agent/download",
-  "asset_url": "https://github.com/Bhargav-Cosmic/Platform-PrintNest/releases/download/v1.1.0/PrintNestAgent-1.1.0-x64-Setup.exe",
-  "sha256": "7fbb0ec0ba114bfee61e7f611b79ab93368a28a7834137d28868277702989886",
-  "size_bytes": 119313859,
+  "sha256": "8b3f4372944922fce835caf69d7adf3d2da12079c70a172aac9cbaee52e1fe91",
+  "size_bytes": 83304796,
   "release_notes": "PrintNest Agent v1.1.0: bundled SumatraPDF 3.6.1 auto-provisioning, 404 retry grant recovery, honest diagnostics, and signed auto-updater.",
   "minimum_supported_version": "1.0.0",
-  "signed_at": "2026-11-26T16:56:50.814Z",
+  "signed_at": "2026-11-27T04:18:27.375Z",
   "algorithm": "ed25519",
-  "signature": "Ca2P6jz26MGzV480N26yUr9a9hm+bm3C5g5HazJBIdF72G3/yiYBTMdcdRDHsPA/YxtuYUEWeb1ByQPIOosMDQ=="
+  "signature": "KUqKix8uHnF75cgj/s1iCbp38VM7caV3qsnsUUgG4eXK5GfejZKwebaIW+ljIXAR/b4Ce4TAziWDLCfVgP0nCQ=="
 }

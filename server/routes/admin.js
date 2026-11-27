@@ -131,6 +131,8 @@ router.get('/overview', (req, res) => {
   const activeQueue = allOrders.filter(o => o.status === 'queued' || o.status === 'printing');
   const metrics = summarizeShopOrders(allOrders);
 
+  const latestManifest = readSignedUpdateManifest();
+
   return res.json({
     success: true,
     data: {
@@ -147,9 +149,18 @@ router.get('/overview', (req, res) => {
       },
       hardware_status: {
         print_status: shop.agent_status.connected ? "Ready" : "Waiting for Agent",
+        agent_paired: Boolean(shop.agent_token),
         agent_connected: shop.agent_status.connected,
         agent_name: shop.agent_status.device_name || null,
-        agent_version: shop.agent_status.version,
+        agent_version: shop.agent_status.version || '1.0.0',
+        latest_agent_version: latestManifest?.version || null,
+        agent_latest_manifest: latestManifest ? {
+          version: latestManifest.version,
+          release_notes: latestManifest.release_notes || '',
+          minimum_supported_version: latestManifest.minimum_supported_version || '1.0.0',
+          signed_at: latestManifest.signed_at || null
+        } : null,
+        agent_update_status: shop.agent_status.update_status || null,
         last_seen: shop.agent_status.last_seen || null,
         ink_toner_status: shop.agent_status.ink_status,
         paper_alerts_status: shop.agent_status.paper_status,

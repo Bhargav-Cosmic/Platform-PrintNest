@@ -171,7 +171,12 @@ try {
         }
     } finally { $sourceZip.Dispose() }
     $sumatraSourceDestination = Join-Path $StageRoot "tools/SumatraPDF-source-$SumatraVersion.zip"
-    Copy-Item -LiteralPath (Join-Path $DownloadRoot $SumatraSourceArchiveName) -Destination $sumatraSourceDestination
+    # Repack the verified official source zip using Store (NoCompression) so Inno Setup's
+    # solid LZMA2 ultra64 stream compresses all source files directly under GitHub's 100 MB limit.
+    $storeExtractDir = Join-Path $sumatraExtractRoot 'source_repack'
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $DownloadRoot $SumatraSourceArchiveName), $storeExtractDir)
+    if (Test-Path -LiteralPath $sumatraSourceDestination) { Remove-Item -LiteralPath $sumatraSourceDestination -Force }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($storeExtractDir, $sumatraSourceDestination, [System.IO.Compression.CompressionLevel]::NoCompression, $false)
     @(
         "SumatraPDF $SumatraVersion (x64) from official upstream release archive.",
         "Corresponding source revision: https://github.com/sumatrapdfreader/sumatrapdf/tree/$SumatraSourceRevision",

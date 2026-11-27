@@ -470,7 +470,7 @@ function setupSocket() {
     void updater.checkForUpdates();
     updateTimer = setInterval(() => {
       void updater.checkForUpdates();
-    }, 6 * 60 * 60 * 1000);
+    }, 15 * 60 * 1000);
 
     // Flush recent logs on reconnect
     if (agentLogs.length) {
