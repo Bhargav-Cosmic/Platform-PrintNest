@@ -258,23 +258,31 @@ if ($dlg -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 
 async function restartBackgroundAgent() {
-  if (process.platform !== 'win32') return;
-  const { execFileSync } = await import('child_process');
-  const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  try {
-    // Stop other PrintNestRuntime processes (never kill self)
-    execFileSync(ps, [
-      '-NoProfile', '-NonInteractive', '-Command',
-      `Get-Process PrintNestRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${process.pid} } | Stop-Process -Force -ErrorAction SilentlyContinue`
-    ], { windowsHide: true });
-  } catch (_) {}
-
-  const launcher = path.join(__dirname, 'LaunchPrintNest.vbs');
-  if (fs.existsSync(launcher)) {
-    const wscript = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
-    const child = spawn(wscript, [launcher, 'background'], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
+  if (process.platform === 'win32') {
+    const { execFileSync } = await import('child_process');
+    const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    try {
+      // Stop existing PrintNestRuntime background instances (never kill self)
+      execFileSync(ps, [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `Get-Process PrintNestRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${process.pid} } | Stop-Process -Force -ErrorAction SilentlyContinue`
+      ], { windowsHide: true });
+    } catch (_) {}
   }
+
+  const runtimeExe = process.execPath;
+  const bundleScript = fs.existsSync(path.join(__dirname, 'PrintNestAgent.mjs'))
+    ? path.join(__dirname, 'PrintNestAgent.mjs')
+    : path.resolve(process.argv[1] || path.join(__dirname, 'agent.js'));
+
+  const child = spawn(runtimeExe, [bundleScript, '--daemon'], {
+    cwd: __dirname,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, PRINTNEST_AGENT_HOME: __dirname }
+  });
+  child.unref();
 }
 
 async function executePairingFlow({ code, serverUrl, showDialog = false, restartAgent = true }) {
@@ -406,7 +414,8 @@ if (cliMode === '--status') {
     try {
       const { execFileSync } = await import('child_process');
       const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const count = execFileSync(ps, ['-NoProfile', '-Command', `@(Get-Process PrintNestRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${process.pid} }).Count`], { encoding: 'utf8', windowsHide: true }).trim();
+      const psCmd = `@(Get-CimInstance Win32_Process -Filter "Name='PrintNestRuntime.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne ${process.pid} -and $_.CommandLine -match 'PrintNestAgent\\.mjs' -and $_.CommandLine -notmatch '--(protocol|pair|status|migrate-config|self-test|apply-update)' }).Count`;
+      const count = execFileSync(ps, ['-NoProfile', '-Command', psCmd], { encoding: 'utf8', windowsHide: true }).trim();
       isDaemonRunning = Number(count) > 0;
     } catch (_) {}
   }
@@ -778,6 +787,7 @@ function setupSocket() {
     selectedPrinterNames = Array.isArray(data.selected_printers) ? data.selected_printers : [];
     deviceTypeOverrides = data.device_types || {};
     deviceConfigs = data.device_configs || {};
+    cachedPrinters = applyDeviceTypeOverrides(cachedPrinters);
     writeRuntimeStatus({
       paired: true,
       connected: true,
@@ -809,6 +819,11 @@ function setupSocket() {
     // Flush recent logs on reconnect
     if (agentLogs.length) {
       socket.emit('agent:logs', { entries: agentLogs.slice(-25) });
+    }
+
+    // Automatically run non-printing diagnostic health probe on first connect so Backend Dispatch & Sumatra checks populate immediately
+    if (!lastDiagnostics) {
+      void runDiagnostics();
     }
 
     // Resume any unprinted jobs in the persistent queue
@@ -845,6 +860,7 @@ function setupSocket() {
     selectedPrinterNames = Array.isArray(data.printer_names) ? data.printer_names : [];
     if (data.device_types && typeof data.device_types === 'object') deviceTypeOverrides = data.device_types;
     if (data.device_configs && typeof data.device_configs === 'object') deviceConfigs = data.device_configs;
+    cachedPrinters = applyDeviceTypeOverrides(cachedPrinters);
     if (data.default_printer !== undefined) {
       config.defaultPrinter = data.default_printer;
       saveConfig();

@@ -30,16 +30,25 @@ If mode = "pair" Then
   WScript.Quit 0
 End If
 
-' Avoid starting a duplicate background process when startup entry and shortcut overlap.
+' Avoid starting a duplicate background daemon when startup entry and shortcut overlap,
+' while never confusing one-shot pairing/status helper processes for the background daemon.
 started = False
 On Error Resume Next
 Set wmi = GetObject("winmgmts:\\.\root\cimv2")
 Set procs = wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'PrintNestRuntime.exe'")
-Dim p
+Dim p, cmdLine
 For Each p In procs
-  If InStr(1, p.CommandLine, "PrintNestAgent.mjs", 1) > 0 Then
-    started = True
-    Exit For
+  cmdLine = LCase(p.CommandLine & "")
+  If InStr(1, cmdLine, "printnestagent.mjs", 1) > 0 Then
+    If InStr(1, cmdLine, "--protocol", 1) = 0 _
+       And InStr(1, cmdLine, "--pair", 1) = 0 _
+       And InStr(1, cmdLine, "--status", 1) = 0 _
+       And InStr(1, cmdLine, "--migrate-config", 1) = 0 _
+       And InStr(1, cmdLine, "--self-test", 1) = 0 _
+       And InStr(1, cmdLine, "--apply-update", 1) = 0 Then
+      started = True
+      Exit For
+    End If
   End If
 Next
 On Error GoTo 0
@@ -72,12 +81,12 @@ If mode = "dashboard" Then
 
   If Right(targetServerUrl, 1) = "/" Then targetServerUrl = Left(targetServerUrl, Len(targetServerUrl) - 1)
   If Not started Then
-    shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34), 0, False
+    shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --daemon", 0, False
   End If
-  shell.Run targetServerUrl & "/admin/login", 1, False
+  shell.Run targetServerUrl & "/login", 1, False
   WScript.Quit 0
 End If
 
 If Not started Then
-  shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34), 0, False
+  shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --daemon", 0, False
 End If

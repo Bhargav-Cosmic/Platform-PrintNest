@@ -660,7 +660,7 @@ export default function PrinterAndAgentSetup({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xl font-black tracking-widest text-blue-700">{pairingCode.code}</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-mono text-slate-500">{pairingTimeRemaining || '15:00'}</span>
+                        <span className="text-[10px] font-mono text-slate-500">{pairingTimeRemaining || '10:00'}</span>
                         <button
                           type="button"
                           onClick={handleCopyCode}
@@ -678,8 +678,8 @@ export default function PrinterAndAgentSetup({
 
                 <div className="p-3 rounded-xl bg-white border border-slate-200">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Agent Server URL (Exact Target)</span>
-                  <div className="flex items-center justify-between gap-2">
-                    <code className="text-xs font-mono font-bold text-slate-800 truncate">{agentServerUrl}</code>
+                  <div className="flex items-start justify-between gap-2">
+                    <code className="text-[11px] font-mono font-bold text-slate-800 break-all leading-snug">{agentServerUrl}</code>
                     <button
                       type="button"
                       onClick={handleCopyUrl}
