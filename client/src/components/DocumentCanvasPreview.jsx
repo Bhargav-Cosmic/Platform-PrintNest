@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
+import { computeSlotContentPlacementPt } from '../utils/printLayoutGeometry';
 
-// Ensure the PDF worker is configured properly with local worker and CDN fallback
 if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 }
 
-// Global in-memory cache of loaded PDF documents to avoid duplicate network fetches
 const pdfDocCache = new Map();
 
 async function getPdfDocument(url) {
@@ -31,20 +30,23 @@ export default function DocumentCanvasPreview({
   previewUrl,
   pageNumber = 1,
   isColor = false,
-  orientation = 'portrait',
+  slot,
+  marginPt,
+  ptToPxScale = 0.5,
   pagesPerSheet = 1,
   scaling = 'fit',
-  layoutKey = '',
+  scalePercent = 100,
   className = '',
   style = {},
-  onPageLoaded
+  onPageLoaded,
 }) {
   const canvasRef = useRef(null);
   const renderTaskRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [placementStyle, setPlacementStyle] = useState(null);
+  const [imageNaturalSize, setImageNaturalSize] = useState(null);
 
-  // Accurate file type resolution: stored PDFs are always rendered via canvas
   const isStoredPdf = Boolean(storedName && /\.pdf$/i.test(storedName));
   const isStoredImage = Boolean(storedName && /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(storedName));
   const isImageFile = isStoredPdf
@@ -54,6 +56,30 @@ export default function DocumentCanvasPreview({
   const effectiveUrl = storedName
     ? `/api/orders/preview/${storedName}`
     : previewUrl;
+
+  // Compute placement dynamically for standalone uploaded images using exact shared geometry
+  useEffect(() => {
+    if (!isImageFile || !slot || !marginPt) return;
+    const srcW = imageNaturalSize?.width || 595.28;
+    const srcH = imageNaturalSize?.height || 841.89;
+    try {
+      const placed = computeSlotContentPlacementPt(
+        srcW,
+        srcH,
+        slot,
+        marginPt,
+        scaling,
+        scalePercent,
+        pagesPerSheet
+      );
+      setPlacementStyle({
+        left: `${placed.offsetLeftPt * ptToPxScale}px`,
+        top: `${placed.offsetTopPt * ptToPxScale}px`,
+        width: `${Math.max(1, placed.drawWidthPt * ptToPxScale)}px`,
+        height: `${Math.max(1, placed.drawHeightPt * ptToPxScale)}px`,
+      });
+    } catch (_) {}
+  }, [isImageFile, imageNaturalSize, slot, marginPt, ptToPxScale, scaling, scalePercent, pagesPerSheet]);
 
   useEffect(() => {
     if (!effectiveUrl) {
@@ -68,6 +94,8 @@ export default function DocumentCanvasPreview({
       return;
     }
 
+    if (!slot || !marginPt || !ptToPxScale) return;
+
     let isMounted = true;
     setLoading(true);
     setError(null);
@@ -78,7 +106,6 @@ export default function DocumentCanvasPreview({
         try {
           pdfDoc = await getPdfDocument(effectiveUrl);
         } catch (fetchErr) {
-          // If the main document failed and we have a storedName, try extracting the single page from server
           if (storedName) {
             const singlePageUrl = `/api/orders/preview/${storedName}/page/${pageNumber}`;
             pdfDoc = await getPdfDocument(singlePageUrl);
@@ -96,52 +123,48 @@ export default function DocumentCanvasPreview({
         const canvas = canvasRef.current;
         if (!canvas) return;
 
-        const container = canvas.parentElement;
-        const rect = container ? container.getBoundingClientRect() : { width: 160, height: 226 };
-        const availableW = Math.max(40, rect.width || 160);
-        const availableH = Math.max(40, rect.height || 226);
-
-        // Get unscaled viewport
+        // Keep upright document orientation (preserve native PDF page.rotate, never tilt sideways 90deg).
         const baseRotation = ((Number(page.rotate) || 0) % 360 + 360) % 360;
-        const initialViewport = page.getViewport({ scale: 1, rotation: baseRotation });
-        const rotatedViewport = page.getViewport({ scale: 1, rotation: (baseRotation + 90) % 360 });
-        const normalScale = Math.min(availableW / initialViewport.width, availableH / initialViewport.height);
-        const rotatedScale = Math.min(availableW / rotatedViewport.width, availableH / rotatedViewport.height);
-        // Match pdfLayout.js imposition 1:1: keep 1-up upright in the chosen orientation;
-        // rotate multi-page N-up cells only when rotating gains >5% area inside the sub-cell.
-        const nupCount = Number(pagesPerSheet) || 1;
-        const shouldAutoRotate = nupCount > 1 && rotatedScale > normalScale * 1.05;
-        const rotation = shouldAutoRotate ? (baseRotation + 90) % 360 : baseRotation;
-        const scale = scaling === 'fill'
-          ? (shouldAutoRotate
-            ? Math.max(availableW / rotatedViewport.width, availableH / rotatedViewport.height)
-            : Math.max(availableW / initialViewport.width, availableH / initialViewport.height))
-          : (shouldAutoRotate ? rotatedScale : normalScale);
-        const viewport = page.getViewport({ scale: Math.max(0.2, scale), rotation });
+        const baseViewport = page.getViewport({ scale: 1, rotation: baseRotation });
 
-        // Cancel previous render if still in progress
+        // Compute EXACT placement inside this slot using the shared geometry engine (identical to pdfLayout.js!)
+        const placed = computeSlotContentPlacementPt(
+          baseViewport.width,
+          baseViewport.height,
+          slot,
+          marginPt,
+          scaling,
+          scalePercent,
+          pagesPerSheet
+        );
+
+        const drawWidthPx = Math.max(4, placed.drawWidthPt * ptToPxScale);
+        const drawHeightPx = Math.max(4, placed.drawHeightPt * ptToPxScale);
+        const pdfScale = drawWidthPx / baseViewport.width;
+        const dpr = Math.min(2.5, Math.max(1.5, window.devicePixelRatio || 1.5));
+        const renderViewport = page.getViewport({ scale: Math.max(0.1, pdfScale * dpr), rotation: baseRotation });
+
         if (renderTaskRef.current) {
           try {
             renderTaskRef.current.cancel();
           } catch (_) {}
         }
 
-        const dpr = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        canvas.width = Math.max(1, Math.floor(renderViewport.width));
+        canvas.height = Math.max(1, Math.floor(renderViewport.height));
+        canvas.style.width = `${Math.round(drawWidthPx)}px`;
+        canvas.style.height = `${Math.round(drawHeightPx)}px`;
+        canvas.style.position = 'absolute';
+        canvas.style.left = `${Math.round(placed.offsetLeftPt * ptToPxScale)}px`;
+        canvas.style.top = `${Math.round(placed.offsetTopPt * ptToPxScale)}px`;
 
         const ctx = canvas.getContext('2d');
-        ctx.setTransform(1, 0, 0, 1, 0, 0); // Reset transform
-        ctx.scale(dpr, dpr);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-        const renderContext = {
+        const task = page.render({
           canvasContext: ctx,
-          viewport: viewport,
-        };
-
-        const task = page.render(renderContext);
+          viewport: renderViewport,
+        });
         renderTaskRef.current = task;
 
         await task.promise;
@@ -150,9 +173,7 @@ export default function DocumentCanvasPreview({
           if (onPageLoaded) onPageLoaded({ pageNumber: targetPage, totalPages });
         }
       } catch (err) {
-        if (err?.name === 'RenderingCancelledException') {
-          return;
-        }
+        if (err?.name === 'RenderingCancelledException') return;
         console.warn('[DocumentCanvasPreview] Render note:', err.message);
         if (isMounted) {
           setError(err.message || 'Render error');
@@ -171,9 +192,25 @@ export default function DocumentCanvasPreview({
         } catch (_) {}
       }
     };
-  }, [effectiveUrl, pageNumber, isImageFile, orientation, pagesPerSheet, scaling, layoutKey]);
+  }, [
+    effectiveUrl,
+    storedName,
+    pageNumber,
+    isImageFile,
+    slot?.slotIndex,
+    slot?.widthPt,
+    slot?.heightPt,
+    marginPt?.left,
+    marginPt?.right,
+    marginPt?.top,
+    marginPt?.bottom,
+    ptToPxScale,
+    pagesPerSheet,
+    scaling,
+    scalePercent,
+  ]);
 
-  const grayscaleFilter = !isColor ? 'grayscale(100%) contrast(1.1)' : 'none';
+  const grayscaleFilter = !isColor ? 'grayscale(100%) contrast(1.06)' : 'none';
 
   if (!effectiveUrl) {
     return (
@@ -186,15 +223,20 @@ export default function DocumentCanvasPreview({
   if (isImageFile) {
     return (
       <div
-        className={`relative flex items-center justify-center overflow-hidden w-full h-full ${className}`}
+        className={`relative overflow-hidden w-full h-full ${className}`}
         style={{ ...style, filter: grayscaleFilter }}
       >
         <img
           src={effectiveUrl}
           alt={`Page ${pageNumber}`}
-          className="max-w-full max-h-full object-contain pointer-events-none select-none"
+          className="absolute object-contain pointer-events-none select-none"
+          style={placementStyle || { inset: 0, width: '100%', height: '100%' }}
           loading="lazy"
-          onLoad={() => {
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth && img.naturalHeight) {
+              setImageNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+            }
             setLoading(false);
             if (onPageLoaded) onPageLoaded({ pageNumber: 1, totalPages: 1 });
           }}
@@ -209,25 +251,24 @@ export default function DocumentCanvasPreview({
 
   return (
     <div
-      className={`relative flex items-center justify-center overflow-hidden w-full h-full ${className}`}
+      className={`relative overflow-hidden w-full h-full ${className}`}
       style={{ ...style, filter: grayscaleFilter }}
     >
       {loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 z-10 animate-pulse">
-          <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-1"></div>
-          <span className="text-[9px] font-mono text-slate-400">Loading page {pageNumber}...</span>
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 z-10">
+          <div className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-1" />
+          <span className="text-[9px] font-mono text-slate-400">P.{pageNumber}</span>
         </div>
       )}
 
       {error ? (
-        <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400 text-xs">
-          <span className="text-base mb-1">📄</span>
-          <span className="text-[10px] text-slate-500 font-medium">Page {pageNumber}</span>
+        <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center text-slate-400 text-xs">
+          <span className="text-[10px] text-slate-500 font-semibold font-mono">Page {pageNumber}</span>
         </div>
       ) : (
         <canvas
           ref={canvasRef}
-          className="shadow-2xs rounded-xs pointer-events-none select-none max-w-full max-h-full"
+          className="pointer-events-none select-none block"
         />
       )}
     </div>

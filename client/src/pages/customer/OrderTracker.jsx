@@ -4,10 +4,11 @@ import io from 'socket.io-client';
 import confetti from 'canvas-confetti';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { 
   Printer, CheckCircle2, Clock, MapPin, Phone, 
   ArrowLeft, ShieldCheck, Zap, AlertCircle, FileText, Download,
-  CreditCard, RefreshCw, KeyRound
+  CreditCard, RefreshCw, KeyRound, Copy, Check
 } from 'lucide-react';
 
 export default function OrderTracker() {
@@ -24,6 +25,7 @@ export default function OrderTracker() {
   const [phoneInput, setPhoneInput] = useState('');
   const [verifyError, setVerifyError] = useState('');
   const [verifyingPhone, setVerifyingPhone] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
 
   const initialToken = searchParams.get('token')
     || location.state?.trackingToken
@@ -103,8 +105,13 @@ export default function OrderTracker() {
 
   useEffect(() => {
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then(r => r.json())
-      .then(d => d.success && setShop(d.data));
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const ct = r.headers.get('content-type') || '';
+        return ct.includes('application/json') ? r.json() : null;
+      })
+      .then(d => d?.success && setShop(d.data))
+      .catch(() => {});
 
     async function fetchOrder() {
       try {
@@ -208,8 +215,8 @@ export default function OrderTracker() {
             } catch (_) {}
           }}
         />
-        <div className="flex-1 flex items-center justify-center p-4">
-          <div className="brand-card p-6 sm:p-8 rounded-2xl max-w-sm w-full text-center bg-white space-y-4">
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="pn-sheet p-6 sm:p-8 rounded-3xl max-w-sm w-full text-center space-y-4">
             {accessState === 'auth_required' ? (
               <>
                 <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
@@ -269,7 +276,7 @@ export default function OrderTracker() {
               </>
             )}
           </div>
-        </div>
+        </main>
       </div>
     );
   }
@@ -314,23 +321,27 @@ export default function OrderTracker() {
   const currentIdx = getCurrentStepIndex();
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900 pb-20">
+    <div className="customer-page pn-canvas min-h-screen flex flex-col text-slate-900 pb-24">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
 
-      <main className="max-w-md w-full mx-auto px-4 pt-6 space-y-5 flex-1">
-        <Link to={`/shop/${shopSlug}`} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600">
-          <ArrowLeft className="w-4 h-4" />
-          Back to Shop
-        </Link>
+      <main className="max-w-lg w-full mx-auto px-4 pt-5 sm:pt-7 space-y-4 flex-1">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <Link to={`/shop/${shopSlug}`} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600 w-fit">
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to shop</span>
+          </Link>
+        </div>
 
-        {/* Animated Status Card */}
-        <div className="brand-card p-6 sm:p-8 text-center shadow-brand relative overflow-hidden bg-white">
-          <div className="relative w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3 shadow-brand">
+        <CustomerOrderSteps currentStep={4} />
+
+        {/* Live Counter Print Timeline Card */}
+        <div className="pn-sheet pn-enter rounded-3xl p-6 sm:p-7 text-center relative overflow-hidden">
+          <div className="relative w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center mx-auto mb-3.5">
             {(order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued')) && (
-              <span className="absolute inset-0 rounded-2xl bg-blue-400/25 animate-ping" />
+              <span className="absolute inset-0 rounded-2xl bg-blue-400/20 animate-ping" />
             )}
             {order.status === 'ready' || order.status === 'completed' ? (
-              <CheckCircle2 className="w-9 h-9 text-emerald-600 animate-bounce relative z-10" />
+              <CheckCircle2 className="w-9 h-9 text-emerald-600 pn-pop relative z-10" />
             ) : order.status === 'printing' ? (
               <Printer className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : !isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' ? (
@@ -364,24 +375,24 @@ export default function OrderTracker() {
           </p>
 
           {/* Animated Stepper Progress */}
-          <div className="mt-8 pt-6 border-t border-slate-100 space-y-4 text-left">
+          <div className="mt-7 pt-6 border-t border-slate-100 space-y-4 text-left">
             {steps.map((st, idx) => {
               const isPast = idx < currentIdx || (idx === steps.length - 1 && (order.status === 'ready' || order.status === 'completed'));
               const isCurrent = idx === currentIdx && !(idx === steps.length - 1 && (order.status === 'ready' || order.status === 'completed'));
               return (
-                <div key={st.key} className={`flex items-start gap-3.5 transition-all duration-500 ${isCurrent ? 'translate-x-0.5' : ''}`}>
+                <div key={st.key} className={`flex items-start gap-3.5 transition-all duration-300 ${isCurrent ? 'translate-x-0.5' : ''}`}>
                   <div className="flex flex-col items-center">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black transition-all duration-500 ${
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black transition-all duration-300 ${
                       isPast
                         ? 'bg-emerald-600 text-white shadow-sm'
                         : isCurrent
-                        ? 'bg-blue-600 text-white shadow-brand ring-4 ring-blue-100 animate-pulse'
+                        ? 'bg-blue-600 text-white shadow-sm ring-4 ring-blue-100 animate-pulse'
                         : 'bg-slate-100 text-slate-500'
                     }`}>
                       {isPast ? '✓' : idx + 1}
                     </div>
                     {idx < steps.length - 1 && (
-                      <div className={`w-0.5 h-6 transition-all duration-500 ${isPast ? 'bg-emerald-500' : isCurrent ? 'bg-blue-400 animate-pulse' : 'bg-slate-200'}`}></div>
+                      <div className={`w-0.5 h-6 transition-all duration-300 ${isPast ? 'bg-emerald-500' : isCurrent ? 'bg-blue-400 animate-pulse' : 'bg-slate-200'}`}></div>
                     )}
                   </div>
                   <div className="pt-0.5">
@@ -398,75 +409,88 @@ export default function OrderTracker() {
 
         {/* Payment Verification Pending Notice */}
         {order.payment?.status === 'pending' && (
-          <div className="brand-card p-5 bg-amber-50/70 border border-amber-200 space-y-3">
+          <div className="pn-sheet rounded-2xl p-5 bg-amber-50/80 border-amber-200 space-y-3">
             <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                 <Clock className="w-4 h-4 animate-spin" />
               </div>
               <div className="flex-1">
-                <h4 className="text-xs font-bold text-amber-900">Payment Verification Pending at Counter</h4>
-                <p className="text-xs text-amber-700 mt-0.5 leading-relaxed">
-                  Your UPI / Online payment reference has been recorded. Please show the transaction receipt to the shop counter, or the shopkeeper will verify it to dispatch your print job.
+                <h4 className="text-xs font-bold text-amber-900">Waiting for Payment Confirmation</h4>
+                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                  We are waiting for Razorpay confirmation or counter staff verification. Your print job starts automatically once paid.
                 </p>
               </div>
             </div>
 
-            <div className="pt-2 border-t border-amber-200/60 flex items-center justify-between">
-              <span className="text-[11px] font-mono text-amber-800 font-semibold">
-                Amount Due: ₹{order.pricing_breakdown?.total_amount}
-              </span>
-              <button
-                type="button"
-                onClick={handleSimulatePayment}
-                disabled={simulating}
-                className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {simulating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
-                [DEV ONLY] Simulate Payment Verification
-              </button>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="pt-2 border-t border-amber-200/60 flex items-center justify-between">
+                <span className="text-[11px] font-mono text-amber-800 font-semibold">
+                  Amount Due: ₹{order.pricing_breakdown?.total_amount}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSimulatePayment}
+                  disabled={simulating}
+                  className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {simulating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+                  [DEV ONLY] Simulate Payment Verification
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {/* Pay at Counter Notice */}
         {order.payment?.status === 'pay_at_counter' && (
-          <div className="brand-card p-5 bg-blue-50/70 border border-blue-200 space-y-3">
+          <div className="pn-sheet rounded-2xl p-5 bg-blue-50/70 border-blue-200 space-y-3">
             <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
                 <CreditCard className="w-4 h-4" />
               </div>
               <div className="flex-1">
                 <h4 className="text-xs font-bold text-blue-900">Cash Payment at Counter</h4>
-                <p className="text-xs text-blue-700 mt-0.5 leading-relaxed">
-                  Please visit the cash desk at <span className="font-bold">{order.shop_name}</span>. Provide your Order ID <span className="font-mono font-bold">#{order.id}</span> and pay <span className="font-bold">₹{order.pricing_breakdown?.total_amount}</span> to start printing.
+                <p className="text-xs text-blue-800 mt-0.5 leading-relaxed">
+                  Visit the counter at <span className="font-bold">{order.shop_name}</span>, share Order ID <span className="font-mono font-bold">#{order.id}</span>, and pay <span className="font-bold">₹{order.pricing_breakdown?.total_amount}</span> to release your print job.
                 </p>
               </div>
             </div>
 
-            <div className="pt-2 border-t border-blue-200/60 flex items-center justify-between">
-              <span className="text-[11px] font-mono text-blue-800 font-semibold">
-                Collect at Desk: ₹{order.pricing_breakdown?.total_amount}
-              </span>
-              <button
-                type="button"
-                onClick={handleSimulatePayment}
-                disabled={simulating}
-                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {simulating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
-                [DEV ONLY] Simulate Payment Verification
-              </button>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="pt-2 border-t border-blue-200/60 flex items-center justify-between">
+                <span className="text-[11px] font-mono text-blue-800 font-semibold">
+                  Collect at Desk: ₹{order.pricing_breakdown?.total_amount}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSimulatePayment}
+                  disabled={simulating}
+                  className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {simulating ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+                  [DEV ONLY] Simulate Payment Verification
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {/* Order Details Card */}
-        <div className="brand-card p-5 space-y-3 bg-white">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-            <h4 className="text-xs font-bold text-slate-900">Order Summary</h4>
-            <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-              #{order.id}
-            </span>
+        <div className="pn-sheet rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+            <h4 className="text-xs font-extrabold text-slate-900">Order Summary</h4>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(order.id);
+                setCopiedId(true);
+                setTimeout(() => setCopiedId(false), 2000);
+              }}
+              className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200 hover:bg-blue-100 transition"
+            >
+              <span>#{order.id}</span>
+              {copiedId ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+            </button>
           </div>
           
           <div className="text-xs space-y-2 font-mono text-slate-800">

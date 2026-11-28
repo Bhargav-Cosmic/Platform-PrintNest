@@ -1,7 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft, ArrowRight, UploadCloud, FileText, Presentation, Table, Image as ImageIcon,
+  File as FileIcon, Trash2, AlertCircle, Clock, ShieldCheck, X, Camera, CheckCircle2,
+  Phone, Copy, Check, ExternalLink
+} from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { createDefaultSettings, formatFileSize, getFileName } from '../../utils/order';
 
 const MAX_FILES = 50;
@@ -16,32 +22,57 @@ const ALLOWED_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'
 ]);
 
+function WhatsAppLogo({ className = 'w-5 h-5' }) {
+  return (
+    <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
+      <circle cx="16" cy="16" r="16" fill="#25D366" />
+      <path
+        d="M23.2 8.75A10.1 10.1 0 0 0 7.36 20.92L6 26l5.21-1.36A10.08 10.08 0 0 0 26 15.88a10.02 10.02 0 0 0-2.8-7.13Zm-7.2 15.5a8.38 8.38 0 0 1-4.27-1.17l-.31-.18-3.09.81.83-3.01-.2-.31a8.41 8.41 0 1 1 7.04 3.86Zm4.62-6.29c-.25-.13-1.5-.74-1.73-.82-.23-.09-.4-.13-.57.12-.17.26-.65.82-.8.99-.15.17-.29.19-.54.06-.25-.13-1.07-.4-2.04-1.26-.75-.67-1.26-1.5-1.41-1.75-.15-.26-.02-.4.11-.52.12-.12.25-.3.38-.44.13-.15.17-.26.25-.43.09-.17.04-.32-.02-.45-.06-.12-.57-1.38-.78-1.89-.21-.5-.42-.43-.57-.44h-.49c-.17 0-.45.06-.68.32-.23.26-.89.87-.89 2.13s.91 2.47 1.04 2.64c.13.17 1.79 2.74 4.35 3.84.61.26 1.08.42 1.45.54.61.19 1.16.17 1.6.1.49-.07 1.5-.61 1.71-1.2.21-.59.21-1.1.15-1.2-.06-.1-.23-.17-.49-.3Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+}
+
 function createFileId(file) {
   return `${file.name}-${file.size}-${file.lastModified}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 export default function UploadPage() {
   const { shopSlug } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
+  const initialTab = searchParams.get('tab') === 'whatsapp' ? 'whatsapp' : 'upload';
+  const isScanMode = searchParams.get('scan') === '1';
+
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [shop, setShop] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [files, setFiles] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [copiedPhone, setCopiedPhone] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(searchParams.get('tab') === 'whatsapp' ? 'whatsapp' : 'upload');
+  }, [searchParams]);
 
   useEffect(() => {
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then((res) => res.json())
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then((data) => {
-        if (data.success) setShop(data.data);
+        if (data?.success) setShop(data.data);
       })
       .catch(console.error);
   }, [shopSlug]);
 
-  // Clean up object URLs on unmount
   useEffect(() => {
     return () => {
       files.forEach((f) => {
@@ -51,22 +82,23 @@ export default function UploadPage() {
   }, []);
 
   const cleanWhatsapp = (shop?.phone || '').replace(/[^0-9]/g, '');
-  const whatsappUrl = cleanWhatsapp
-    ? `https://wa.me/${cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp}?text=Hi%20${encodeURIComponent(shop?.name || 'Smart Printing')}`
+  const formattedWaPhone = cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp;
+  const whatsappUrl = formattedWaPhone
+    ? `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent(
+        `Hi ${shop?.name || 'Smart Printing'}, I am sending documents for printing.`
+      )}`
     : null;
 
   const processSelectedFiles = (selectedFiles) => {
     if (!selectedFiles || selectedFiles.length === 0) return;
     setErrorMessage('');
 
-    // Check file size
     const oversizedFiles = selectedFiles.filter((file) => file.size > MAX_FILE_SIZE);
     if (oversizedFiles.length > 0) {
       setErrorMessage(`These files exceed the 500 MB limit: ${oversizedFiles.map((f) => f.name).join(', ')}`);
       return;
     }
 
-    // Check supported formats
     const unsupportedFiles = selectedFiles.filter((file) => {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
       return !ALLOWED_EXTENSIONS.has(ext);
@@ -94,7 +126,7 @@ export default function UploadPage() {
       ...acceptedFiles.map((file) => ({
         id: createFileId(file),
         originalName: file.name,
-        fileInstance: file, // Keep file for formData upload
+        fileInstance: file,
         size: file.size,
         mimeType: file.type || 'application/octet-stream',
         preview: file.type?.startsWith('image/') ? URL.createObjectURL(file) : null,
@@ -107,7 +139,6 @@ export default function UploadPage() {
   const handleFileChange = (event) => {
     const selectedFiles = Array.from(event.target.files || []);
     processSelectedFiles(selectedFiles);
-    // Reset input value so selecting the same file triggers change
     if (event.target) event.target.value = '';
   };
 
@@ -135,9 +166,13 @@ export default function UploadPage() {
   const openFileDialog = (e) => {
     e?.stopPropagation();
     if (isUploading) return;
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
+    fileInputRef.current?.click();
+  };
+
+  const openCameraDialog = (e) => {
+    e?.stopPropagation();
+    if (isUploading) return;
+    cameraInputRef.current?.click();
   };
 
   const removeFile = (id) => {
@@ -146,6 +181,15 @@ export default function UploadPage() {
       if (removed?.preview) URL.revokeObjectURL(removed.preview);
       return previousFiles.filter((file) => file.id !== id);
     });
+  };
+
+  const handleCopyPhone = async () => {
+    if (!shop?.phone) return;
+    try {
+      await navigator.clipboard.writeText(shop.phone);
+      setCopiedPhone(true);
+      setTimeout(() => setCopiedPhone(false), 1800);
+    } catch (_) {}
   };
 
   const handleContinue = async () => {
@@ -183,7 +227,6 @@ export default function UploadPage() {
         throw new Error(data.message || 'Upload processing failed.');
       }
 
-      // Prepare serializable files for React Router history state (NO raw DOM File objects)
       const processedFiles = data.files.map((serverFile, index) => ({
         id: serverFile.storedName || files[index]?.id,
         storedName: serverFile.storedName,
@@ -211,256 +254,384 @@ export default function UploadPage() {
     }
   };
 
-  const getFormatBadge = (name = '') => {
+  const getFormatMeta = (name = '') => {
     const ext = (name.split('.').pop() || '').toLowerCase();
-    if (['pdf'].includes(ext)) return { label: 'PDF', color: '#ef4444', bg: '#fef2f2' };
-    if (['doc', 'docx', 'dot', 'dotx', 'odt'].includes(ext)) return { label: 'DOC', color: '#2563eb', bg: '#eff6ff' };
-    if (['ppt', 'pptx', 'pps', 'ppsx', 'odp'].includes(ext)) return { label: 'PPT', color: '#f97316', bg: '#fff7ed' };
-    if (['xls', 'xlsx', 'xlsm', 'csv', 'ods'].includes(ext)) return { label: 'XLS', color: '#10b981', bg: '#ecfdf5' };
-    if (['jpg', 'jpeg', 'png', 'webp'].includes(ext)) return { label: 'IMG', color: '#8b5cf6', bg: '#f5f3ff' };
-    return { label: 'FILE', color: '#64748b', bg: '#f8fafc' };
+    if (['pdf'].includes(ext)) return { label: 'PDF', cls: 'bg-rose-50 text-rose-700 border-rose-200', Icon: FileText };
+    if (['doc', 'docx', 'dot', 'dotx', 'docm', 'odt', 'rtf'].includes(ext)) return { label: 'DOC', cls: 'bg-blue-50 text-blue-700 border-blue-200', Icon: FileText };
+    if (['ppt', 'pptx', 'pptm', 'pot', 'potx', 'pps', 'ppsx', 'odp'].includes(ext)) return { label: 'PPT', cls: 'bg-orange-50 text-orange-700 border-orange-200', Icon: Presentation };
+    if (['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods', 'csv'].includes(ext)) return { label: 'XLS', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', Icon: Table };
+    if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'].includes(ext)) return { label: 'IMG', cls: 'bg-violet-50 text-violet-700 border-violet-200', Icon: ImageIcon };
+    return { label: ext.toUpperCase().slice(0, 4) || 'FILE', cls: 'bg-slate-100 text-slate-700 border-slate-200', Icon: FileIcon };
   };
 
   return (
-    <div className="upload-page modern-upload-page pb-24 md:pb-12 bg-slate-50 min-h-screen">
+    <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen text-slate-800">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
-      <main className="upload-container modern-upload-container max-w-2xl mx-auto px-4 pt-6">
-        {/* Top Stepper Nav */}
-        <div className="upload-top-nav flex items-center justify-between mb-4">
+      <main className="max-w-2xl mx-auto px-3 sm:px-4 pt-3 sm:pt-6 space-y-3 sm:space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
           <button
-            className="back-button modern-back-btn inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600"
             type="button"
             disabled={isUploading}
             onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}`)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600 w-fit"
           >
-            ← Back to Shop
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to shop</span>
           </button>
-
-          <div className="modern-stepper flex items-center gap-1.5 text-xs font-bold">
-            <span className="step-badge active px-2.5 py-1 rounded-full bg-blue-600 text-white shadow-sm">
-              Step 1: Upload
-            </span>
-            <span className="text-slate-300">›</span>
-            <span className="step-badge px-2.5 py-1 rounded-full bg-slate-100 text-slate-500">
-              Step 2: Settings
-            </span>
-            <span className="text-slate-300">›</span>
-            <span className="step-badge px-2.5 py-1 rounded-full bg-slate-100 text-slate-500">
-              Step 3: Pay &amp; Print
-            </span>
+          <div className="sm:flex-1 sm:max-w-[440px]">
+            <CustomerOrderSteps currentStep={1} />
           </div>
         </div>
 
-        <div className="upload-content modern-upload-card brand-card bg-white border border-slate-200/90 rounded-3xl p-6 md:p-8 shadow-sm">
-          <div className="upload-card-header text-center mb-6">
-            <h1 className="modern-page-title text-2xl md:text-3xl font-black text-slate-900 tracking-tight">
-              Upload Documents
-            </h1>
-            <p className="modern-page-subtitle text-xs md:text-sm text-slate-500 mt-1 max-w-md mx-auto">
-              Select or drop your files below. We'll count printable pages and let you configure print options next.
-            </p>
-          </div>
+        {/* Clean Segmented Tab Switcher: Upload Document | WhatsApp */}
+        <div
+          role="tablist"
+          aria-label="Choose how to send documents"
+          className="grid grid-cols-2 p-1 rounded-2xl bg-white border border-slate-200/90 shadow-xs gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'upload'}
+            onClick={() => setActiveTab('upload')}
+            className={`flex items-center justify-center gap-2 py-2 sm:py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+              activeTab === 'upload'
+                ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <UploadCloud className={`w-4 h-4 shrink-0 ${activeTab === 'upload' ? 'text-white' : 'text-blue-600'}`} />
+            <span className="truncate">Upload Document</span>
+          </button>
 
-          {shop?.availability && (!shop.availability.open || !shop.availability.accepting_orders) && (
-            <div className="mb-5 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-3">
-              <span className="text-lg">🕒</span>
-              <div>
-                <strong>{shop.availability.status_banner}</strong>
-                <p className="text-[11px] text-amber-700 mt-0.5">
-                  {shop.availability.hours_today ? `Today's hours: ${shop.availability.hours_today}. ` : ''}
-                  You can prepare documents and customize settings; the shop will print them upon opening.
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'whatsapp'}
+            onClick={() => setActiveTab('whatsapp')}
+            className={`flex items-center justify-center gap-2 py-2 sm:py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${
+              activeTab === 'whatsapp'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-700 hover:text-emerald-800 hover:bg-emerald-50/70'
+            }`}
+          >
+            <WhatsAppLogo className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+            <span className="truncate">WhatsApp</span>
+          </button>
+        </div>
+
+        {activeTab === 'upload' ? (
+          <section className="pn-sheet pn-enter rounded-2xl sm:rounded-3xl p-4 sm:p-7 space-y-3.5 sm:space-y-5">
+            {/* Header Row with clean Document-Cloud illustration badge */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                  {isScanMode ? 'Scan or Upload Photos' : 'Upload Documents'}
+                </h1>
+                <p className="text-[11px] sm:text-sm text-slate-500 max-w-md">
+                  Select or drop your files below. We&apos;ll count printable pages and let you configure print options next.
                 </p>
               </div>
+              <div className="hidden sm:flex w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-200/80 items-center justify-center text-blue-600 shrink-0 shadow-2xs">
+                {isScanMode ? <Camera className="w-6 h-6" /> : <UploadCloud className="w-6 h-6" />}
+              </div>
             </div>
-          )}
 
-          {errorMessage && (
-            <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 flex items-center justify-between">
-              <span>⚠️ {errorMessage}</span>
-              <button type="button" onClick={() => setErrorMessage('')} className="text-red-500 hover:text-red-800 ml-2">×</button>
-            </div>
-          )}
+            {shop?.availability && (!shop.availability.open || !shop.availability.accepting_orders) && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-3">
+                <Clock className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+                <div>
+                  <strong className="font-bold">{shop.availability.status_banner}</strong>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    {shop.availability.hours_today ? `Today's hours: ${shop.availability.hours_today}. ` : ''}
+                    You can prepare files and place orders now; printing begins as soon as the counter opens.
+                  </p>
+                </div>
+              </div>
+            )}
 
-          {/* Interactive Drag & Drop Upload Zone (Using robust DIV with onClick, NOT label) */}
-          <div
-            className={`modern-dropzone cursor-pointer select-none ${isDragging ? 'drag-over' : ''} ${isUploading ? 'uploading opacity-60 pointer-events-none' : ''}`}
-            onClick={openFileDialog}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                openFileDialog();
-              }
-            }}
-          >
-            <div className="dropzone-inner text-center pointer-events-none">
-              <div className="dropzone-icon-circle mb-3 mx-auto">
-                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="17 8 12 3 7 8" />
-                  <line x1="12" y1="3" x2="12" y2="15" />
-                </svg>
+            {errorMessage && (
+              <div role="alert" className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setErrorMessage('')}
+                  className="p-1 text-red-500 hover:text-red-800 rounded-lg hover:bg-red-100"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Pure File Dropzone (No WhatsApp inside normal Upload tab) */}
+            <div
+              onClick={openFileDialog}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openFileDialog();
+                }
+              }}
+              className={`relative rounded-2xl border-2 border-dashed px-4 py-5 sm:py-9 text-center cursor-pointer select-none transition-all duration-200 ${
+                isDragging
+                  ? 'border-blue-600 bg-blue-50/70'
+                  : 'border-blue-200 bg-blue-50/35 hover:border-blue-500 hover:bg-blue-50/60'
+              } ${isUploading ? 'opacity-60 pointer-events-none' : ''}`}
+            >
+              <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl bg-white border border-blue-200 shadow-xs text-blue-600 flex items-center justify-center mx-auto mb-2.5 sm:mb-3.5">
+                {isScanMode ? <Camera className="w-5 h-5 sm:w-7 sm:h-7" /> : <UploadCloud className="w-5 h-5 sm:w-7 sm:h-7" />}
               </div>
 
-              <h3 className="dropzone-title text-base font-extrabold text-slate-900 mb-2">
-                {isDragging ? 'Drop files here to upload' : 'Click to browse or drag & drop files'}
-              </h3>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                {isDragging ? 'Release files to add them' : 'Click to browse or drag & drop files'}
+              </h2>
 
-              <div className="supported-formats-pills flex items-center justify-center gap-1.5 flex-wrap mb-2">
-                <span className="format-tag pdf">PDF</span>
-                <span className="format-tag word">Word (DOC/DOCX)</span>
-                <span className="format-tag ppt">PowerPoint (PPT/PPTX)</span>
-                <span className="format-tag excel">Excel (XLS/XLSX)</span>
-                <span className="format-tag img">JPG &amp; PNG</span>
+              <div className="flex items-center justify-center gap-1.5 flex-wrap mt-2.5 mb-2">
+                {[
+                  ['PDF', 'bg-rose-50 text-rose-700 border-rose-200'],
+                  ['Word (DOC/DOCX)', 'bg-blue-50 text-blue-700 border-blue-200'],
+                  ['PowerPoint (PPT/PPTX)', 'bg-orange-50 text-orange-700 border-orange-200'],
+                  ['Excel (XLS/XLSX)', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
+                  ['JPG & PNG', 'bg-violet-50 text-violet-700 border-violet-200']
+                ].map(([label, cls]) => (
+                  <span key={label} className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold border ${cls}`}>
+                    {label}
+                  </span>
+                ))}
               </div>
 
-              <p className="dropzone-limits text-xs text-slate-400">
+              {isScanMode && (
+                <div className="mb-3">
+                  <button
+                    type="button"
+                    onClick={openCameraDialog}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-extrabold shadow-xs hover:bg-blue-700 transition"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Open Camera / Snap Page</span>
+                  </button>
+                </div>
+              )}
+
+              <p className="text-xs text-slate-500">
                 Up to {MAX_FILES} files · Maximum 500 MB per file
               </p>
             </div>
-          </div>
 
-          {/* Hidden file input placed outside dropzone to eliminate click event bubbling, without the heavy Windows Custom Files filter */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            disabled={isUploading}
-            onChange={handleFileChange}
-            onClick={(e) => e.stopPropagation()}
-            style={{ display: 'none' }}
-          />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              disabled={isUploading}
+              onChange={handleFileChange}
+              onClick={(e) => e.stopPropagation()}
+              style={{ display: 'none' }}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              multiple
+              disabled={isUploading}
+              onChange={handleFileChange}
+              onClick={(e) => e.stopPropagation()}
+              style={{ display: 'none' }}
+            />
 
-          {/* WhatsApp Direct Upload Alternative Box */}
-          {whatsappUrl && (
-            <div className="modern-whatsapp-box mt-4">
-              <div className="wa-box-content">
-                <div className="wa-icon-wrap text-2xl">
-                  💬
+            {files.length > 0 && (
+              <section className="space-y-3 pt-1" aria-live="polite">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Selected files ({files.length})
+                    </h3>
+                    <span className="text-xs text-slate-500 font-mono tabular-nums">
+                      {formatFileSize(files.reduce((acc, f) => acc + (f.size || 0), 0))} total
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => {
+                      if (window.confirm('Remove all selected files?')) {
+                        files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+                        setFiles([]);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:bg-red-50 px-2.5 py-1.5 rounded-xl transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear all</span>
+                  </button>
                 </div>
-                <div className="wa-text-wrap">
-                  <h4 className="text-xs font-bold text-emerald-900">Prefer WhatsApp?</h4>
-                  <p className="text-[11px] text-emerald-700">Send files to {shop?.name || 'the shop'}'s official WhatsApp for instant print queuing.</p>
-                </div>
-              </div>
-              <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="wa-upload-action-btn text-xs font-extrabold"
-              >
-                Open WhatsApp
-              </a>
-            </div>
-          )}
 
-          {/* Selected Files List */}
-          {files.length > 0 && (
-            <section className="modern-file-list mt-6" aria-live="polite">
-              <div className="file-list-header flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
-                <div>
-                  <h3 className="file-list-title text-sm font-extrabold text-slate-900">
-                    Selected Documents ({files.length})
-                  </h3>
-                  <span className="file-list-sub text-xs text-slate-500">
-                    {formatFileSize(files.reduce((acc, f) => acc + (f.size || 0), 0))} total
-                  </span>
-                </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {files.map((file, idx) => {
+                    const meta = getFormatMeta(file.originalName);
+                    const Icon = meta.Icon;
+                    return (
+                      <article
+                        key={file.id}
+                        className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 border border-slate-200 hover:bg-white transition"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {file.preview ? (
+                            <img className="w-10 h-11 rounded-xl object-cover border border-slate-200 shrink-0" src={file.preview} alt="" />
+                          ) : (
+                            <div className={`w-10 h-11 rounded-xl border flex flex-col items-center justify-center shrink-0 ${meta.cls}`}>
+                              <Icon className="w-4 h-4" />
+                              <span className="text-[9px] font-black leading-none mt-0.5">{meta.label}</span>
+                            </div>
+                          )}
 
-                <button
-                  type="button"
-                  className="clear-all-btn text-xs font-bold text-red-600 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-md"
-                  disabled={isUploading}
-                  onClick={() => {
-                    if (window.confirm('Remove all selected files?')) {
-                      files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
-                      setFiles([]);
-                    }
-                  }}
-                  title="Remove all files"
-                >
-                  Clear all
-                </button>
-              </div>
-
-              <div className="file-cards-scroll space-y-2 max-h-64 overflow-y-auto pr-1">
-                {files.map((file, idx) => {
-                  const badge = getFormatBadge(file.originalName);
-                  return (
-                    <article className="modern-file-card flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200" key={file.id}>
-                      <div className="file-card-left flex items-center gap-3 min-w-0 flex-1">
-                        {file.preview ? (
-                          <img className="modern-file-thumb w-10 h-11 rounded-lg object-cover flex-shrink-0" src={file.preview} alt="" />
-                        ) : (
-                          <div
-                            className="modern-format-badge w-10 h-11 rounded-lg border flex items-center justify-center text-[10px] font-black flex-shrink-0"
-                            style={{ color: badge.color, backgroundColor: badge.bg, borderColor: badge.color + '40' }}
-                          >
-                            {badge.label}
-                          </div>
-                        )}
-
-                        <div className="modern-file-details min-w-0 flex-1">
-                          <strong className="modern-file-name text-xs md:text-sm font-bold text-slate-900 truncate block" title={file.originalName}>
-                            {getFileName(file)}
-                          </strong>
-                          <div className="modern-file-meta text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                            <span>{formatFileSize(file.size)}</span>
-                            <span>•</span>
-                            <span className="font-semibold text-blue-600">Doc #{idx + 1}</span>
+                          <div className="min-w-0 flex-1">
+                            <strong className="text-xs sm:text-sm font-bold text-slate-900 truncate block" title={file.originalName}>
+                              {getFileName(file)}
+                            </strong>
+                            <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5 font-mono">
+                              <span>{formatFileSize(file.size)}</span>
+                              <span>·</span>
+                              <span className="font-sans font-bold text-blue-600">Document {idx + 1}</span>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <button
-                        className="modern-file-remove w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 font-bold transition-all text-sm ml-2"
-                        type="button"
-                        disabled={isUploading}
-                        title={`Remove ${file.originalName}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeFile(file.id);
-                        }}
-                      >
-                        ✕
-                      </button>
-                    </article>
-                  );
-                })}
+                        <button
+                          type="button"
+                          disabled={isUploading}
+                          title={`Remove ${file.originalName}`}
+                          aria-label={`Remove ${file.originalName}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeFile(file.id);
+                          }}
+                          className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 transition shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <div className="pt-2 space-y-3">
+              <button
+                type="button"
+                disabled={isUploading || files.length === 0}
+                onClick={handleContinue}
+                className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {isUploading ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Preparing documents &amp; counting pages…</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Continue to Print Settings</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+
+              <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5 text-center font-medium">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Private processing: files are removed automatically after printing finishes.</span>
+              </p>
+            </div>
+          </section>
+        ) : (
+          /* Dedicated WhatsApp Upload Redirect Tab */
+          <section className="pn-sheet pn-enter rounded-3xl p-5 sm:p-8 space-y-6 text-center">
+            <div className="flex flex-col items-center space-y-3">
+              <div className="w-20 h-20 rounded-3xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shadow-sm">
+                <WhatsAppLogo className="w-12 h-12" />
               </div>
-            </section>
-          )}
 
-          <div className="mt-6 space-y-3">
-            <button
-              className="continue-button w-full py-3.5 rounded-xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-              disabled={isUploading || files.length === 0}
-              onClick={handleContinue}
-            >
-              {isUploading ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Preparing Documents &amp; Counting Pages…</span>
-                </>
-              ) : (
-                <>
-                  <span>Continue to Print Settings</span>
-                  <span className="text-base">→</span>
-                </>
-              )}
-            </button>
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  Official WhatsApp Print Desk
+                </span>
+                <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                  Send files via WhatsApp
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                  Already have your PDFs, Word docs, or photos inside a WhatsApp chat? Forward them directly to{' '}
+                  <strong className="text-slate-800">{shop?.name || 'our shop'}</strong>.
+                </p>
+              </div>
+            </div>
 
-            <p className="text-[11px] text-slate-400 text-center font-medium">
-              🔒 Your documents are private, end-to-end encrypted, and auto-deleted immediately after printing.
-            </p>
-          </div>
-        </div>
+            {shop?.phone && (
+              <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <Phone className="w-4 h-4 text-emerald-600" />
+                <span className="text-sm font-black font-mono text-slate-900">{shop.phone}</span>
+                <button
+                  type="button"
+                  onClick={handleCopyPhone}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 hover:text-emerald-700 hover:border-emerald-300 transition"
+                >
+                  {copiedPhone ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedPhone ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+              {[
+                { step: '1', title: 'Open WhatsApp chat', desc: 'Tap the button below to launch the shop WhatsApp thread.' },
+                { step: '2', title: 'Attach your files', desc: 'Send PDF, Office docs, or images and mention color, copies & sides.' },
+                { step: '3', title: 'Collect prints', desc: 'Pay by UPI or cash at the counter and pick up your prints.' }
+              ].map((item) => (
+                <div key={item.step} className="p-3.5 rounded-2xl bg-emerald-50/45 border border-emerald-200/70">
+                  <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center justify-center mb-2">
+                    {item.step}
+                  </span>
+                  <h2 className="text-xs font-extrabold text-slate-900">{item.title}</h2>
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+
+            {whatsappUrl ? (
+              <div className="space-y-3 pt-1">
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-4 px-6 rounded-2xl font-extrabold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.985] shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2.5 transition-all"
+                >
+                  <WhatsAppLogo className="w-5 h-5" />
+                  <span>Open WhatsApp &amp; Send Documents</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+                <p className="text-[11px] text-slate-500">
+                  Redirects safely to WhatsApp Web or WhatsApp App on your phone.
+                </p>
+              </div>
+            ) : (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                This shop has not published a WhatsApp number yet. Please use the Upload Document tab to send files directly.
+              </div>
+            )}
+          </section>
+        )}
       </main>
     </div>
   );

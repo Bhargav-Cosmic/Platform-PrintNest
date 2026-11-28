@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import PhysicalSheetPreview from './PhysicalSheetPreview';
+import { resolvePagesPerSheet } from '../utils/printLayoutGeometry';
 import { ZoomIn, ZoomOut, Maximize2, Minimize2, ChevronLeft, ChevronRight, Hand } from 'lucide-react';
 
 export default function HorizontalDocumentPreview({
@@ -28,14 +29,12 @@ export default function HorizontalDocumentPreview({
   const hasMovedRef = useRef(false);
 
   const isXerox = settings.printType === 'xerox';
-  const isColor = settings.color === 'color';
+  const isColor = isXerox ? false : settings.color === 'color';
   const isDuplex = settings.sides === 'double' || settings.sides === 'double_long' || settings.sides === 'double_short';
   const isLandscape = settings.orientation === 'landscape';
   const duplexBinding = settings.sides === 'double_short' ? 'short' : 'long';
 
-  const pps = isXerox
-    ? (settings.microXerox === 'twoPerSheet' ? 2 : settings.microXerox === 'fourPerSheet' ? 4 : settings.microXerox === 'sixPerSheet' ? 6 : 1)
-    : (Number(settings.pagesPerSheet) || 1);
+  const pps = resolvePagesPerSheet(settings);
 
   // Total printable physical sheets
   const totalSheets = useMemo(() => {
@@ -44,10 +43,13 @@ export default function HorizontalDocumentPreview({
     return Math.max(1, Math.ceil(pageCount / pagesPerPhysicalSheet));
   }, [selectedPages.length, isDuplex, pps]);
 
-  // Keep currentSheet clamped
+  // Keep currentSheet clamped and reset scroll offset when sheet count shrinks
   useEffect(() => {
     if (currentSheet > totalSheets) {
       setCurrentSheet(totalSheets);
+    }
+    if (totalSheets === 1 && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollLeft = 0;
     }
   }, [totalSheets, currentSheet]);
 
@@ -299,16 +301,16 @@ export default function HorizontalDocumentPreview({
         onPointerCancel={handlePointerUp}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        className={`w-full overflow-x-auto py-6 px-4 sm:px-8 flex items-center justify-start min-h-[460px] md:min-h-[520px] rounded-2xl bg-gradient-to-b from-slate-100/90 to-blue-50/50 border border-slate-200/80 shadow-inner scrollbar-thin select-none touch-pan-x transition-colors ${
+        className={`w-full overflow-x-auto py-4 px-3 sm:px-6 flex items-center ${totalSheets === 1 && zoomLevel <= 1 ? 'justify-center' : 'justify-start'} rounded-2xl bg-slate-200/65 border border-slate-200/90 shadow-inner scrollbar-thin select-none touch-pan-x transition-colors ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{
           touchAction: 'pan-y',
-          scrollPadding: '0 2rem',
+          scrollPadding: '0 1.5rem',
           WebkitOverflowScrolling: 'touch',
         }}
       >
-        <div className="flex items-center justify-start gap-6 sm:gap-8 min-w-max px-4 sm:px-8">
+        <div className="flex items-center justify-center gap-5 sm:gap-7 min-w-max">
           {Array.from({ length: totalSheets }, (_, idx) => {
             const sheetNum = idx + 1;
             const isCurrent = sheetNum === currentSheet;
@@ -317,10 +319,10 @@ export default function HorizontalDocumentPreview({
               <div
                 key={sheetNum}
                 ref={(el) => (sheetRefs.current[sheetNum] = el)}
-                className={`flex flex-col items-center gap-2.5 p-3.5 rounded-2xl transition-all duration-200 shrink-0 ${
+                className={`flex flex-col items-center gap-2.5 p-3.5 rounded-2xl transition-colors duration-200 shrink-0 ${
                   isCurrent
-                    ? 'bg-white/90 ring-2 ring-blue-500/70 shadow-md scale-[1.01]'
-                    : 'bg-white/50 border border-slate-200/60 hover:bg-white/70'
+                    ? 'bg-white/95 ring-2 ring-blue-500/70 shadow-md'
+                    : 'bg-white/55 border border-slate-200/60 hover:bg-white/75'
                 }`}
               >
                 {/* Sheet Badge */}

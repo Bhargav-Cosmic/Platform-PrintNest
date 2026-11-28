@@ -111,11 +111,35 @@ export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://lo
  */
 export async function ensurePrintablePdf(filePath) {
   const ext = path.extname(filePath).toLowerCase();
+
+  const wrapImageBufferToPdf = async (imageBytes, isPng) => {
+    const pdfDoc = await PDFDocument.create();
+    const img = isPng ? await pdfDoc.embedPng(imageBytes) : await pdfDoc.embedJpg(imageBytes);
+    const page = pdfDoc.addPage([img.width, img.height]);
+    page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
+    const pdfBytes = await pdfDoc.save();
+    const pdfPath = filePath.replace(/\.[^/.]+$/, '.pdf');
+    fs.writeFileSync(pdfPath, pdfBytes);
+    if (pdfPath !== filePath && fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch (_) {}
+    }
+    return pdfPath;
+  };
+
   if (ext === '.pdf') {
     const descriptor = fs.openSync(filePath, 'r');
-    const header = Buffer.alloc(5);
-    try { fs.readSync(descriptor, header, 0, 5, 0); } finally { fs.closeSync(descriptor); }
-    if (header.toString('ascii') !== '%PDF-') {
+    const header = Buffer.alloc(8);
+    try { fs.readSync(descriptor, header, 0, 8, 0); } finally { fs.closeSync(descriptor); }
+
+    // Detect image bytes even when temporary download path used a .pdf extension
+    if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) {
+      return wrapImageBufferToPdf(fs.readFileSync(filePath), true);
+    }
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      return wrapImageBufferToPdf(fs.readFileSync(filePath), false);
+    }
+
+    if (header.subarray(0, 5).toString('ascii') !== '%PDF-') {
       throw new Error('Downloaded document is not a valid PDF file.');
     }
     try {
@@ -133,24 +157,7 @@ export async function ensurePrintablePdf(filePath) {
   // If image, convert to PDF using pure JS pdf-lib
   if (['.jpg', '.jpeg', '.png'].includes(ext)) {
     const imageBytes = fs.readFileSync(filePath);
-    const pdfDoc = await PDFDocument.create();
-    let img = null;
-    if (ext === '.png') {
-      img = await pdfDoc.embedPng(imageBytes);
-    } else {
-      img = await pdfDoc.embedJpg(imageBytes);
-    }
-
-    const page = pdfDoc.addPage([img.width, img.height]);
-    page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
-    const pdfBytes = await pdfDoc.save();
-
-    const pdfPath = filePath.replace(/\.[^/.]+$/, '.pdf');
-    fs.writeFileSync(pdfPath, pdfBytes);
-    if (pdfPath !== filePath && fs.existsSync(filePath)) {
-      try { fs.unlinkSync(filePath); } catch (_) {}
-    }
-    return pdfPath;
+    return wrapImageBufferToPdf(imageBytes, ext === '.png');
   }
 
   // Fallback: convert local Word, Excel, PowerPoint, ODF, or RTF files when delivered raw to the agent
@@ -492,8 +499,18 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
           })();
           return;
         }
-        const message = SUMATRA_EXIT_MESSAGES[code] || `SumatraPDF exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
-        void finish(reject, new PrintExecutionError(`${message}${stderr ? ` ${stderr.trim()}` : ''}`, {
+        let message = SUMATRA_EXIT_MESSAGES[code] || `${nativePrinterExe ? 'PrintNestPrinter' : 'SumatraPDF'} exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
+        if (nativePrinterExe && stderr) {
+          try {
+            const parsedErr = JSON.parse(stderr.trim().split('\n').pop());
+            if (parsedErr?.error) message = parsedErr.error;
+          } catch (_) {
+            message = `${message} ${stderr.trim()}`;
+          }
+        } else if (stderr) {
+          message = `${message} ${stderr.trim()}`;
+        }
+        void finish(reject, new PrintExecutionError(message, {
           code: code ?? signal ?? 'UNKNOWN_EXIT', stdout, stderr, submitted: spawned
         }));
       });
@@ -515,11 +532,23 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
   let prepared;
   try {
     prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
-    return await executeSumatraPrint(prepared.path, printConfig, {
+    const execOpts = {
       ...options,
       layoutApplied: prepared.layoutApplied,
       pageRangeApplied: prepared.pageRangeApplied
-    });
+    };
+    try {
+      return await executeSumatraPrint(prepared.path, printConfig, execOpts);
+    } catch (nativeErr) {
+      // If PrintNestPrinter.exe failed before submitting to Windows spooler (e.g., WinRT/COM issue on older Windows),
+      // fall back automatically to SumatraPDF.exe when no blocking offline/policy error occurred.
+      const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND'].includes(nativeErr?.code)
+        || /does not support|not supported|not installed|offline/i.test(nativeErr?.message || '');
+      if (!execOpts.engine && !isDriverOrPolicyBlock && process.platform === 'win32' && !options.mockSpooler && !options.outputFile) {
+        return await executeSumatraPrint(prepared.path, printConfig, { ...execOpts, engine: 'sumatra' });
+      }
+      throw nativeErr;
+    }
   } finally {
     if (prepared?.generated && fs.existsSync(prepared.path)) {
       try { fs.unlinkSync(prepared.path); } catch (_) { /* best-effort cleanup of generated temporary output */ }

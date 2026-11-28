@@ -59,6 +59,9 @@ namespace PrintNestNative
         [DllImport("kernel32.dll")]
         public static extern bool GlobalUnlock(IntPtr hMem);
 
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GlobalFree(IntPtr hMem);
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct DEVMODEW
         {
@@ -446,6 +449,7 @@ namespace PrintNestNative
             finally
             {
                 if (hPrinter != IntPtr.Zero) NativeWin32.ClosePrinter(hPrinter);
+                if (hDevMode != IntPtr.Zero) NativeWin32.GlobalFree(hDevMode);
             }
         }
 

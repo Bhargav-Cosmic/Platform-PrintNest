@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { CheckCircle2, Clock, Copy, Check, ArrowRight, Home } from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { formatCurrency } from '../../utils/order';
 
 export default function PaymentSuccessPage() {
@@ -11,12 +13,16 @@ export default function PaymentSuccessPage() {
 
   const [shop, setShop] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
 
   useEffect(() => {
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then(res => res.json())
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then(data => {
-        if (data.success) setShop(data.data);
+        if (data?.success) setShop(data.data);
       })
       .catch(console.error);
   }, [shopSlug]);
@@ -40,6 +46,7 @@ export default function PaymentSuccessPage() {
         || '';
     } catch { return ''; }
   })();
+
   useEffect(() => {
     if (trackingToken && jobId) {
       try {
@@ -48,76 +55,133 @@ export default function PaymentSuccessPage() {
       } catch (_) {}
     }
   }, [trackingToken, jobId]);
+
   const files = Array.isArray(orderData?.files) ? orderData.files : [];
+  const products = Array.isArray(orderData?.products) ? orderData.products : [];
+  const couponCode = orderData?.couponCode || null;
+  const couponDiscount = Number(orderData?.couponDiscount || 0);
+
+  const handleCopyOrder = () => {
+    navigator.clipboard?.writeText(jobId);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 2000);
+  };
 
   return (
-    <div className="payment-page pb-24 md:pb-8">
+    <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
-      <main className="bill-container">
-        <div className="bill-card text-center">
-          <div className="payment-status-card verified">
-            <div className="payment-status-icon">✓</div>
-            <h1 className="text-2xl font-black text-slate-900 mt-3">
-              {isCash ? 'Order Queued — Pay at Counter!' : 'Payment & Order Confirmed!'}
-            </h1>
-            <p className="text-xs text-slate-700 mt-1 max-w-sm mx-auto leading-relaxed">
-              {isCash
-                ? `Your order is queued at ${shop?.name || 'the shop'}. Please pay ${formatCurrency(total)} at the cash counter so the shopkeeper can collect payment and dispatch your job to the printer.`
-                : `Your documents have been paid and dispatched to ${shop?.name || 'the shop'}'s print agent for automatic printing.`}
-            </p>
+      <main className="max-w-lg mx-auto px-4 pt-5 sm:pt-7 space-y-4">
+        <CustomerOrderSteps currentStep={4} />
 
-            <div className="mt-3 flex justify-center">
-              <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wide ${
-                isCash ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-              }`}>
-                {isCash ? 'Status: Awaiting Cash Collection' : 'Status: Paid — Printing Automatically'}
-              </span>
-            </div>
-
-            <span className="payment-confirmed-amount text-emerald-700 font-mono font-black my-4 block">
-              {formatCurrency(total)}
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6 text-left">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="block text-xs font-bold text-slate-600 uppercase tracking-wide">Order Reference</span>
-                <strong className="block mt-1 text-base sm:text-lg font-black font-mono text-slate-900 break-all">#{jobId}</strong>
-              </div>
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="block text-xs font-bold text-slate-600 uppercase tracking-wide">Printable Pages</span>
-                <strong className="block mt-1 text-base sm:text-lg font-black text-slate-900">{totalPages} {totalPages === 1 ? 'page' : 'pages'}</strong>
-              </div>
-              {files.length > 0 && (
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
-                  <span className="block text-xs font-bold text-slate-600 uppercase tracking-wide">Documents ({files.length})</span>
-                  <strong className="block mt-1 text-sm font-bold text-slate-900 truncate">
-                    {files.map((f) => f.originalName || f.name || 'Document').join(', ')}
-                  </strong>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-3">
-              <button
-                className="continue-button"
-                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
-                  state: { trackingToken }
-                })}
-              >
-                Track Live Print Status →
-              </button>
-
-              <button
-                className="bill-back"
-                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}`)}
-              >
-                Done / Back to Shop Home
-              </button>
-            </div>
+        <article className="pn-sheet pn-enter rounded-3xl p-6 sm:p-8 text-center overflow-hidden">
+          <div className={`pn-pop w-16 h-16 rounded-2xl mx-auto flex items-center justify-center border ${
+            isCash
+              ? 'bg-amber-50 text-amber-600 border-amber-200'
+              : 'bg-emerald-50 text-emerald-600 border-emerald-200'
+          }`}>
+            {isCash ? <Clock className="w-8 h-8" /> : <CheckCircle2 className="w-8 h-8" />}
           </div>
-        </div>
+
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-4">
+            {isCash ? 'Order queued for counter payment' : 'Payment & order confirmed'}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1.5 max-w-sm mx-auto leading-relaxed">
+            {isCash
+              ? `Show this reference ID at ${shop?.name || 'the counter'} and pay ${formatCurrency(total)} to start printing.`
+              : `Your payment succeeded and files are being sent straight to ${shop?.name || 'the shop'}'s printer queue.`}
+          </p>
+
+          <div className="mt-4 flex justify-center">
+            <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-extrabold border ${
+              isCash
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            }`}>
+              {isCash ? 'Awaiting cash collection at desk' : 'Paid — Dispatched to Print Agent'}
+            </span>
+          </div>
+
+          <div className="text-3xl font-black font-mono text-slate-900 tabular-nums mt-4 mb-5">
+            {formatCurrency(total)}
+          </div>
+
+          <div className="pn-ticket-divider my-4" />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-5 text-left">
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Order Reference</span>
+                <button
+                  type="button"
+                  onClick={handleCopyOrder}
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:underline"
+                >
+                  {copiedId ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  {copiedId ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <strong className="block mt-1 text-sm sm:text-base font-black font-mono text-slate-900 break-all">
+                #{jobId}
+              </strong>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+              <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Printable Pages</span>
+              <strong className="block mt-1 text-sm sm:text-base font-black text-slate-900 tabular-nums">
+                {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+              </strong>
+            </div>
+
+            {files.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 sm:col-span-2">
+                <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Documents ({files.length})</span>
+                <strong className="block mt-1 text-xs font-bold text-slate-900 truncate">
+                  {files.map((f) => f.originalName || f.name || 'Document').join(', ')}
+                </strong>
+              </div>
+            )}
+            {products.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 sm:col-span-2">
+                <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Shop Products ({products.reduce((s, p) => s + (p.quantity || 1), 0)})</span>
+                <strong className="block mt-1 text-xs font-bold text-slate-900 truncate">
+                  {products.map((p) => `${p.name} × ${p.quantity || 1}`).join(', ')}
+                </strong>
+              </div>
+            )}
+            {couponCode && couponDiscount > 0 && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 sm:col-span-2">
+                <span className="block text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Coupon Savings</span>
+                <strong className="block mt-1 text-xs font-bold font-mono text-emerald-900">
+                  {couponCode} applied (−{formatCurrency(couponDiscount)})
+                </strong>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                state: { trackingToken }
+              })}
+              className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+            >
+              <span>Track Live Print Status</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}`)}
+              className="w-full py-3 px-6 rounded-2xl font-bold text-xs text-slate-700 bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center gap-1.5 transition"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span>Back to Shop Home</span>
+            </button>
+          </div>
+        </article>
       </main>
     </div>
   );

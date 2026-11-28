@@ -15,6 +15,11 @@ import { appendShopAgentLog, getShopAgentLogs, buildHonestDiagnosticsSummary } f
 import { orderRepository } from '../repositories/index.js';
 import { paymentRepository, isModeReadyForOnlinePayments } from '../services/payments/paymentRepository.js';
 import { resolvePublicServerUrl } from '../services/publicUrl.js';
+import {
+  getShopCoupons,
+  validateAndNormalizeCouponInput,
+  normalizeCouponCode
+} from '../services/coupons.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -500,6 +505,86 @@ router.put('/services', (req, res) => {
   });
   if (!updated) return res.status(404).json({ success: false, message: 'Shop not found.' });
   return res.json({ success: true, data: updated.services });
+});
+
+/**
+ * Shop Coupons & Promo Codes CRUD
+ */
+router.get('/coupons', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  return res.json({ success: true, data: getShopCoupons(shop) });
+});
+
+router.post('/coupons', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const validation = validateAndNormalizeCouponInput(req.body || {});
+  if (validation.error) return res.status(400).json({ success: false, message: validation.error });
+
+  const existing = getShopCoupons(shop);
+  if (existing.some(c => normalizeCouponCode(c.code) === validation.value.code)) {
+    return res.status(409).json({ success: false, message: `Coupon code "${validation.value.code}" already exists for this shop.` });
+  }
+  if (existing.length >= 100) {
+    return res.status(400).json({ success: false, message: 'Maximum 100 coupons per shop.' });
+  }
+
+  const nextCoupons = [validation.value, ...existing];
+  const updated = store.updateShop(shopId, {
+    settings: { ...(shop.settings || {}), coupons: nextCoupons }
+  });
+  return res.status(201).json({ success: true, data: validation.value, coupons: getShopCoupons(updated) });
+});
+
+router.put('/coupons/:couponId', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const existing = getShopCoupons(shop);
+  const idx = existing.findIndex(c => c.id === req.params.couponId);
+  if (idx === -1) return res.status(404).json({ success: false, message: 'Coupon not found.' });
+
+  const mergedInput = {
+    ...existing[idx],
+    ...(req.body || {}),
+    used_count: existing[idx].used_count || 0,
+    created_at: existing[idx].created_at,
+  };
+  const validation = validateAndNormalizeCouponInput(mergedInput, existing[idx].id);
+  if (validation.error) return res.status(400).json({ success: false, message: validation.error });
+
+  const duplicate = existing.some((c, i) => i !== idx && normalizeCouponCode(c.code) === validation.value.code);
+  if (duplicate) {
+    return res.status(409).json({ success: false, message: `Another coupon already uses code "${validation.value.code}".` });
+  }
+
+  const nextCoupons = existing.map((c, i) => (i === idx ? validation.value : c));
+  const updated = store.updateShop(shopId, {
+    settings: { ...(shop.settings || {}), coupons: nextCoupons }
+  });
+  return res.json({ success: true, data: validation.value, coupons: getShopCoupons(updated) });
+});
+
+router.delete('/coupons/:couponId', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const existing = getShopCoupons(shop);
+  const nextCoupons = existing.filter(c => c.id !== req.params.couponId);
+  if (nextCoupons.length === existing.length) {
+    return res.status(404).json({ success: false, message: 'Coupon not found.' });
+  }
+
+  const updated = store.updateShop(shopId, {
+    settings: { ...(shop.settings || {}), coupons: nextCoupons }
+  });
+  return res.json({ success: true, coupons: getShopCoupons(updated) });
 });
 
 /**

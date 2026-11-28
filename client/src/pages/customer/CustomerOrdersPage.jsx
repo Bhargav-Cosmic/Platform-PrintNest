@@ -74,7 +74,7 @@ export default function CustomerOrdersPage() {
     : orders.filter(o => o.status === statusFilter);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800 pb-20 md:pb-0 overflow-x-hidden">
+    <div className="customer-page pn-canvas min-h-screen flex flex-col text-slate-800 pb-20 md:pb-10 overflow-x-hidden">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
 
       <main className="max-w-4xl w-full mx-auto px-4 py-8 flex-1">

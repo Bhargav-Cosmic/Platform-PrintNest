@@ -7,11 +7,12 @@ import { execFileSync } from 'child_process';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PDFDocument } from 'pdf-lib';
-import { customerOrder, publicOrder, store } from '../data/store.js';
+import { customerOrder, publicOrder, store, defaultStationeryProducts } from '../data/store.js';
 import { createAgentJobPayload } from '../services/fileAccess.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { validatePrintOptions, calculateShopOrderQuote, normalizeAndValidatePrintSettings, SUPPORTED_NUP_VALUES } from '../services/printOptions.js';
+import { evaluateShopCoupon, getShopCoupons, normalizeCouponCode } from '../services/coupons.js';
 import { localFileStorage, localStorageRoot } from '../services/storage/localFileStorage.js';
 import { fileStorage, activeStorageMode } from '../services/storage/index.js';
 import { shopRepository, orderRepository, customerRepository } from '../repositories/index.js';
@@ -484,6 +485,57 @@ router.post('/quote', async (req, res) => {
 });
 
 /**
+ * VALIDATE & APPLY SHOP COUPON ENDPOINT
+ * POST /api/orders/validate-coupon
+ */
+router.post('/validate-coupon', async (req, res) => {
+  try {
+    const { shopId, shopSlug, couponCode, code, files = [], products = [] } = req.body || {};
+    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print');
+    if (!shop) {
+      return res.status(404).json({ success: false, message: 'Shop not found.' });
+    }
+
+    let printingSubtotal = Number(req.body?.printingSubtotal);
+    if (Array.isArray(files) && files.length > 0) {
+      printingSubtotal = calculateOrderQuote(shop, files).total;
+    } else if (!Number.isFinite(printingSubtotal) || printingSubtotal < 0) {
+      printingSubtotal = 0;
+    }
+
+    let productSubtotal = Number(req.body?.productSubtotal);
+    if (Array.isArray(products) && products.length > 0) {
+      const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+      const prepared = prepareProductOrder(catalog, products);
+      if (prepared.error) {
+        return res.status(400).json({ success: false, message: prepared.error });
+      }
+      productSubtotal = prepared.totalAmount;
+    } else if (!Number.isFinite(productSubtotal) || productSubtotal < 0) {
+      productSubtotal = 0;
+    }
+
+    const evaluation = evaluateShopCoupon({
+      shop,
+      code: couponCode || code || '',
+      printingSubtotal,
+      productSubtotal,
+    });
+    if (!evaluation.valid) {
+      return res.status(400).json({ success: false, message: evaluation.error });
+    }
+
+    return res.json({
+      success: true,
+      data: evaluation,
+    });
+  } catch (error) {
+    console.error('[Orders] Coupon validation error:', error);
+    return res.status(500).json({ success: false, message: 'Unable to validate coupon right now.' });
+  }
+});
+
+/**
  * CANONICAL ORDER CREATION ENDPOINT
  * POST /api/orders (and alias POST /api/orders/create)
  */
@@ -555,7 +607,25 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
   const quote = hasFiles ? calculateOrderQuote(shop, files) : null;
   const printingCharges = quote ? quote.total : 0;
   const productCharges = preparedProducts ? preparedProducts.totalAmount : 0;
-  const authoritativeTotal = Number((printingCharges + productCharges).toFixed(2));
+
+  let appliedCoupon = null;
+  let couponDiscount = 0;
+  const rawCouponCode = body.couponCode || body.coupon_code || '';
+  if (String(rawCouponCode).trim()) {
+    const couponEval = evaluateShopCoupon({
+      shop,
+      code: rawCouponCode,
+      printingSubtotal: printingCharges,
+      productSubtotal: productCharges,
+    });
+    if (!couponEval.valid) {
+      return { errorStatus: 400, errorMessage: couponEval.error };
+    }
+    appliedCoupon = couponEval.coupon;
+    couponDiscount = couponEval.discountAmount;
+  }
+
+  const authoritativeTotal = Number(Math.max(0, printingCharges + productCharges - couponDiscount).toFixed(2));
 
   return {
     shop,
@@ -567,6 +637,8 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
     quote,
     printingCharges,
     productCharges,
+    appliedCoupon,
+    couponDiscount,
     authoritativeTotal,
     finalCustomerId,
     finalCustomerEmail,
@@ -578,7 +650,7 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
 export async function finalizeCanonicalOrderCreation(ctx, { payment = null, status = 'queued', app = null, emitCreatedEvent = true } = {}) {
   const {
     shop, files, hasFiles, hasProducts, catalog, preparedProducts,
-    quote, printingCharges, productCharges, authoritativeTotal,
+    quote, printingCharges, productCharges, appliedCoupon, couponDiscount, authoritativeTotal,
     finalCustomerId, finalCustomerEmail, finalCustomerName, customer_phone
   } = ctx;
 
@@ -591,6 +663,18 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
       }
     }
     store.persistShops();
+  }
+
+  if (appliedCoupon) {
+    const currentCoupons = getShopCoupons(shop);
+    const updatedCoupons = currentCoupons.map(c =>
+      normalizeCouponCode(c.code) === normalizeCouponCode(appliedCoupon.code)
+        ? { ...c, used_count: Number(c.used_count || 0) + 1, updated_at: new Date().toISOString() }
+        : c
+    );
+    store.updateShop(shop.id, {
+      settings: { ...(shop.settings || {}), coupons: updatedCoupons }
+    });
   }
 
   // Promote files from temporary to processing storage
@@ -676,6 +760,8 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
     pricing_breakdown: {
       printing_charges: printingCharges,
       product_charges: productCharges,
+      coupon_code: appliedCoupon?.code || null,
+      coupon_discount: couponDiscount || 0,
       total_amount: authoritativeTotal,
       pages: quote?.totalPages || 0,
       copies: quote?.totalCopies || 0,
@@ -692,6 +778,7 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
       pricing_version: quote?.pricing_version || shop.pricing_version || 1,
       pricing_snapshot: structuredClone(shop.pricing || {})
     },
+    coupon: appliedCoupon ? { ...appliedCoupon, discount_amount: couponDiscount } : null,
     payment: payment || { method: 'cash', status: 'pay_at_counter' },
     status,
     created_at: new Date().toISOString()

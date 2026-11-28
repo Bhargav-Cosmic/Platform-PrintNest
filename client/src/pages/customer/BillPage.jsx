@@ -1,8 +1,13 @@
-import React, { useMemo, useState, useEffect } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Banknote, QrCode, ArrowRight, ShieldCheck, CheckCircle2, RefreshCw } from 'lucide-react';
+import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import {
+  Banknote, CreditCard, ArrowLeft, ArrowRight, ShieldCheck, RefreshCw,
+  Receipt, AlertTriangle, FileText, ShoppingBag, Plus, Minus, Trash2,
+  Tag, CheckCircle2, X, ShoppingCart
+} from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { calculateFilePrice, createDefaultSettings, formatCurrency, getFileName } from '../../utils/order';
 
 function readableRange(settings) {
@@ -15,8 +20,19 @@ export default function BillPage() {
   const { shopSlug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const currentSlug = shopSlug || 'smart-printing';
 
   const [shop, setShop] = useState(null);
+  const [shopProducts, setShopProducts] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [productCart, setProductCart] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(`printnest_bill_cart_${currentSlug}`);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [submittingCash, setSubmittingCash] = useState(false);
   const [customerName, setCustomerName] = useState(() => {
@@ -26,14 +42,41 @@ export default function BillPage() {
     try { return JSON.parse(localStorage.getItem('printonlineqr_customer'))?.phone || ''; } catch { return ''; }
   });
 
+  // Coupon state
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
+  const [couponError, setCouponError] = useState('');
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+
   useEffect(() => {
-    fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then((res) => res.json())
+    fetch(`/api/shops/${currentSlug}`)
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then((data) => {
-        if (data.success) setShop(data.data);
+        if (data?.success) setShop(data.data);
       })
       .catch(console.error);
-  }, [shopSlug]);
+
+    fetch(`/api/products/shop/${currentSlug}`)
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
+      .then((data) => {
+        if (data?.success && Array.isArray(data.data)) {
+          setShopProducts(data.data);
+        }
+      })
+      .catch(console.error);
+  }, [currentSlug]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(`printnest_bill_cart_${currentSlug}`, JSON.stringify(productCart));
+    } catch (_) {}
+  }, [productCart, currentSlug]);
 
   const files = location.state?.files || [];
   const jobId = location.state?.jobId || `JOB-${Date.now().toString(36).toUpperCase()}`;
@@ -71,7 +114,7 @@ export default function BillPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           shopId: shop.id,
-          shopSlug: shopSlug || 'smart-printing',
+          shopSlug: currentSlug,
           files: orderFiles.map((f) => ({
             storedName: f.storedName,
             originalName: f.originalName,
@@ -86,30 +129,147 @@ export default function BillPage() {
         })
         .catch(console.error);
     }
-  }, [shop, initialQuote, files.length, orderFiles, shopSlug]);
+  }, [shop, initialQuote, files.length, orderFiles, currentSlug]);
+
+  const updateProductQty = (productId, delta) => {
+    const prod = shopProducts.find((p) => p.id === productId);
+    const maxStock = prod && Number.isFinite(Number(prod.stock)) ? Number(prod.stock) : 99;
+    setProductCart((prev) => {
+      const curr = prev[productId] || 0;
+      const next = curr + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: Math.min(maxStock, next) };
+    });
+  };
+
+  const productCategories = useMemo(() => {
+    const set = new Set(['All']);
+    shopProducts.forEach((p) => {
+      if (p.category) set.add(p.category.trim());
+    });
+    return Array.from(set);
+  }, [shopProducts]);
+
+  const visibleProducts = useMemo(() => {
+    const inStock = shopProducts.filter((p) => Number(p.stock ?? 1) > 0 && p.available !== false);
+    if (selectedCategory === 'All') return inStock;
+    return inStock.filter((p) => p.category?.trim() === selectedCategory);
+  }, [shopProducts, selectedCategory]);
+
+  const selectedProductItems = useMemo(() => {
+    return Object.entries(productCart)
+      .map(([id, qty]) => {
+        const prod = shopProducts.find((p) => p.id === id);
+        if (!prod || qty <= 0) return null;
+        const unitPrice = Number(prod.price) || 0;
+        return {
+          id: prod.id,
+          name: prod.name,
+          category: prod.category || 'Stationery',
+          price: unitPrice,
+          quantity: qty,
+          subtotal: Number((unitPrice * qty).toFixed(2)),
+          image: prod.image || ''
+        };
+      })
+      .filter(Boolean);
+  }, [productCart, shopProducts]);
+
+  const printingSubtotal = Number(serverQuote?.total ?? calculations.reduce((sum, c) => sum + c.total, 0));
+  const productSubtotal = Number(selectedProductItems.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
+  const itemsSubtotal = Number((printingSubtotal + productSubtotal).toFixed(2));
+  const selectedPages = serverQuote?.totalPages ?? calculations.reduce((sum, c) => sum + c.count, 0);
+  const totalSheets = calculations.reduce((sum, c) => sum + (c.billableSheets || 1), 0);
+
+  const validateAndApplyCoupon = useCallback(async (codeOverride = null) => {
+    const targetCode = String(codeOverride !== null ? codeOverride : couponInput).trim().toUpperCase();
+    if (!targetCode) {
+      setCouponError('Please enter a coupon code.');
+      return;
+    }
+    setValidatingCoupon(true);
+    setCouponError('');
+    try {
+      const res = await fetch('/api/orders/validate-coupon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shopId: shop?.id || shopSlug,
+          shopSlug: currentSlug,
+          couponCode: targetCode,
+          printingSubtotal,
+          productSubtotal,
+          files: orderFiles.map((f) => ({
+            storedName: f.storedName,
+            originalName: f.originalName,
+            pages: f.pages,
+            settings: f.settings,
+          })),
+          products: selectedProductItems.map((p) => ({ id: p.id, quantity: p.quantity })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setAppliedCoupon(null);
+        setCouponError(data.message || 'Invalid coupon code.');
+        return;
+      }
+      setAppliedCoupon(data.data);
+      setCouponInput(data.data.coupon.code);
+      setCouponError('');
+    } catch (err) {
+      setCouponError('Unable to validate coupon right now.');
+    } finally {
+      setValidatingCoupon(false);
+    }
+  }, [couponInput, shop, shopSlug, currentSlug, printingSubtotal, productSubtotal, orderFiles, selectedProductItems]);
+
+  // Keep applied coupon synced cleanly whenever printing/products subtotals change
+  useEffect(() => {
+    if (!appliedCoupon?.coupon?.code || files.length === 0) return;
+    const code = appliedCoupon.coupon.code;
+    const timer = setTimeout(() => {
+      void validateAndApplyCoupon(code);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [printingSubtotal, productSubtotal]);
 
   if (files.length === 0) {
     return (
-      <div className="bill-page empty-state-page pb-24 md:pb-8">
+      <div className="pn-canvas min-h-screen pb-24 md:pb-8 flex flex-col">
         <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
-        <main className="empty-state mt-12 text-center max-w-md mx-auto p-8 brand-card">
-          <div className="w-14 h-14 bg-amber-50 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-4 text-2xl">
-            ⚠️
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="pn-sheet rounded-3xl p-8 max-w-md w-full text-center">
+            <div className="w-14 h-14 bg-amber-50 text-amber-600 border border-amber-200 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-black text-slate-900 mb-2">No order to review</h1>
+            <p className="text-xs text-slate-600 mb-6">Your uploaded files are not available in this tab. Upload your documents to start again.</p>
+            <button
+              type="button"
+              className="w-full py-3.5 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold transition"
+              onClick={() => navigate(`/shop/${currentSlug}/upload`)}
+            >
+              Upload documents
+            </button>
           </div>
-          <h1 className="text-xl font-extrabold text-slate-900 mb-2">No order to review</h1>
-          <p className="text-sm text-slate-600 mb-6">Your order details are not available. Please upload documents and start again.</p>
-          <button className="continue-button w-full" onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/upload`)}>
-            Upload documents
-          </button>
         </main>
       </div>
     );
   }
 
-  const subtotal = serverQuote?.total ?? calculations.reduce((sum, c) => sum + c.total, 0);
-  const selectedPages = serverQuote?.totalPages ?? calculations.reduce((sum, c) => sum + c.count, 0);
+  const couponDiscount = appliedCoupon ? Number(appliedCoupon.discountAmount || 0) : 0;
+  const grandTotal = Number(Math.max(0, itemsSubtotal - couponDiscount).toFixed(2));
+  const publicCoupons = Array.isArray(shop?.coupons) ? shop.coupons : [];
 
-  // One-click cash order creation (dispatches order directly to connected shop admin counter)
+  const gw = shop?.payment_gateway || {};
+  const onlineAvailable = Boolean(shop?.accept_online_payments && gw.pay_online_enabled && gw.razorpay_key_id);
+  const counterAvailable = shop ? (shop.accept_cash_at_counter !== false) : true;
+
   const handleCashOrder = async () => {
     try {
       setSubmittingCash(true);
@@ -125,18 +285,23 @@ export default function BillPage() {
         headers,
         body: JSON.stringify({
           shopId: shop?.id || shopSlug,
-          shopSlug: shopSlug || 'smart-printing',
+          shopSlug: currentSlug,
           jobId,
           customer_name: customerName || savedCustomer?.name || 'Walk-in Customer',
           customer_phone: customerPhone || savedCustomer?.phone || '',
           customer_email: savedCustomer?.email || '',
           customer_id: savedCustomer?.id || undefined,
           paymentMethod: 'cash',
+          couponCode: appliedCoupon?.coupon?.code || '',
           files: orderFiles.map((f) => ({
             storedName: f.storedName,
             originalName: f.originalName,
             pages: f.pages,
             settings: f.settings,
+          })),
+          products: selectedProductItems.map((p) => ({
+            id: p.id,
+            quantity: p.quantity,
           })),
         }),
       });
@@ -146,17 +311,31 @@ export default function BillPage() {
         throw new Error(data.message || 'Failed to submit counter order.');
       }
 
-      navigate(`/shop/${shopSlug || 'smart-printing'}/payment-success`, {
-        state: {
-          cashPending: true,
-          paymentStatus: 'pay_at_counter',
-          files: orderFiles,
-          total: subtotal,
-          totalPages: selectedPages,
-          jobId: data.orderId || jobId,
-          orderNumber: data.orderNumber || data.orderId || jobId,
-        },
-      });
+      const finalOrderId = data.orderId || jobId;
+      const trackingToken = data.trackingToken || data.data?.tracking_token || '';
+      const orderSummary = {
+        cashPending: true,
+        paymentStatus: 'pay_at_counter',
+        files: orderFiles,
+        products: selectedProductItems,
+        couponCode: appliedCoupon?.coupon?.code || null,
+        couponDiscount,
+        total: Number(data.amount ?? grandTotal),
+        totalPages: Number(data.totalPages ?? selectedPages),
+        jobId: finalOrderId,
+        orderNumber: data.orderNumber || finalOrderId,
+        trackingToken
+      };
+      try {
+        sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
+        sessionStorage.removeItem(`printnest_bill_cart_${currentSlug}`);
+        if (trackingToken && finalOrderId) {
+          sessionStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+          localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+        }
+      } catch (_) {}
+
+      navigate(`/shop/${currentSlug}/payment-success`, { state: orderSummary });
     } catch (err) {
       console.error('Counter order error:', err);
       window.alert(err.message || 'Could not process cash order. Please try again.');
@@ -165,80 +344,406 @@ export default function BillPage() {
     }
   };
 
-  // Navigate to online UPI payment screen
-  const handleProceedToUpi = () => {
+  const handleProceedToOnline = () => {
     const paymentOrderData = {
       shopId: shop?.id || shopSlug,
-      shopSlug: shopSlug || 'smart-printing',
+      shopSlug: currentSlug,
       jobId,
       files: orderFiles,
+      products: selectedProductItems,
+      couponCode: appliedCoupon?.coupon?.code || '',
+      couponDiscount,
       quote: serverQuote,
-      total: subtotal,
+      printingTotal: printingSubtotal,
+      productTotal: productSubtotal,
+      total: grandTotal,
       totalPages: selectedPages,
+      customerName,
+      customerPhone
     };
-    navigate(`/shop/${shopSlug || 'smart-printing'}/payment`, { state: paymentOrderData });
+    navigate(`/shop/${currentSlug}/payment`, { state: paymentOrderData });
   };
 
   return (
-    <div className="bill-page pb-24 md:pb-12 bg-slate-50 min-h-screen overflow-x-hidden">
+    <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen overflow-x-hidden">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
-      <main className="bill-container max-w-2xl mx-auto px-4 pt-4">
-        {/* Navigation & Stepper */}
-        <div className="flex items-center justify-between mb-3">
+      <main className="max-w-2xl mx-auto px-3 sm:px-4 pt-4 sm:pt-7 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <button
             type="button"
-            className="back-button inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600 w-fit"
             onClick={() => navigate(-1)}
           >
-            ← Back to Print Settings
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to print settings</span>
           </button>
-          <div className="brand-badge text-xs font-bold">
-            Step 3 of 3 · Bill &amp; Payment Review
+          <div className="sm:flex-1 sm:max-w-[440px]">
+            <CustomerOrderSteps currentStep={3} />
           </div>
         </div>
 
-        {/* ── Official Bill Preview Receipt Card ── */}
-        <div className="bill-card brand-card bg-white border border-slate-200/90 rounded-2xl p-5 md:p-6 shadow-sm mb-4">
-          {/* Receipt Top Header */}
-          <div className="bill-receipt-header flex items-start justify-between pb-4 border-b border-slate-100 mb-4">
+        {/* Checkout Sheet (PrintOnlineQR-inspired layout in PrintNest clean styling) */}
+        <article className="pn-sheet pn-enter rounded-3xl p-4 sm:p-6 space-y-4 overflow-hidden">
+          {/* Header */}
+          <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-xl">🧾</span>
-                <h1 className="text-xl font-black text-slate-900 tracking-tight">Print Order Bill Preview</h1>
-              </div>
-              <p className="text-xs text-slate-500">
-                Shop: <strong className="text-slate-800">{shop?.name || 'Smart Printing'}</strong>
-                {shop?.city ? ` · ${shop.city}` : ''}
+              <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
+                {shop?.name || 'Smart Printing'}
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Shop {shop?.slug || currentSlug} · Checkout
               </p>
-              {shop?.phone && (
-                <p className="text-[11px] text-slate-400">Phone: {shop.phone}</p>
-              )}
             </div>
-            <div className="text-right">
-              <span className="text-[11px] font-mono text-slate-400 block">Ref: #{jobId.slice(0, 12)}</span>
-              <span className="text-[10px] text-slate-400 block">{new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-            </div>
+            <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-extrabold shrink-0">
+              Step 3 of 4
+            </span>
           </div>
 
-          {/* Customer Details Inputs */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+          {/* 1. Your Documents Card */}
+          <section className="space-y-2">
+            <h2 className="text-xs font-extrabold text-slate-700">Your documents</h2>
+            <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+              <div className="space-y-2.5">
+                {orderFiles.map((file, index) => {
+                  const settings = file.settings;
+                  const calculation = calculations[index] || {};
+                  const isXerox = settings.printType === 'xerox';
+                  const isDouble = settings.sides && settings.sides !== 'single';
+                  const pps = Number(settings.pagesPerSheet || 1);
+
+                  return (
+                    <div
+                      key={file.id || `${file.storedName}-${index}`}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
+                          <FileText className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 truncate" title={file.originalName}>
+                            {getFileName(file)}
+                          </h3>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {calculation.count || file.pages || 1} pages · {settings.copies || 1} {(Number(settings.copies || 1) === 1 ? 'copy' : 'copies')} · {isXerox ? 'Xerox B&W' : settings.color === 'color' ? 'Colour' : 'B/W'}
+                            {isDouble ? ' · Double-side' : ''}
+                            {pps > 1 ? ` · ${pps}/sheet` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <strong className="text-xs sm:text-sm font-black font-mono text-slate-900 tabular-nums shrink-0">
+                        {formatCurrency(calculation.total)}
+                      </strong>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="border-t border-dashed border-slate-200 pt-2.5 space-y-1">
+                <p className="text-[11px] text-slate-500">
+                  {orderFiles.length} document{orderFiles.length !== 1 ? 's' : ''} · {selectedPages} total pages ({totalSheets} physical sheet{totalSheets !== 1 ? 's' : ''})
+                </p>
+                <div className="flex items-center justify-between text-xs sm:text-sm">
+                  <strong className="font-extrabold text-slate-900">Printing subtotal</strong>
+                  <strong className="font-black font-mono text-slate-900 tabular-nums">{formatCurrency(printingSubtotal)}</strong>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Add More Products (PrintOnlineQR 3-Column Image Grid Style) */}
+          {shopProducts.length > 0 && (
+            <section className="space-y-3 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+                    <ShoppingCart className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight">
+                      Add more products
+                    </h2>
+                    <p className="text-[11px] text-slate-500">Commonly bought together</p>
+                  </div>
+                </div>
+                <Link
+                  to={`/shop/${currentSlug}/products`}
+                  className="text-xs font-extrabold text-blue-600 hover:text-blue-700 hover:underline shrink-0"
+                >
+                  View all →
+                </Link>
+              </div>
+
+              {productCategories.length > 2 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pn-no-scrollbar">
+                  {productCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold border transition shrink-0 ${
+                        selectedCategory === cat
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                {visibleProducts.map((prod) => {
+                  const qty = productCart[prod.id] || 0;
+                  return (
+                    <div
+                      key={prod.id}
+                      data-testid={`bill-product-card-${prod.id}`}
+                      className={`rounded-2xl border p-2.5 flex flex-col justify-between transition ${
+                        qty > 0
+                          ? 'border-blue-500 bg-blue-50/35 ring-1 ring-blue-200'
+                          : 'border-slate-200 bg-white hover:border-slate-300 shadow-2xs'
+                      }`}
+                    >
+                      <div>
+                        <div className="w-full aspect-square rounded-xl bg-slate-50 border border-slate-200/80 overflow-hidden flex items-center justify-center mb-2">
+                          {prod.image ? (
+                            <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <ShoppingBag className="w-8 h-8 text-slate-300" />
+                          )}
+                        </div>
+                        <h3 className="text-[11px] sm:text-xs font-bold text-slate-900 line-clamp-2 leading-snug" title={prod.name}>
+                          {prod.name}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 mt-2 pt-1">
+                        <strong className="text-xs sm:text-sm font-black font-mono text-slate-900 tabular-nums">
+                          ₹{Number(prod.price || 0)}
+                        </strong>
+
+                        {qty > 0 ? (
+                          <div className="flex items-center gap-0.5 bg-blue-50 border border-blue-200 rounded-lg p-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => updateProductQty(prod.id, -1)}
+                              aria-label={`Decrease ${prod.name}`}
+                              className="w-6 h-6 rounded-md bg-white text-slate-700 hover:bg-slate-100 flex items-center justify-center shadow-2xs"
+                            >
+                              {qty === 1 ? <Trash2 className="w-3 h-3 text-rose-500" /> : <Minus className="w-3 h-3" />}
+                            </button>
+                            <span className="w-5 text-center text-[11px] font-black font-mono text-blue-900 tabular-nums">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateProductQty(prod.id, 1)}
+                              disabled={qty >= Number(prod.stock ?? 99)}
+                              aria-label={`Increase ${prod.name}`}
+                              className="w-6 h-6 rounded-md bg-blue-600 text-white hover:bg-blue-700 flex items-center justify-center disabled:opacity-40"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => updateProductQty(prod.id, 1)}
+                            aria-label={`Add ${prod.name}`}
+                            className="w-7 h-7 rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-xs transition shrink-0"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {selectedProductItems.length > 0 && (
+                <div className="p-3 rounded-2xl bg-blue-50/50 border border-blue-200/80 space-y-1.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-800 block">
+                    Added Shop Products
+                  </span>
+                  {selectedProductItems.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-700 font-semibold truncate">
+                        {item.name} × {item.quantity}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums shrink-0">
+                        {formatCurrency(item.subtotal)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 3. Coupons & Promo Code Card */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                  <Tag className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h2 className="text-xs font-extrabold text-slate-900">Apply Coupon / Promo Code</h2>
+                  <p className="text-[11px] text-slate-500">Save on printing or stationery products</p>
+                </div>
+              </div>
+              {appliedCoupon && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                  −{formatCurrency(couponDiscount)} OFF
+                </span>
+              )}
+            </div>
+
+            {appliedCoupon ? (
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="text-xs font-black font-mono text-emerald-900 block leading-snug">
+                      {appliedCoupon.coupon.code} applied · You saved {formatCurrency(couponDiscount)}
+                    </span>
+                    {appliedCoupon.coupon.title && (
+                      <span className="text-[10.5px] text-emerald-700 block truncate">{appliedCoupon.coupon.title}</span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppliedCoupon(null);
+                    setCouponInput('');
+                    setCouponError('');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-[11px] font-bold text-rose-600 hover:bg-rose-50 shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Remove</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={couponInput}
+                  onChange={(e) => {
+                    setCouponInput(e.target.value.toUpperCase());
+                    if (couponError) setCouponError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void validateAndApplyCoupon();
+                    }
+                  }}
+                  placeholder="ENTER COUPON CODE"
+                  aria-label="Coupon code"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold uppercase text-slate-900 placeholder:text-slate-400"
+                />
+                <button
+                  type="button"
+                  disabled={validatingCoupon || !couponInput.trim()}
+                  onClick={() => void validateAndApplyCoupon()}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition shrink-0 disabled:opacity-45"
+                >
+                  {validatingCoupon ? 'Checking…' : 'Apply'}
+                </button>
+              </div>
+            )}
+
+            {couponError && (
+              <p role="alert" className="text-[11px] font-bold text-rose-600">
+                {couponError}
+              </p>
+            )}
+
+            {publicCoupons.length > 0 && !appliedCoupon && (
+              <div className="space-y-1.5 pt-1">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                  Available Shop Coupons
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {publicCoupons.map((c) => (
+                    <button
+                      key={c.id || c.code}
+                      type="button"
+                      onClick={() => void validateAndApplyCoupon(c.code)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-50/70 hover:bg-blue-100 border border-dashed border-blue-300 text-left transition"
+                    >
+                      <span className="text-[11px] font-black font-mono text-blue-800">{c.code}</span>
+                      <span className="text-[10px] font-bold text-slate-600">
+                        · {c.discount_type === 'percent' ? `${c.discount_value}% OFF` : `₹${c.discount_value} OFF`}
+                        {c.min_order_amount > 0 ? ` (Min ₹${c.min_order_amount})` : ''}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 4. Bill Summary Card (Matches PrintOnlineQR Design) */}
+          <section className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+            <div className="flex items-center gap-2 pb-1">
+              <Receipt className="w-4 h-4 text-slate-600" />
+              <h2 className="text-xs sm:text-sm font-extrabold text-slate-900">Bill summary</h2>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Printing Subtotal</span>
+                <span className="font-mono font-bold text-slate-800 tabular-nums">{formatCurrency(printingSubtotal)}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Products Subtotal</span>
+                <span className="font-mono font-bold text-slate-800 tabular-nums">{formatCurrency(productSubtotal)}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Items Subtotal</span>
+                <span className="font-mono font-bold text-slate-800 tabular-nums">{formatCurrency(itemsSubtotal)}</span>
+              </div>
+              {couponDiscount > 0 && (
+                <div className="flex justify-between text-emerald-700 font-bold">
+                  <span>Coupon Discount ({appliedCoupon?.coupon?.code})</span>
+                  <span className="font-mono tabular-nums">−{formatCurrency(couponDiscount)}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-between items-baseline pt-2.5 border-t border-slate-200">
+              <strong className="text-sm font-extrabold text-slate-900">Total Payable</strong>
+              <strong className="text-xl sm:text-2xl font-black font-mono text-slate-900 tabular-nums">
+                {formatCurrency(grandTotal)}
+              </strong>
+            </div>
+          </section>
+
+          {/* 5. Pickup Details */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/80">
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Customer Name (Optional)</label>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pickup Name (Optional)</label>
               <input
                 type="text"
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600"
+                className="w-full px-3 py-2 rounded-xl text-xs"
                 placeholder="Walk-in Customer"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">WhatsApp / Phone (For SMS Updates)</label>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Mobile Number (For Tracking)</label>
               <input
                 type="tel"
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600"
+                className="w-full px-3 py-2 rounded-xl text-xs"
                 placeholder="e.g. 9876543210"
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}
@@ -246,159 +751,88 @@ export default function BillPage() {
             </div>
           </div>
 
-          {/* Document Breakdown */}
-          <div className="space-y-3 mb-5">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
-              Document Print Details ({orderFiles.length})
+          {/* 6. Choose How to Pay */}
+          <div className="space-y-2.5">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+              Choose how to pay
             </h2>
 
-            {orderFiles.map((file, index) => {
-              const settings = file.settings;
-              const calculation = calculations[index] || {};
-              const isXerox = settings.printType === 'xerox';
+            {onlineAvailable && grandTotal > 0 && (
+              <div className="p-4 rounded-2xl border-2 border-blue-200 bg-blue-50/40 hover:border-blue-600 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <CreditCard className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-black text-slate-900">Pay Online (UPI, Cards &amp; NetBanking)</h3>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        Instant Print Start
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Settle directly via {shop?.name || 'shop'}&apos;s Razorpay checkout.
+                    </p>
+                  </div>
+                </div>
 
-              return (
-                <section
-                  className="bill-file-breakdown p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80"
-                  key={file.id || `${file.storedName}-${index}`}
+                <button
+                  type="button"
+                  onClick={handleProceedToOnline}
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0"
                 >
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                      Doc {index + 1} · {settings.paperSize} · {isXerox ? 'Xerox' : 'Printer'}
-                    </span>
-                    <strong className="text-sm font-black text-blue-600">
-                      {formatCurrency(calculation.total)}
-                    </strong>
-                  </div>
-
-                  <h3 className="text-xs font-bold text-slate-900 truncate mb-1">
-                    {getFileName(file)}
-                  </h3>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] py-1.5 border-t border-b border-slate-200/60 my-1.5 text-slate-600">
-                    <div><span className="text-slate-400">Color:</span> <strong className="text-slate-700">{isXerox ? 'B&W' : settings.color === 'color' ? 'Color' : 'B&W'}</strong></div>
-                    <div><span className="text-slate-400">Sides:</span> <strong className="text-slate-700">{settings.sides === 'double' ? 'Double' : 'Single'}</strong></div>
-                    <div><span className="text-slate-400">Copies:</span> <strong className="text-slate-700">{settings.copies}</strong></div>
-                    <div><span className="text-slate-400">Sheets:</span> <strong className="text-slate-700">{calculation.billableSheets || 1}</strong></div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
-                    <span>Formula:</span>
-                    <strong className="text-slate-700 font-mono">
-                      {calculation.calculation || `${calculation.billableSheets} sheets × ${calculation.copies} copies × ${formatCurrency(calculation.pricePerUnit)}`}
-                    </strong>
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-
-          {/* Pricing Summary Box */}
-          <section className="bill-price p-3.5 rounded-xl bg-blue-50/70 border border-blue-100 space-y-1.5 mb-5">
-            <div className="flex justify-between text-xs text-slate-600">
-              <span>Total Printable Pages</span>
-              <strong className="text-slate-800">{selectedPages} pages</strong>
-            </div>
-            <div className="flex justify-between text-xs text-slate-600">
-              <span>Convenience Fee</span>
-              <strong className="text-emerald-600 font-bold">FREE (₹0.00)</strong>
-            </div>
-            <div className="flex justify-between items-baseline pt-2 border-t border-blue-200">
-              <span className="text-sm font-extrabold text-slate-900">Total Payable Amount</span>
-              <strong className="text-2xl font-black text-blue-600">{formatCurrency(subtotal)}</strong>
-            </div>
-          </section>
-
-          {/* Payment Selection & Creation Cards (Responsive & Never Overflow) */}
-          <div className="space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-black uppercase tracking-wider text-slate-400">
-                Choose Payment Method
-              </h2>
-              <span className="text-[10px] font-bold text-slate-400">
-                Instant Automated Spooling
-              </span>
-            </div>
-
-            {/* Option 1: Pay Cash at Shop Counter */}
-            <div className="group relative p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 hover:border-blue-600 bg-white hover:bg-blue-50/20 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200/60 text-blue-600 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
-                  <Banknote className="w-5 h-5 text-blue-600" />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-900 tracking-tight">
-                      Pay Cash at Counter
-                    </h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-blue-50 text-blue-700 border border-blue-200/80">
-                      Pay on Pickup
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Immediately queues your print job. Pay <strong className="text-slate-800 font-bold">{formatCurrency(subtotal)}</strong> cash when collecting sheets at the counter.
-                  </p>
-                </div>
+                  <span>Pay {formatCurrency(grandTotal)} Online</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
+            )}
 
-              <button
-                type="button"
-                className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] shadow-sm shadow-blue-500/20 transition-all flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={submittingCash}
-                onClick={handleCashOrder}
-              >
-                {submittingCash ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Queueing Print...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Order &amp; Pay at Counter</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* Option 2: Pay via UPI QR */}
-            <div className="group relative p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 hover:border-emerald-600 bg-white hover:bg-emerald-50/20 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200/60 text-emerald-600 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
-                  <QrCode className="w-5 h-5 text-emerald-600" />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-900 tracking-tight">
-                      Pay Online via UPI QR
-                    </h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-                      Instant &amp; Touchless
-                    </span>
+            {counterAvailable && (
+              <div className="p-4 rounded-2xl border-2 border-slate-200 bg-white hover:border-slate-400 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+                    <Banknote className="w-5 h-5" />
                   </div>
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Instant scan &amp; pay via Google Pay, PhonePe, Paytm, or BHIM. Zero extra charges.
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-black text-slate-900">Pay Cash at Counter</h3>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                        Pay on Pickup
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Reserve this job now and pay <strong className="font-mono text-slate-900">{formatCurrency(grandTotal)}</strong> at the counter.
+                    </p>
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={submittingCash}
+                  onClick={handleCashOrder}
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
+                >
+                  {submittingCash ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Submitting…</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Place Counter Order</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
+                </button>
               </div>
+            )}
 
-              <button
-                type="button"
-                className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] shadow-sm shadow-emerald-500/20 transition-all flex items-center justify-center gap-2 shrink-0"
-                onClick={handleProceedToUpi}
-              >
-                <span>Pay {formatCurrency(subtotal)} with UPI QR</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Privacy & Safety Assurance */}
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60 flex items-center justify-center gap-2 text-[11px] text-slate-500 text-center">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/70 flex items-center justify-center gap-2 text-[11px] text-slate-500 text-center">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Direct counter printer integration • Files auto-deleted post collection</span>
+              <span>Encrypted file handling · Documents deleted cleanly after pickup</span>
             </div>
           </div>
-        </div>
+        </article>
       </main>
     </div>
   );

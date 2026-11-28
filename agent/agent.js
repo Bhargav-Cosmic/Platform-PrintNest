@@ -868,11 +868,20 @@ function setupSocket() {
     emitAgentLog('WARNING', 'Restarting PrintNest Agent as requested...', { source: 'lifecycle' });
     const launcher = path.join(__dirname, 'LaunchPrintNest.vbs');
     if (process.platform === 'win32' && fs.existsSync(launcher)) {
+      const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const wscript = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
-      const child = spawn(wscript, [launcher, 'background'], { detached: true, stdio: 'ignore', windowsHide: true });
+      // Wait for this process to exit first so LaunchPrintNest.vbs's single-instance WMI check does not skip restart.
+      const escapedWscript = wscript.replace(/'/g, "''");
+      const escapedLauncher = launcher.replace(/'/g, "''");
+      const restartCmd = `Start-Sleep -Milliseconds 1300; Start-Process -FilePath '${escapedWscript}' -ArgumentList '"${escapedLauncher}"','background' -WindowStyle Hidden`;
+      const child = spawn(ps, ['-NoProfile', '-NonInteractive', '-Command', restartCmd], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
       child.unref();
     }
-    setTimeout(() => process.exit(0), 600);
+    setTimeout(() => process.exit(0), 250);
   });
 
   socket.on('NEW_PRINT_JOB', (job) => {

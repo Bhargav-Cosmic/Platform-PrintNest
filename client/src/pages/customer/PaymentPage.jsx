@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { CreditCard, Banknote, ShieldCheck, Lock, AlertCircle, ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { formatCurrency } from '../../utils/order';
 
 export default function PaymentPage() {
@@ -17,18 +19,23 @@ export default function PaymentPage() {
   const [paymentMethod, setPaymentMethod] = useState('cash'); // 'razorpay' | 'cash' | 'none'
 
   const [customerName, setCustomerName] = useState(() => {
+    if (location.state?.customerName) return location.state.customerName;
     try { return JSON.parse(localStorage.getItem('printonlineqr_customer'))?.name || ''; } catch { return ''; }
   });
   const [customerPhone, setCustomerPhone] = useState(() => {
+    if (location.state?.customerPhone) return location.state.customerPhone;
     try { return JSON.parse(localStorage.getItem('printonlineqr_customer'))?.phone || ''; } catch { return ''; }
   });
 
   useEffect(() => {
     setLoadingShop(true);
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then(res => res.json())
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then(data => {
-        if (data.success && data.data) {
+        if (data?.success && data.data) {
           setShop(data.data);
           const gw = data.data.payment_gateway || {};
           const onlineOk = Boolean(data.data.accept_online_payments && gw.pay_online_enabled && gw.razorpay_key_id);
@@ -54,20 +61,32 @@ export default function PaymentPage() {
 
   if (!hasOrderData) {
     return (
-      <div className="payment-page empty-state-page pb-24 md:pb-8">
+      <div className="pn-canvas min-h-screen pb-24 md:pb-8 flex flex-col">
         <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
-        <main className="empty-state mt-12">
-          <h1>Order information is missing.</h1>
-          <p>Please return to the bill and continue to payment again.</p>
-          <button className="continue-button" onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/bill`)}>
-            ← Back to Bill
-          </button>
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="pn-sheet rounded-3xl p-8 max-w-md w-full text-center">
+            <div className="w-14 h-14 bg-amber-50 text-amber-600 border border-amber-200 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <AlertCircle className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-black text-slate-900 mb-2">Order information is missing.</h1>
+            <p className="text-xs text-slate-600 mb-6">Please return to the bill and continue to payment again.</p>
+            <button
+              type="button"
+              className="w-full py-3.5 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold transition"
+              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/bill`)}
+            >
+              ← Back to Bill
+            </button>
+          </div>
         </main>
       </div>
     );
   }
 
   const { files, totalPages, total, jobId } = orderData;
+  const products = Array.isArray(orderData.products) ? orderData.products : [];
+  const couponCode = String(orderData.couponCode || '').trim();
+  const couponDiscount = Number(orderData.couponDiscount || 0);
   const displayTotal = Number(total);
 
   const gw = shop?.payment_gateway || {};
@@ -79,6 +98,9 @@ export default function PaymentPage() {
       cashPending,
       paymentStatus,
       files,
+      products,
+      couponCode: couponCode || null,
+      couponDiscount,
       total: Number(serverAmount ?? displayTotal),
       totalPages: Number(serverPages ?? totalPages),
       jobId: orderId,
@@ -87,6 +109,7 @@ export default function PaymentPage() {
     };
     try {
       sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
+      sessionStorage.removeItem(`printnest_bill_cart_${shopSlug || 'smart-printing'}`);
       if (trackingToken && orderId) {
         sessionStorage.setItem(`printnest_track_${orderId}`, trackingToken);
         localStorage.setItem(`printnest_track_${orderId}`, trackingToken);
@@ -115,11 +138,16 @@ export default function PaymentPage() {
       customer_email: savedCustomer?.email || '',
       customer_id: savedCustomer?.id || undefined,
       paymentMethod: method,
+      couponCode: couponCode || undefined,
       files: files.map((file) => ({
         storedName: file.storedName,
         originalName: file.originalName,
         pages: file.pages,
         settings: file.settings,
+      })),
+      products: products.map((p) => ({
+        id: p.id,
+        quantity: p.quantity,
       })),
     };
     return { headers, body };
@@ -246,62 +274,91 @@ export default function PaymentPage() {
   };
 
   return (
-    <div className="payment-page pb-24 md:pb-8">
+    <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
-      <main className="bill-container">
-        <div className="bill-card">
-          <span className="status-badge">Secure Checkout</span>
-          <h1 className="text-2xl font-black mt-2">Complete your payment</h1>
-          <p className="text-xs text-slate-500 mb-6">
-            Print jobs at <strong>{shop?.name || 'this shop'}</strong> start automatically once payment is verified by the gateway or collected at the counter.
-          </p>
+      <main className="max-w-xl mx-auto px-4 pt-5 sm:pt-7 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600 w-fit"
+            onClick={() => navigate(-1)}
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to bill</span>
+          </button>
+          <div className="sm:flex-1 sm:max-w-[420px]">
+            <CustomerOrderSteps currentStep={3} />
+          </div>
+        </div>
+
+        <section className="pn-sheet pn-enter rounded-3xl p-5 sm:p-7 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+            <div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-bold">
+                <Lock className="w-3 h-3" />
+                Secure Checkout
+              </span>
+              <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-2">Complete payment</h1>
+              <p className="text-xs text-slate-500 mt-1">
+                Print jobs at <strong className="text-slate-800">{shop?.name || 'this counter'}</strong> dispatch as soon as payment confirms.
+              </p>
+            </div>
+            <div className="px-3.5 py-2 rounded-2xl bg-slate-900 text-white text-right shrink-0">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Payable</span>
+              <strong className="text-lg font-black font-mono tabular-nums">{formatCurrency(displayTotal)}</strong>
+            </div>
+          </div>
 
           {paymentError && (
-            <div className="payment-error" role="alert">
-              <strong>Payment not completed</strong>
-              <span>{paymentError}</span>
-              <small>Your documents have not been sent for printing yet.</small>
+            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-1" role="alert">
+              <div className="flex items-center gap-2 font-extrabold text-red-900">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>Payment not completed</span>
+              </div>
+              <p>{paymentError}</p>
+              <p className="text-[11px] text-red-700">Your documents have not been sent for printing yet.</p>
             </div>
           )}
 
           {/* Customer Details */}
-          <div className="mb-6 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider">Your Details (For Pickup)</h3>
+          <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/80 space-y-3">
+            <h3 className="text-xs font-extrabold text-slate-700">Pickup Details</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1">Your Name</label>
+                <label className="text-[11px] font-bold text-slate-600 block mb-1">Your Name</label>
                 <input
                   type="text"
                   placeholder="e.g. Rahul Sharma"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                  className="w-full px-3 py-2 rounded-xl text-xs"
                 />
               </div>
               <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1">Mobile Number</label>
+                <label className="text-[11px] font-bold text-slate-600 block mb-1">Mobile Number</label>
                 <input
                   type="tel"
                   placeholder="e.g. 9876543210"
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                  className="w-full px-3 py-2 rounded-xl text-xs"
                 />
               </div>
             </div>
           </div>
 
-          {/* Payment Method Selector (Only shows genuinely configured & active methods) */}
-          <div className="mb-6">
-            <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider mb-2">Select Payment Method</h3>
+          {/* Payment Method Selector */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-extrabold text-slate-700">Select Payment Method</h3>
             {loadingShop ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-                Checking available payment methods for {shop?.name || 'this shop'}…
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
+                <span>Checking available payment methods for {shop?.name || 'this shop'}…</span>
               </div>
             ) : !onlineAvailable && !counterAvailable ? (
-              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold">
                 No payment methods are currently enabled by this shop. Please speak to the shop counter.
               </div>
             ) : (
@@ -310,15 +367,18 @@ export default function PaymentPage() {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('razorpay')}
-                    className={`p-3.5 rounded-xl border text-left font-bold text-xs transition ${
+                    className={`p-4 rounded-2xl border-2 text-left transition-all ${
                       paymentMethod === 'razorpay'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-sm'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-100'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    💳 Pay Online (Razorpay{gw.mode === 'test' ? ' — Test Mode' : ''})
-                    <span className="block text-[10px] font-normal text-slate-500 mt-1">
-                      UPI (GPay, PhonePe, Paytm), Cards & NetBanking
+                    <div className="flex items-center gap-2 font-extrabold text-xs text-slate-900">
+                      <CreditCard className={`w-4 h-4 ${paymentMethod === 'razorpay' ? 'text-blue-600' : 'text-slate-500'}`} />
+                      <span>Pay Online (Razorpay{gw.mode === 'test' ? ' Test' : ''})</span>
+                    </div>
+                    <span className="block text-[11px] text-slate-500 mt-1.5">
+                      UPI (GPay, PhonePe, Paytm), Cards &amp; NetBanking
                     </span>
                   </button>
                 )}
@@ -327,14 +387,17 @@ export default function PaymentPage() {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`p-3.5 rounded-xl border text-left font-bold text-xs transition ${
+                    className={`p-4 rounded-2xl border-2 text-left transition-all ${
                       paymentMethod === 'cash'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-sm'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'border-blue-600 bg-blue-50/70 ring-2 ring-blue-100'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    💵 Pay at Counter
-                    <span className="block text-[10px] font-normal text-slate-500 mt-1">Cash or Counter UPI</span>
+                    <div className="flex items-center gap-2 font-extrabold text-xs text-slate-900">
+                      <Banknote className={`w-4 h-4 ${paymentMethod === 'cash' ? 'text-blue-600' : 'text-slate-500'}`} />
+                      <span>Pay at Counter</span>
+                    </div>
+                    <span className="block text-[11px] text-slate-500 mt-1.5">Cash or UPI at shop desk</span>
                   </button>
                 )}
               </div>
@@ -342,57 +405,64 @@ export default function PaymentPage() {
           </div>
 
           {paymentMethod === 'razorpay' && onlineAvailable && (
-            <div className="my-5 p-4 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-950">
-              <strong>Verified Gateway Settlement:</strong>
-              <p className="mt-1 text-slate-700">
-                Clicking Pay Online opens <strong>{shop?.name}&apos;s</strong> verified Razorpay Checkout. Supports UPI QR/apps, Cards & NetBanking. Printing starts automatically upon verified signature.
+            <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200 text-xs text-blue-950 flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+              <p>
+                Opens <strong>{shop?.name}&apos;s</strong> verified Razorpay checkout. Printing begins automatically upon signature verification.
               </p>
             </div>
           )}
 
           {paymentMethod === 'cash' && counterAvailable && (
-            <div className="my-5 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-              <strong>Pay at counter before printing starts:</strong>
-              <p className="mt-1 text-slate-700">
-                Your order will stay held until you pay <strong>{formatCurrency(displayTotal)}</strong> at the counter and staff mark cash as collected.
-              </p>
+            <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900">
+              Your job stays queued until you pay <strong className="font-mono">{formatCurrency(displayTotal)}</strong> at the counter and staff mark it collected.
             </div>
           )}
 
-          {/* Order Summary Recap */}
-          <div className="bill-section border-t border-slate-100 pt-4">
-            <div className="bill-details">
+          <div className={`p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 grid gap-2 text-center text-xs ${products.length > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            <div>
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">Files</span>
+              <strong className="font-black text-slate-900 font-mono">{files.length}</strong>
+            </div>
+            <div>
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">Pages</span>
+              <strong className="font-black text-slate-900 font-mono">{totalPages}</strong>
+            </div>
+            {products.length > 0 && (
               <div>
-                <span>Documents</span>
-                <strong>{files.length}</strong>
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">Items</span>
+                <strong className="font-black text-slate-900 font-mono">{products.reduce((s, p) => s + (p.quantity || 1), 0)}</strong>
               </div>
-              <div>
-                <span>Selected Pages</span>
-                <strong>{totalPages}</strong>
-              </div>
-              <div>
-                <span>Total Amount</span>
-                <strong className="text-blue-700">{formatCurrency(displayTotal)}</strong>
-              </div>
+            )}
+            <div>
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">Total</span>
+              <strong className="font-black text-blue-700 font-mono tabular-nums">{formatCurrency(displayTotal)}</strong>
             </div>
           </div>
 
           <button
-            className="continue-button mt-6"
+            type="button"
             disabled={loading || loadingShop || paymentMethod === 'none'}
             onClick={() => (paymentMethod === 'razorpay' ? handlePayOnlineRazorpay() : handlePayAtCounter())}
+            className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition disabled:opacity-45"
           >
-            {loading
-              ? 'Processing payment…'
-              : paymentMethod === 'razorpay'
-              ? `Pay Online Securely (${formatCurrency(displayTotal)})`
-              : `Confirm & Pay at Counter (${formatCurrency(displayTotal)})`}
+            {loading ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Processing payment…</span>
+              </>
+            ) : (
+              <>
+                <span>
+                  {paymentMethod === 'razorpay'
+                    ? `Pay Online (${formatCurrency(displayTotal)})`
+                    : `Confirm Counter Order (${formatCurrency(displayTotal)})`}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
-
-          <button className="bill-back mt-3" onClick={() => navigate(-1)}>
-            ← Back to Bill
-          </button>
-        </div>
+        </section>
       </main>
     </div>
   );

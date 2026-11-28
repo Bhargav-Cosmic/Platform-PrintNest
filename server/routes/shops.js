@@ -2,6 +2,7 @@ import express from 'express';
 import { store } from '../data/store.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { getShopPublicPaymentSummary } from '../services/payments/paymentRepository.js';
+import { getPublicShopCoupons } from '../services/coupons.js';
 
 const router = express.Router();
 
@@ -50,7 +51,8 @@ router.get('/:slug', (req, res) => {
     accept_cash_at_counter: paymentSummary.pay_at_counter_enabled,
     payment_gateway: paymentSummary,
     pricing: shop.pricing,
-    services: Array.isArray(shop.services) ? shop.services.filter(s => s.enabled) : []
+    services: Array.isArray(shop.services) ? shop.services.filter(s => s.enabled) : [],
+    coupons: getPublicShopCoupons(shop)
   };
 
   return res.json({ success: true, data: publicData });

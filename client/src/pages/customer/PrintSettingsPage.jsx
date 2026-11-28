@@ -2,6 +2,8 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import HorizontalDocumentPreview from '../../components/HorizontalDocumentPreview';
+import CustomerOrderSteps from '../../components/CustomerOrderSteps';
+import { FileText } from 'lucide-react';
 import {
   calculateFilePrice,
   calculateOrderTotal,
@@ -17,33 +19,14 @@ import {
   MARGINS_OPTIONS
 } from '../../utils/order';
 
-// SVG N-up layout definitions matching PhysicalSheetPreview & pdfLayout.js
-const NUP_LAYOUTS_LANDSCAPE = {
-  1: { cols: 1, rows: 1 },
-  2: { cols: 2, rows: 1 },
-  3: { cols: 3, rows: 1 },
-  4: { cols: 2, rows: 2 },
-  6: { cols: 3, rows: 2 },
-  8: { cols: 4, rows: 2 },
-  9: { cols: 3, rows: 3 },
-  16: { cols: 4, rows: 4 },
-};
-const NUP_LAYOUTS_PORTRAIT = {
-  1: { cols: 1, rows: 1 },
-  2: { cols: 1, rows: 2 },
-  3: { cols: 1, rows: 3 },
-  4: { cols: 2, rows: 2 },
-  6: { cols: 2, rows: 3 },
-  8: { cols: 2, rows: 4 },
-  9: { cols: 3, rows: 3 },
-  16: { cols: 4, rows: 4 },
-};
+import {
+  getNupGrid,
+  resolvePagesPerSheet,
+} from '../../utils/printLayoutGeometry';
 
 function NUpSVGIcon({ pages, orientation = 'portrait' }) {
   const isLandscape = orientation === 'landscape';
-  const table = isLandscape ? NUP_LAYOUTS_LANDSCAPE : NUP_LAYOUTS_PORTRAIT;
-  const layout = table[pages] || NUP_LAYOUTS_PORTRAIT[1];
-  const { cols, rows } = layout;
+  const { cols, rows } = getNupGrid(pages, orientation);
   const W = isLandscape ? 24 : 18, H = isLandscape ? 18 : 24;
   const gap = 1.0;
   const cellW = (W - gap * (cols + 1)) / cols;
@@ -439,19 +422,20 @@ export default function PrintSettingsPage() {
 
   if (!files.length) {
     return (
-      <div className="min-h-screen bg-[#f5f7fb] flex items-center justify-center p-4">
+      <div className="min-h-screen pn-canvas flex items-center justify-center p-4">
         <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
-        <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-slate-200 text-center shadow-sm">
-          <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto mb-4 text-2xl">
-            📄
+        <div className="max-w-md w-full pn-sheet rounded-3xl p-8 text-center">
+          <div className="w-14 h-14 bg-blue-50 text-blue-600 border border-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
+            <FileText className="w-7 h-7" />
           </div>
-          <h1 className="text-xl font-bold text-slate-900 mb-2">No documents to configure</h1>
-          <p className="text-xs text-slate-500 mb-6">Please upload documents first to customize print settings.</p>
+          <h1 className="text-xl font-black text-slate-900 mb-2">No documents to configure</h1>
+          <p className="text-xs text-slate-500 mb-6">Upload your documents first to choose print settings and preview pages.</p>
           <button
+            type="button"
             onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/upload`)}
-            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition shadow-sm"
+            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-extrabold transition shadow-sm"
           >
-            Upload Documents
+            Upload documents
           </button>
         </div>
       </div>
@@ -462,32 +446,44 @@ export default function PrintSettingsPage() {
   const maxAllowedCopies = Number(shop?.settings?.max_copies) || 100;
   const minAllowedCopies = Number(shop?.settings?.min_copies) || 1;
 
-  // N-up sheets calculation for live preview simulation
-  const pps = isXerox
-    ? (currentSettings.microXerox === 'twoPerSheet' ? 2 : currentSettings.microXerox === 'fourPerSheet' ? 4 : currentSettings.microXerox === 'sixPerSheet' ? 6 : 1)
-    : (Number(currentSettings.pagesPerSheet) || 1);
-  const nupTable = currentSettings.orientation === 'landscape' ? NUP_LAYOUTS_LANDSCAPE : NUP_LAYOUTS_PORTRAIT;
-  const nup = nupTable[pps] || NUP_LAYOUTS_PORTRAIT[1];
+  // N-up sheets calculation synchronized with PhysicalSheetPreview & pdfLayout.js
+  const pps = resolvePagesPerSheet(currentSettings);
+  const nup = getNupGrid(pps, currentSettings.orientation || 'portrait');
 
   return (
-    <div className="min-h-screen bg-[#f5f7fb] text-slate-800 pb-20 pt-4 overflow-x-hidden">
+    <div className="min-h-screen pn-canvas text-slate-800 pb-20 pt-4 overflow-x-hidden">
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       {/* Responsive customer print flow (fluid single column on mobile, spacious 2-column split on desktop) */}
       <main className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-4">
 
-        {/* Top Action Nav: Back · + Add Documents · Doc X of Y */}
-        <div className="flex items-center justify-between text-xs font-bold text-slate-600 px-1">
-          <button
-            type="button"
-            onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/upload`)}
-            className="inline-flex items-center gap-1.5 text-slate-600 hover:text-blue-600 font-bold bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs transition"
-          >
-            <span>←</span>
-            <span>Back</span>
-          </button>
+        {/* Top Action Nav & Unified 4-Step Progress Rail */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-1">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/upload`)}
+              className="inline-flex items-center gap-1.5 text-slate-700 hover:text-blue-600 text-xs font-bold bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs transition"
+            >
+              <span>←</span>
+              <span>Back to Upload</span>
+            </button>
 
-          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => addDocInputRef.current?.click()}
+              disabled={addingDoc}
+              className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 transition text-xs font-bold shadow-2xs md:hidden"
+            >
+              + Add Docs
+            </button>
+          </div>
+
+          <div className="flex-1 md:max-w-md">
+            <CustomerOrderSteps currentStep={2} />
+          </div>
+
+          <div className="hidden md:flex items-center gap-2">
             <button
               type="button"
               onClick={() => addDocInputRef.current?.click()}
@@ -496,8 +492,8 @@ export default function PrintSettingsPage() {
             >
               + Add Documents
             </button>
-            <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100 text-[10.5px] font-extrabold uppercase tracking-wide">
-              Step 2 of 3 · Doc {activeDocument + 1} of {files.length}
+            <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100 text-[11px] font-extrabold">
+              Doc {activeDocument + 1} of {files.length}
             </span>
           </div>
         </div>
@@ -868,9 +864,20 @@ export default function PrintSettingsPage() {
                   <button
                     key={ppsVal}
                     type="button"
-                    onClick={() => updateFileSetting(activeDocument, 'pagesPerSheet', ppsVal)}
-                    className={`flex flex-col items-center justify-center p-2 rounded-xl border-2 transition-all ${
-                      (Number(currentSettings.pagesPerSheet) || 1) === ppsVal
+                    onClick={() => {
+                      setServerQuote(null);
+                      setFiles((prev) => {
+                        const next = prev.map((f, i) => (
+                          i !== activeDocument
+                            ? f
+                            : { ...f, settings: { ...f.settings, pagesPerSheet: ppsVal, microXerox: 'normal' } }
+                        ));
+                        try { sessionStorage.setItem('printnest_upload_files', JSON.stringify(next)); } catch (_) {}
+                        return next;
+                      });
+                    }}
+                    className={`flex flex-col items-center justify-center p-1.5 sm:p-2 rounded-xl border-2 transition-all ${
+                      pps === ppsVal
                         ? 'border-blue-600 bg-blue-50 text-blue-700 shadow-xs'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                     }`}

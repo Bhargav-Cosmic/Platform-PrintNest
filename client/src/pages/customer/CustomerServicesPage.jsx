@@ -32,7 +32,7 @@ export default function CustomerServicesPage() {
   const services = shop?.services || [];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 pb-20 md:pb-0">
+    <div className="customer-page pn-canvas min-h-screen text-slate-800 pb-20 md:pb-10">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <main className="max-w-5xl mx-auto px-4 py-8">
         <div className="mb-6">
