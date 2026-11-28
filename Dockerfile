@@ -18,7 +18,7 @@ ENV NODE_ENV=production
 ENV PORT=5000
 ENV LIBREOFFICE_PATH=/usr/bin/soffice
 
-# Install LibreOffice & Microsoft-compatible fonts for 1:1 Word, Excel, and PPT rendering
+# Install LibreOffice & Microsoft-compatible metric fonts for 1:1 Word, Excel, and PPT rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice \
     libreoffice-writer \
@@ -26,6 +26,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress \
     fonts-liberation \
     fonts-dejavu-core \
+    fonts-crosextra-carlito \
+    fonts-crosextra-caladea \
+    fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Install server dependencies

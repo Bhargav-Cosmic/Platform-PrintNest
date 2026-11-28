@@ -1,35 +1,40 @@
 // Authoritative rates mirror PrintOnlineQR / server pricing
 export const DEFAULT_PRICING = {
+  sides: {
+    printer: {
+      bw: { single: 3, double_long: 3, double_short: 3 },
+      color: { single: 10, double_long: 10, double_short: 10 }
+    },
+    xerox: {
+      bw: { single: 2, double_long: 2, double_short: 2 },
+      color: { single: 10, double_long: 10, double_short: 10 }
+    }
+  },
   print: {
-    A4: { bw: { single: 3, double: 3 }, color: { single: 6, double: 6 } },
-    A3: { bw: { single: 5, double: 8 }, color: { single: 12, double: 18 } },
-    A5: { bw: { single: 2, double: 3 }, color: { single: 4, double: 6 } },
-    Legal: { bw: { single: 3.5, double: 4.5 }, color: { single: 8, double: 10 } },
-    Letter: { bw: { single: 3, double: 3 }, color: { single: 6, double: 6 } },
+    A4: { bw: { single: 3, double: 3 }, color: { single: 10, double: 10 } },
+    A3: { bw: { single: 3, double: 3 }, color: { single: 10, double: 10 } },
+    A5: { bw: { single: 3, double: 3 }, color: { single: 10, double: 10 } },
+    Legal: { bw: { single: 3, double: 3 }, color: { single: 10, double: 10 } },
+    Letter: { bw: { single: 3, double: 3 }, color: { single: 10, double: 10 } },
   },
   xerox: {
     A4: { bw: 2, color: 2 },
-    A3: { bw: 4, color: 4 },
-    A5: { bw: 1.5, color: 1.5 },
-    Legal: { bw: 2.5, color: 2.5 },
+    A3: { bw: 2, color: 2 },
+    A5: { bw: 2, color: 2 },
+    Legal: { bw: 2, color: 2 },
     Letter: { bw: 2, color: 2 },
-  },
-  microXerox: {
-    twoPerSheet: 2,
-    fourPerSheet: 3,
-    sixPerSheet: 4,
   },
   paper_sizes: {
     A4: 0,
-    A3: 5,
+    A3: 0,
     A5: 0,
-    Legal: 2,
-    Letter: 1
+    Legal: 0,
+    Letter: 0
   }
 };
 
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Legal', 'Letter'];
-export const PAGES_PER_SHEET = [1, 2, 4, 6, 8, 9, 16];
+export const PAGES_PER_SHEET = [1, 2, 3, 4, 6, 8, 9, 16];
 
 export const SIDES_OPTIONS = [
   { id: 'single', label: 'Single Sided', desc: 'Printed on front only', short: 'Single' },

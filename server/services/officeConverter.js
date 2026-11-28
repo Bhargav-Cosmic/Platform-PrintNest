@@ -738,7 +738,7 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
         '--convert-to', 'pdf',
         filePath,
         '--outdir', outputDir
-      ], { timeout: 6000, windowsHide: true });
+      ], { timeout: 30000, windowsHide: true });
 
       const baseName = path.basename(filePath, path.extname(filePath));
       let generatedPdf = path.join(outputDir, `${baseName}.pdf`);
@@ -765,7 +765,7 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
         }
       }
     } catch (libreErr) {
-      if (libreErr.killed || String(libreErr.message || '').includes('platform independent libraries')) {
+      if (libreErr?.code === 'ENOENT' || String(libreErr.message || '').includes('platform independent libraries')) {
         libreOfficeBrokenOnHost = true;
       }
       console.warn(`[OfficeConverter] LibreOffice conversion error for ${originalName}, falling back to built-in converter:`, libreErr.message);

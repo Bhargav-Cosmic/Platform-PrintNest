@@ -5,6 +5,17 @@ import {
   Pause, Trash2, Printer, Cpu, HardDrive, ShieldCheck
 } from 'lucide-react';
 
+function compareSemverDiag(a = '0.0.0', b = '0.0.0') {
+  const parse = (v) => String(v || '0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 function StatusBadge({ status }) {
   const normalized = String(status || 'UNKNOWN').toUpperCase();
   if (normalized === 'PASS') {
@@ -184,10 +195,60 @@ export default function DiagnosticsAndConsole({
   const updateState = diagData?.update_status || {};
   const installedVersion = diagData?.version || '1.0.0';
   const latestVersion = diagData?.latest_version || null;
-  const updateAvailable = Boolean(latestVersion && installedVersion && latestVersion !== installedVersion);
+  const updateAvailable = Boolean(latestVersion && installedVersion && compareSemverDiag(latestVersion, installedVersion) > 0);
+  const supportsRemoteUpdate = compareSemverDiag(installedVersion, '1.1.0') >= 0;
+  const sumatraAvailable = Boolean(diagData?.sumatra_health?.installed && checks.sumatra?.status === 'PASS');
 
   return (
     <div className="space-y-5 max-w-5xl">
+      {/* Quick Hardware & Engine Readiness Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+          diagData?.connected ? 'bg-emerald-50/70 border-emerald-200' : 'bg-amber-50/70 border-amber-200'
+        }`}>
+          <div>
+            <span className="text-[11px] font-bold uppercase text-slate-500 block">Agent Status</span>
+            <strong className={`text-sm font-black ${diagData?.connected ? 'text-emerald-800' : 'text-amber-800'}`}>
+              {diagData?.connected ? `Online (${diagData?.device_name || 'Connected'})` : 'Offline — Not Connected'}
+            </strong>
+          </div>
+          <StatusBadge status={checks.agent_connection?.status} />
+        </div>
+
+        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+          sumatraAvailable ? 'bg-emerald-50/70 border-emerald-200' : 'bg-red-50/70 border-red-200'
+        }`}>
+          <div>
+            <span className="text-[11px] font-bold uppercase text-slate-500 block">SumatraPDF Print Engine</span>
+            <strong className={`text-sm font-black ${sumatraAvailable ? 'text-emerald-800' : 'text-red-700'}`}>
+              {sumatraAvailable
+                ? `Sumatra Available (v${diagData?.sumatra_health?.version || '3.6.1'})`
+                : 'Sumatra Not Verified'}
+            </strong>
+          </div>
+          <StatusBadge status={checks.sumatra?.status} />
+        </div>
+
+        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+          updateAvailable ? 'bg-indigo-50/80 border-indigo-200' : 'bg-white border-slate-200'
+        }`}>
+          <div>
+            <span className="text-[11px] font-bold uppercase text-slate-500 block">Agent Version</span>
+            <strong className="text-sm font-black text-slate-900">
+              v{installedVersion}
+              {updateAvailable && latestVersion ? ` → v${latestVersion} available` : ' (Up to date)'}
+            </strong>
+          </div>
+          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+            updateAvailable
+              ? 'bg-indigo-600 text-white border-indigo-600'
+              : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+          }`}>
+            {updateAvailable ? 'UPDATE READY' : 'CURRENT'}
+          </span>
+        </div>
+      </div>
+
       {/* Alerts */}
       {error && (
         <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-center justify-between gap-2">
@@ -367,17 +428,33 @@ export default function DiagnosticsAndConsole({
           )}
 
           {(updateAvailable || updateState.status === 'failed' || updateState.status === 'rolled_back') && diagData?.connected && (
-            <button
-              type="button"
-              disabled={applyingUpdate}
-              onClick={() => runAction(setApplyingUpdate, () => safeJson('/api/admin/agent/apply-update', {
-                method: 'POST', headers: { ...authHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: shopId })
-              }), `Update to v${latestVersion} initiated on shop PC.`)}
-              className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
-            >
-              <DownloadCloud className="w-3.5 h-3.5" />
-              {updateState.status === 'failed' || updateState.status === 'rolled_back' ? 'Retry Signed Update' : `Install Update v${latestVersion}`}
-            </button>
+            supportsRemoteUpdate ? (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                onClick={() => runAction(setApplyingUpdate, () => safeJson('/api/admin/agent/apply-update', {
+                  method: 'POST', headers: { ...authHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_id: shopId })
+                }), `Update to v${latestVersion} initiated on shop PC.`)}
+                className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
+              >
+                <DownloadCloud className="w-3.5 h-3.5" />
+                {updateState.status === 'failed' || updateState.status === 'rolled_back' ? 'Retry Signed Update' : `Install Update v${latestVersion}`}
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                  Agent <strong>v{installedVersion}</strong> predates 1-click remote updates. Run the latest installer once on this shop PC; future updates (v1.1.0+) apply automatically.
+                </div>
+                <a
+                  href="/api/agent/download"
+                  download
+                  className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  Download Latest Installer (v{latestVersion})
+                </a>
+              </div>
+            )
           )}
         </div>
 
@@ -392,7 +469,7 @@ export default function DiagnosticsAndConsole({
           </div>
 
           <div className="space-y-1.5 text-[11px] font-mono">
-            <div className="flex justify-between"><span className="text-slate-500">Installed:</span><strong>{diagData?.sumatra_health?.installed ? 'Yes' : (diagData?.connected ? 'No' : 'Unknown')}</strong></div>
+            <div className="flex justify-between"><span className="text-slate-500">Installed:</span><strong className={sumatraAvailable ? 'text-emerald-700' : 'text-red-600'}>{sumatraAvailable ? 'Yes — Sumatra Available' : (diagData?.sumatra_health?.installed ? 'Yes (Unverified)' : (diagData?.connected ? 'No' : 'Unknown'))}</strong></div>
             <div className="flex justify-between"><span className="text-slate-500">Version:</span><strong>{diagData?.sumatra_health?.version || '—'}</strong></div>
             <div>
               <span className="text-slate-500 block">Executable Path:</span>

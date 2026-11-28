@@ -1,33 +1,83 @@
 Option Explicit
 
-Dim shell, files, appDir, runtimePath, bundlePath, mode, request, started
+Dim shell, files, appDir, runtimePath, bundlePath, rawArg, mode, wmi, procs, started
 Set shell = CreateObject("WScript.Shell")
 Set files = CreateObject("Scripting.FileSystemObject")
 appDir = files.GetParentFolderName(WScript.ScriptFullName)
 runtimePath = files.BuildPath(appDir, "PrintNestRuntime.exe")
 bundlePath = files.BuildPath(appDir, "PrintNestAgent.mjs")
-mode = "background"
-If WScript.Arguments.Count > 0 Then mode = LCase(WScript.Arguments(0))
+rawArg = "background"
+If WScript.Arguments.Count > 0 Then rawArg = Trim(WScript.Arguments(0))
+mode = LCase(rawArg)
 
 If Not files.FileExists(runtimePath) Or Not files.FileExists(bundlePath) Then WScript.Quit 2
 shell.Environment("PROCESS")("PRINTNEST_AGENT_HOME") = appDir
 shell.CurrentDirectory = appDir
 
-' Avoid starting a second agent when the login startup entry and shortcut overlap.
+' Custom protocol invocation: printnest://pair?code=123456&server=http://localhost:5000
+If Left(mode, 12) = "printnest://" Then
+  shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --protocol " & Chr(34) & rawArg & Chr(34), 0, False
+  WScript.Quit 0
+End If
+
+If mode = "status" Then
+  shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --status", 0, False
+  WScript.Quit 0
+End If
+
+If mode = "pair" Then
+  shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --pair-prompt", 0, False
+  WScript.Quit 0
+End If
+
+' Avoid starting a duplicate background process when startup entry and shortcut overlap.
+started = False
 On Error Resume Next
-Set request = CreateObject("WinHttp.WinHttpRequest.5.1")
-request.SetTimeouts 250, 250, 350, 350
-request.Open "GET", "http://127.0.0.1:4820/api/status", False
-request.Send
-started = (Err.Number = 0 And request.Status = 200)
-Err.Clear
+Set wmi = GetObject("winmgmts:\\.\root\cimv2")
+Set procs = wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'PrintNestRuntime.exe'")
+Dim p
+For Each p In procs
+  If InStr(1, p.CommandLine, "PrintNestAgent.mjs", 1) > 0 Then
+    started = True
+    Exit For
+  End If
+Next
 On Error GoTo 0
+
+If mode = "dashboard" Then
+  Dim credPath, appDataDir, cfgPath, targetServerUrl
+  appDataDir = shell.ExpandEnvironmentStrings("%APPDATA%")
+  credPath = appDataDir & "\PrintNest\agent-token.dpapi"
+  If Not files.FileExists(credPath) Then
+    shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34) & " --pair-prompt", 0, True
+    started = False
+  End If
+
+  targetServerUrl = "https://printnest-a56o.onrender.com"
+  cfgPath = files.BuildPath(appDir, "config.json")
+  If files.FileExists(cfgPath) Then
+    On Error Resume Next
+    Dim f, content, re, matches
+    Set f = files.OpenTextFile(cfgPath, 1)
+    content = f.ReadAll
+    f.Close
+    Set re = New RegExp
+    re.Pattern = """serverUrl""\s*:\s*""([^""]+)"""
+    Set matches = re.Execute(content)
+    If matches.Count > 0 Then
+      targetServerUrl = matches(0).SubMatches(0)
+    End If
+    On Error GoTo 0
+  End If
+
+  If Right(targetServerUrl, 1) = "/" Then targetServerUrl = Left(targetServerUrl, Len(targetServerUrl) - 1)
+  If Not started Then
+    shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34), 0, False
+  End If
+  shell.Run targetServerUrl & "/admin/login", 1, False
+  WScript.Quit 0
+End If
 
 If Not started Then
   shell.Run Chr(34) & runtimePath & Chr(34) & " " & Chr(34) & bundlePath & Chr(34), 0, False
-End If
-
-If mode = "dashboard" Then
-  WScript.Sleep 1200
-  shell.Run "http://127.0.0.1:4820", 1, False
 End If

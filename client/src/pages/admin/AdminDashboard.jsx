@@ -3,6 +3,8 @@ import { createSocket } from '../../utils/socket';
 import { QRCodeSVG } from 'qrcode.react';
 import PrinterAndAgentSetup from '../../components/PrinterAndAgentSetup';
 import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
+import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
+import ShopPricingEditor from '../../components/ShopPricingEditor';
 import { 
   Printer, LayoutDashboard, ListOrdered, Settings, QrCode, Sparkles, 
   Cpu, CheckCircle2, AlertTriangle, RefreshCw, DollarSign,
@@ -967,6 +969,18 @@ export default function AdminDashboard() {
               </button>
 
               <button
+                onClick={() => setActiveTab('gateway')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                  activeTab === 'gateway'
+                    ? 'bg-blue-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <CreditCard className="w-4 h-4 shrink-0" />
+                <span>Payments & Gateway</span>
+              </button>
+
+              <button
                 onClick={() => setActiveTab('shop')}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'shop'
@@ -1128,6 +1142,13 @@ export default function AdminDashboard() {
                   >
                     <BarChart3 className="w-4 h-4 shrink-0" />
                     <span>Daily Reports & Revenue</span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('gateway'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'gateway' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span>Payments & Gateway</span>
                   </button>
                   <button
                     onClick={() => { setActiveTab('shop'); setMobileSidebarOpen(false); }}
@@ -1737,881 +1758,14 @@ export default function AdminDashboard() {
           {/* TAB: PRICING CONFIGURATOR (Phase 3A Dynamic Pricing)        */}
           {/* ========================================================= */}
           {activeTab === 'pricing' && pricingData && (
-            <div className="space-y-5">
-              {/* Header & Controls */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <h3 className="text-base sm:text-lg font-black text-slate-900">Printing Pricing & Rate Card</h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
-                      Rate Card v{pricingData.version || pricingData.pricing?.pricing_version || 1}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 max-w-2xl">
-                    Configure your shop's Xerox & Printer rates, print sides, paper sizes, and finishing charges. 
-                    Customer orders and quotes automatically calculate based on these rates.
-                  </p>
-                </div>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto shrink-0">
-                  <button
-                    type="button"
-                    id="btn-save-pricing"
-                    onClick={async () => {
-                      setSavingPricing(true);
-                      setAdminError('');
-                      try {
-                        const updated = await apiRequest('/api/admin/pricing', {
-                          method: 'PUT',
-                          headers: { ...authHeaders, 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ pricing: pricingData.pricing })
-                        });
-                        setPricingData(updated);
-                        showToast(`Pricing saved successfully! (Version ${updated.version})`);
-                      } catch (error) {
-                        setAdminError(error.message);
-                      } finally {
-                        setSavingPricing(false);
-                      }
-                    }}
-                    disabled={savingPricing}
-                    className="order-1 sm:order-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition flex items-center justify-center gap-1.5"
-                  >
-                    {savingPricing ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Saving Rates...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Save Pricing Rates</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setRefreshing(true);
-                      try {
-                        const refreshed = await apiRequest('/api/admin/pricing', { headers: authHeaders });
-                        setPricingData(refreshed);
-                        showToast('Pricing reloaded from server.');
-                        setAdminError('');
-                      } catch (err) {
-                        setAdminError(err.message);
-                      } finally {
-                        setRefreshing(false);
-                      }
-                    }}
-                    disabled={savingPricing || refreshing}
-                    className="order-2 sm:order-1 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-bold text-xs transition flex items-center justify-center gap-1.5"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                    <span>Cancel Changes</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Group A: Service Base & Minimums */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <Store className="w-4 h-4 text-blue-600" />
-                  <h4 className="text-sm font-black text-slate-900">A. Service Pricing & Order Charges</h4>
-                </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Xerox Rate</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={pricingData.pricing.services?.xerox_base ?? pricingData.pricing.bw_single ?? 2.0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: {
-                              ...pricingData.pricing,
-                              services: { ...(pricingData.pricing.services || {}), xerox_base: val }
-                            }
-                          });
-                        }}
-                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 block">per sheet</span>
-                  </div>
-
-                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Print Rate</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={pricingData.pricing.services?.printer_base ?? pricingData.pricing.bw_single ?? 3.0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: {
-                              ...pricingData.pricing,
-                              services: { ...(pricingData.pricing.services || {}), printer_base: val }
-                            }
-                          });
-                        }}
-                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 block">per sheet</span>
-                  </div>
-
-                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Min. Order</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={pricingData.pricing.services?.min_order_amount ?? pricingData.pricing.min_order_amount ?? 0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: {
-                              ...pricingData.pricing,
-                              min_order_amount: val,
-                              services: { ...(pricingData.pricing.services || {}), min_order_amount: val }
-                            }
-                          });
-                        }}
-                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 block">0 = none</span>
-                  </div>
-
-                  <div className="p-3 sm:p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-0.5">Handling Fee</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={pricingData.pricing.services?.service_charge ?? 0.0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: {
-                              ...pricingData.pricing,
-                              services: { ...(pricingData.pricing.services || {}), service_charge: val }
-                            }
-                          });
-                        }}
-                        className="bg-transparent text-lg sm:text-xl font-black font-mono text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 block">per order</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Group B & C: Colour & Print Side Pricing (Xerox & Printer Matrix) */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-5">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <Layers className="w-4 h-4 text-blue-600" />
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900">B & C. Colour & Print Side Pricing Matrix</h4>
-                    <p className="text-xs text-slate-500">Configurable single-sided, double-sided (long edge), and double-sided (short edge) per service and colour mode.</p>
-                  </div>
-                </div>
-
-                {/* Xerox Service Matrix */}
-                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                      📄 Xerox Service Rates
-                    </span>
-                    <span className="text-[11px] text-slate-400">walk-in photocopying</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Single</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.bw?.single ?? pricingData.pricing.bw_single ?? 2.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.bw = { ...(updatedSides.xerox.bw || {}), single: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides, bw_single: val }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Duplex (Long)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.bw?.double_long ?? pricingData.pricing.bw_double ?? 3.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.bw = { ...(updatedSides.xerox.bw || {}), double_long: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides, bw_double: val }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Duplex (Short)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.bw?.double_short ?? pricingData.pricing.bw_double ?? 3.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.bw = { ...(updatedSides.xerox.bw || {}), double_short: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Single</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.color?.single ?? pricingData.pricing.color_single ?? 8.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.color = { ...(updatedSides.xerox.color || {}), single: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Duplex (Long)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.color?.double_long ?? pricingData.pricing.color_double ?? 15.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.color = { ...(updatedSides.xerox.color || {}), double_long: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Duplex (Short)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.xerox?.color?.double_short ?? pricingData.pricing.color_double ?? 15.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.xerox = updatedSides.xerox || {};
-                            updatedSides.xerox.color = { ...(updatedSides.xerox.color || {}), double_short: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Printer Service Matrix */}
-                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                      🖨️ Printer Service Rates
-                    </span>
-                    <span className="text-[11px] text-slate-400">digital document printing</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Single</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.bw?.single ?? pricingData.pricing.bw_single ?? 3.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.bw = { ...(updatedSides.printer.bw || {}), single: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Duplex (Long)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.bw?.double_long ?? pricingData.pricing.bw_double ?? 4.5}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.bw = { ...(updatedSides.printer.bw || {}), double_long: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">B&W Duplex (Short)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.bw?.double_short ?? pricingData.pricing.bw_double ?? 4.5}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.bw = { ...(updatedSides.printer.bw || {}), double_short: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Single</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.color?.single ?? pricingData.pricing.color_single ?? 10.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.color = { ...(updatedSides.printer.color || {}), single: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides, color_single: val }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Duplex (Long)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.color?.double_long ?? pricingData.pricing.color_double ?? 18.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.color = { ...(updatedSides.printer.color || {}), double_long: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides, color_double: val }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="p-3 rounded-lg bg-white border border-slate-200">
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">Colour Duplex (Short)</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.sides?.printer?.color?.double_short ?? pricingData.pricing.color_double ?? 18.0}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            const updatedSides = structuredClone(pricingData.pricing.sides || {});
-                            updatedSides.printer = updatedSides.printer || {};
-                            updatedSides.printer.color = { ...(updatedSides.printer.color || {}), double_short: val };
-                            setPricingData({
-                              ...pricingData,
-                              pricing: { ...pricingData.pricing, sides: updatedSides }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Group D: Paper Size Pricing (A4, A3, A5, Legal, Letter) */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <FileText className="w-4 h-4 text-blue-600" />
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900">D. Paper Size Pricing (Surcharges per Sheet)</h4>
-                    <p className="text-xs text-slate-500">Configure paper size price adjustments added per physical sheet printed.</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
-                  {['A4', 'A3', 'A5', 'Legal', 'Letter'].map((size) => (
-                    <div key={size} className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      <span className="text-xs font-bold text-slate-700 block mb-1">{size} Paper</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.paper_sizes?.[size] ?? (size === 'A3' ? 6 : size === 'Legal' ? 1 : 0)}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            setPricingData({
-                              ...pricingData,
-                              pricing: {
-                                ...pricingData.pricing,
-                                paper_sizes: { ...(pricingData.pricing.paper_sizes || {}), [size]: val }
-                              }
-                            });
-                          }}
-                          className="font-mono font-black text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                      <span className="text-[10px] text-slate-400">{size === 'A4' ? 'standard base' : `+₹${pricingData.pricing.paper_sizes?.[size] ?? 0}/sheet`}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Group E: Pages Per Sheet Pricing (N-up) */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <Copy className="w-4 h-4 text-blue-600" />
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900">E. Pages Per Sheet (N-Up) Rules & Discounts</h4>
-                    <p className="text-xs text-slate-500">Physical sheets automatically divide by N-up faces. You can also configure optional discounts (0% – 100%) for multi-page tiling.</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3">
-                  {[1, 2, 4, 6, 8, 9, 16].map((nup) => (
-                    <div key={nup} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                      <span className="text-xs font-black text-slate-800 block mb-1">{nup}-Up</span>
-                      <div className="flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="5"
-                          value={pricingData.pricing.nup_discounts?.[nup] ?? 0}
-                          onChange={(e) => {
-                            const val = Math.min(100, Math.max(0, Number(e.target.value)));
-                            setPricingData({
-                              ...pricingData,
-                              pricing: {
-                                ...pricingData.pricing,
-                                nup_discounts: { ...(pricingData.pricing.nup_discounts || {}), [nup]: val }
-                              }
-                            });
-                          }}
-                          className="font-mono font-black text-base text-center text-slate-900 w-12 bg-white border border-slate-200 rounded px-1 focus:outline-none"
-                        />
-                        <span className="text-xs font-bold text-slate-400">%</span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 block mt-1">discount</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Group F: Paper Types & Additional Pricing Settings */}
-              <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                  <Settings className="w-4 h-4 text-blue-600" />
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900">F. Paper Types & Additional Settings</h4>
-                    <p className="text-xs text-slate-500">Paper types, custom margins, and custom scaling charges.</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                  {Object.entries({
-                    plain: 'Plain Paper (75-80 GSM)',
-                    bond: 'Executive Bond Paper',
-                    glossy: 'Glossy Photo Paper',
-                    cardstock: 'Heavy Cardstock (250+ GSM)'
-                  }).map(([key, label]) => (
-                    <div key={key} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <span className="text-xs font-bold text-slate-700 block mb-1 truncate">{label}</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-400 font-bold text-xs">₹</span>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          value={pricingData.pricing.paper_types?.[key] ?? (key === 'bond' ? 2 : key === 'glossy' ? 8 : key === 'cardstock' ? 6 : 0)}
-                          onChange={(e) => {
-                            const val = Math.max(0, Number(e.target.value));
-                            setPricingData({
-                              ...pricingData,
-                              pricing: {
-                                ...pricingData.pricing,
-                                paper_types: { ...(pricingData.pricing.paper_types || {}), [key]: val }
-                              }
-                            });
-                          }}
-                          className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                        />
-                      </div>
-                      <span className="text-[10px] text-slate-400 block truncate">added per sheet</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 pt-1">
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Custom Margins Fee</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold text-xs">₹</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        value={pricingData.pricing.custom_margins_fee ?? 0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: { ...pricingData.pricing, custom_margins_fee: val }
-                          });
-                        }}
-                        className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400">charge per file copy when customer requests custom margins</span>
-                  </div>
-
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-bold text-slate-700 block mb-1">Custom Scaling Fee</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-slate-400 font-bold text-xs">₹</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        value={pricingData.pricing.custom_scaling_fee ?? 0}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value));
-                          setPricingData({
-                            ...pricingData,
-                            pricing: { ...pricingData.pricing, custom_scaling_fee: val }
-                          });
-                        }}
-                        className="font-mono font-bold text-base text-slate-900 w-full focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400">charge per file copy when customer requests custom percentage scale</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Finishing Services & Volume Discounts */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Finishing Services */}
-                <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-blue-600" />
-                      <h4 className="text-sm font-black text-slate-900">Finishing Services</h4>
-                    </div>
-                    <span className="text-[11px] text-slate-400">toggles & rates</span>
-                  </div>
-
-                  <div className="space-y-3">
-                    {pricingData.pricing.finishing && Object.entries(pricingData.pricing.finishing).map(([fKey, fItem]) => (
-                      <div key={fKey} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(fItem.enabled)}
-                            onChange={(e) => {
-                              const updatedFinishing = {
-                                ...pricingData.pricing.finishing,
-                                [fKey]: { ...fItem, enabled: e.target.checked }
-                              };
-                              setPricingData({
-                                ...pricingData,
-                                pricing: { ...pricingData.pricing, finishing: updatedFinishing }
-                              });
-                            }}
-                            className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500"
-                          />
-                          <div>
-                            <span className="text-xs font-bold text-slate-800 block">{fItem.name || fKey}</span>
-                            <span className="text-[10px] text-slate-400">{fItem.enabled ? 'Enabled on storefront' : 'Disabled'}</span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
-                          <span className="text-xs font-bold text-slate-400">₹</span>
-                          <input
-                            type="number"
-                            step="1"
-                            min="0"
-                            value={fItem.price ?? 0}
-                            disabled={!fItem.enabled}
-                            onChange={(e) => {
-                              const val = Math.max(0, Number(e.target.value));
-                              const updatedFinishing = {
-                                ...pricingData.pricing.finishing,
-                                [fKey]: { ...fItem, price: val }
-                              };
-                              setPricingData({
-                                ...pricingData,
-                                pricing: { ...pricingData.pricing, finishing: updatedFinishing }
-                              });
-                            }}
-                            className="font-mono font-bold text-xs text-slate-900 w-16 focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Volume Discounts */}
-                <div className="p-4 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-blue-600 shrink-0" />
-                      <h4 className="text-sm font-black text-slate-900">Volume Discounts (Bulk Slabs)</h4>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const current = Array.isArray(pricingData.pricing.volume_discounts) ? [...pricingData.pricing.volume_discounts] : [];
-                        const last = current[current.length - 1];
-                        const nextMin = last ? Number(last.max_pages) + 1 : 1;
-                        current.push({ min_pages: nextMin, max_pages: nextMin + 100, discount_percent: 10 });
-                        setPricingData({
-                          ...pricingData,
-                          pricing: { ...pricingData.pricing, volume_discounts: current }
-                        });
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold transition flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Add Tier
-                    </button>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {Array.isArray(pricingData.pricing.volume_discounts) && pricingData.pricing.volume_discounts.map((slab, idx) => (
-                      <div key={idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                          <span className="text-xs font-bold text-slate-500">Tier {idx + 1}:</span>
-                          <input
-                            type="number"
-                            min="1"
-                            value={slab.min_pages}
-                            onChange={(e) => {
-                              const val = Math.max(1, Number(e.target.value));
-                              const current = [...pricingData.pricing.volume_discounts];
-                              current[idx] = { ...slab, min_pages: val };
-                              setPricingData({
-                                ...pricingData,
-                                pricing: { ...pricingData.pricing, volume_discounts: current }
-                              });
-                            }}
-                            className="w-14 font-mono text-xs p-1 bg-white border border-slate-200 rounded text-center"
-                          />
-                          <span className="text-xs text-slate-400">to</span>
-                          <input
-                            type="number"
-                            min="1"
-                            value={slab.max_pages}
-                            onChange={(e) => {
-                              const val = Math.max(1, Number(e.target.value));
-                              const current = [...pricingData.pricing.volume_discounts];
-                              current[idx] = { ...slab, max_pages: val };
-                              setPricingData({
-                                ...pricingData,
-                                pricing: { ...pricingData.pricing, volume_discounts: current }
-                              });
-                            }}
-                            className="w-16 font-mono text-xs p-1 bg-white border border-slate-200 rounded text-center"
-                          />
-                          <span className="text-xs text-slate-400">sheets</span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={slab.discount_percent}
-                            onChange={(e) => {
-                              const val = Math.min(100, Math.max(0, Number(e.target.value)));
-                              const current = [...pricingData.pricing.volume_discounts];
-                              current[idx] = { ...slab, discount_percent: val };
-                              setPricingData({
-                                ...pricingData,
-                                pricing: { ...pricingData.pricing, volume_discounts: current }
-                              });
-                            }}
-                            className="w-12 font-mono text-xs p-1 bg-white border border-slate-200 rounded text-center font-bold"
-                          />
-                          <span className="text-xs font-bold text-slate-500">% off</span>
-                          {pricingData.pricing.volume_discounts.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const current = pricingData.pricing.volume_discounts.filter((_, i) => i !== idx);
-                                setPricingData({
-                                  ...pricingData,
-                                  pricing: { ...pricingData.pricing, volume_discounts: current }
-                                });
-                              }}
-                              className="p-1 text-slate-400 hover:text-red-600 transition"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Action Footer */}
-              <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center justify-between">
-                <span className="text-xs text-slate-500">
-                  Shop ID: <code className="font-mono text-slate-700 font-bold">{currentShopId}</code> · 
-                  All updates apply immediately to customer sessions.
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setSavingPricing(true);
-                    setAdminError('');
-                    try {
-                      const updated = await apiRequest('/api/admin/pricing', {
-                        method: 'PUT',
-                        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ pricing: pricingData.pricing })
-                      });
-                      setPricingData(updated);
-                      showToast(`Pricing saved successfully! (Version ${updated.version})`);
-                    } catch (error) {
-                      setAdminError(error.message);
-                    } finally {
-                      setSavingPricing(false);
-                    }
-                  }}
-                  disabled={savingPricing}
-                  className="btn-primary text-xs flex items-center gap-1.5"
-                >
-                  {savingPricing ? 'Saving Rates...' : 'Save All Pricing Changes'}
-                </button>
-              </div>
-            </div>
+            <ShopPricingEditor
+              pricingData={pricingData}
+              setPricingData={setPricingData}
+              authHeaders={authHeaders}
+              currentShopId={currentShopId}
+              showToast={showToast}
+              setAdminError={setAdminError}
+            />
           )}
 
           {/* ========================================================= */}
@@ -3389,6 +2543,19 @@ export default function AdminDashboard() {
           )}
 
           {/* ========================================================= */}
+          {/* TAB: PAYMENTS & GATEWAY (SINGLE CLEAN LIVE RAZORPAY UI)   */}
+          {/* ========================================================= */}
+          {activeTab === 'gateway' && (
+            <div className="max-w-5xl">
+              <ShopPaymentsSettings
+                shopId={currentShopId}
+                authHeaders={authHeaders}
+                onPaymentConfigUpdated={() => fetchData()}
+              />
+            </div>
+          )}
+
+          {/* ========================================================= */}
           {/* TAB: SHOP PROFILE & SETTINGS                              */}
           {/* ========================================================= */}
           {activeTab === 'shop' && settingsData && (
@@ -3416,36 +2583,34 @@ export default function AdminDashboard() {
                   ))}
                 </div>
 
-                <label className="block">
-                  <span className="mb-1 block text-xs font-bold text-slate-600">Shop UPI ID (for Customer QR payments)</span>
-                  <input 
-                    type="text" 
-                    value={settingsData.settings?.upi_id || ''} 
-                    onChange={e => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, upi_id: e.target.value } })} 
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:bg-white focus:outline-none focus:border-blue-500 font-mono font-bold" 
-                  />
-                </label>
+                <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black text-blue-950">Online Payments & Razorpay Gateway</div>
+                    <p className="text-[11px] text-blue-800/80 mt-0.5">
+                      Configure encrypted Razorpay Test/Live API keys, webhooks, payment toggles & refunds.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('gateway')}
+                    className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" /> Open Payments Settings
+                  </button>
+                </div>
               </div>
 
               {/* Customer Ordering Options */}
               <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
-                <h4 className="font-black text-slate-900 text-sm">Customer Ordering & Payment Methods</h4>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {[
-                    ['accept_orders', 'Accept Online Orders'],
-                    ['accept_cash_at_counter', 'Accept Cash at Desk'],
-                    ['accept_online_payments', 'Accept UPI QR Payments']
-                  ].map(([key, label]) => (
-                    <label key={key} className="flex items-center gap-2 rounded-xl border border-slate-200 p-3 text-xs font-bold text-slate-700 bg-slate-50/50">
-                      <input 
-                        type="checkbox" 
-                        checked={Boolean(settingsData.settings?.[key])} 
-                        onChange={e => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, [key]: e.target.checked } })} 
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </div>
+                <h4 className="font-black text-slate-900 text-sm">Customer Ordering Status</h4>
+                <label className="flex items-center gap-2 rounded-xl border border-slate-200 p-3 text-xs font-bold text-slate-700 bg-slate-50/50">
+                  <input 
+                    type="checkbox" 
+                    checked={Boolean(settingsData.settings?.accept_orders)} 
+                    onChange={e => setSettingsData({ ...settingsData, settings: { ...settingsData.settings, accept_orders: e.target.checked } })} 
+                  />
+                  Accept Online Orders from Customers
+                </label>
               </div>
 
               {/* Opening Hours */}

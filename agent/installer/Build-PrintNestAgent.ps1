@@ -84,7 +84,6 @@ $config = [ordered]@{
     autoPrint = $true
     autoDeleteAfterPrint = $true
     sumatraPath = 'tools/SumatraPDF/SumatraPDF.exe'
-    uiPort = 4820
 }
 $configPath = Join-Path $StageRoot 'config.json'
 $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
@@ -116,6 +115,39 @@ try {
 }
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LaunchPrintNest.vbs') -Destination $StageRoot
+
+# Compile or stage the lightweight Win32 Per-Job DEVMODE Printer Helper (PrintNestPrinter.exe)
+$nativeSource = Join-Path $AgentRoot 'native/PrintNestPrinter.cs'
+$nativeBinDir = Join-Path $AgentRoot 'bin'
+$nativeBinary = Join-Path $nativeBinDir 'PrintNestPrinter.exe'
+$cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if ((Test-Path -LiteralPath $nativeSource) -and (Test-Path -LiteralPath $cscPath)) {
+    New-Item -ItemType Directory -Path $nativeBinDir -Force | Out-Null
+    $fwDir = Split-Path -Parent $cscPath
+    $wmDir = Join-Path $env:WINDIR 'System32\WinMetadata'
+    $sysRun = Get-ChildItem (Join-Path $env:WINDIR 'Microsoft.NET') -Filter 'System.Runtime.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+    if ($sysRun -and (Test-Path -LiteralPath (Join-Path $wmDir 'Windows.Data.winmd'))) {
+        & $cscPath /nologo /target:exe /optimize+ /platform:anycpu `
+            "/out:$nativeBinary" `
+            "/reference:$fwDir\System.Drawing.dll" `
+            "/reference:$fwDir\System.Runtime.WindowsRuntime.dll" `
+            "/reference:$sysRun" `
+            "/reference:$wmDir\Windows.Foundation.winmd" `
+            "/reference:$wmDir\Windows.Storage.winmd" `
+            "/reference:$wmDir\Windows.Data.winmd" `
+            $nativeSource
+        if ($LASTEXITCODE -ne 0) { throw 'Compilation of PrintNestPrinter.cs failed.' }
+    }
+}
+if (Test-Path -LiteralPath $nativeBinary -PathType Leaf) {
+    $stageBinDir = Join-Path $StageRoot 'bin'
+    New-Item -ItemType Directory -Path $stageBinDir -Force | Out-Null
+    Copy-Item -LiteralPath $nativeBinary -Destination (Join-Path $stageBinDir 'PrintNestPrinter.exe') -Force
+    $nativeCheck = (& (Join-Path $stageBinDir 'PrintNestPrinter.exe') '--self-test' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $nativeCheck -notmatch '"ok":true') {
+        throw "PrintNestPrinter.exe self-test failed: $nativeCheck"
+    }
+}
 
 # Bundle the official stable SumatraPDF x64 package and its exact corresponding source.
 # The executable is checked for a valid Authenticode signature before it can enter the installer.
@@ -223,7 +255,7 @@ try {
     Remove-Item Env:\PRINTNEST_AGENT_HOME -ErrorAction SilentlyContinue
 }
 
-$requiredFiles = @('PrintNestAgent.mjs', 'PrintNestRuntime.exe', 'Node-LICENSE.txt', 'config.json', 'LaunchPrintNest.vbs', 'THIRD-PARTY-NOTICES.txt', 'tools/SumatraPDF/SumatraPDF.exe', "tools/SumatraPDF-source-$SumatraVersion.zip", 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
+$requiredFiles = @('PrintNestAgent.mjs', 'PrintNestRuntime.exe', 'Node-LICENSE.txt', 'config.json', 'LaunchPrintNest.vbs', 'THIRD-PARTY-NOTICES.txt', 'bin/PrintNestPrinter.exe', 'tools/SumatraPDF/SumatraPDF.exe', "tools/SumatraPDF-source-$SumatraVersion.zip", 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
 foreach ($requiredFile in $requiredFiles) {
     $requiredPath = Join-Path $StageRoot $requiredFile
     if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) { throw "Required staged file is missing: $requiredFile" }

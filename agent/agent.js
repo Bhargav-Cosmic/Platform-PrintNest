@@ -9,7 +9,6 @@ import { readProtectedToken, storeProtectedToken, removeProtectedToken, pairAgen
 import { discoverWindowsPrinters, findCompatiblePrinter } from './src/printerDiscovery.js';
 import { DurableJobQueue } from './src/jobQueue.js';
 import { downloadDocument, ensurePrintablePdf, printPdfWithSettings } from './src/printEngine.js';
-import { startAgentDashboardServer } from './src/agentUi.js';
 import { mergeFilePrintSettings, selectPrinterForJob } from './src/jobScheduler.js';
 import { ensureSumatraProvisioned } from './src/sumatraProvisioner.js';
 import { AgentUpdater } from './src/updater.js';
@@ -18,7 +17,7 @@ const packagedHome = process.env.PRINTNEST_AGENT_HOME || '';
 const __dirname = path.resolve(packagedHome || path.dirname(path.resolve(process.argv[1] || '.')));
 dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') });
 
-const AGENT_VERSION = '1.1.0';
+const AGENT_VERSION = '1.2.0';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -27,8 +26,7 @@ let config = {
   silentPrint: true,
   autoPrint: true,
   autoDeleteAfterPrint: true,
-  sumatraPath: path.join(__dirname, 'tools', 'SumatraPDF', 'SumatraPDF.exe'),
-  uiPort: 4820
+  sumatraPath: path.join(__dirname, 'tools', 'SumatraPDF', 'SumatraPDF.exe')
 };
 
 if (fs.existsSync(configPath)) {
@@ -54,6 +52,7 @@ function saveConfig() {
 if (process.argv[2] === '--migrate-config') {
   const candidateSumatra = process.argv[3] || path.join(__dirname, 'tools', 'SumatraPDF', 'SumatraPDF.exe');
   config.version = AGENT_VERSION;
+  delete config.uiPort;
   if (!config.sumatraPath || /^sumatrapdf(?:\.exe)?$/i.test(String(config.sumatraPath).trim()) || !fs.existsSync(config.sumatraPath)) {
     if (fs.existsSync(candidateSumatra)) {
       config.sumatraPath = path.resolve(candidateSumatra);
@@ -64,8 +63,14 @@ if (process.argv[2] === '--migrate-config') {
   process.exit(0);
 }
 
-// Always reflect actual running code version
-config.version = AGENT_VERSION;
+// Always reflect actual running code version on disk too
+if (config.version !== AGENT_VERSION || config.uiPort !== undefined) {
+  config.version = AGENT_VERSION;
+  delete config.uiPort;
+  saveConfig();
+} else {
+  config.version = AGENT_VERSION;
+}
 
 // Installer/runtime smoke check: validates the bundled app, config, and dependencies without pairing or printing.
 if (process.argv[2] === '--self-test') {
@@ -75,41 +80,18 @@ if (process.argv[2] === '--self-test') {
   process.exit(0);
 }
 
-// In local development, follow the backend's selected port when 5000 is occupied
-try {
-  const configuredUrl = new URL(config.serverUrl);
-  if (['localhost', '127.0.0.1'].includes(configuredUrl.hostname)) {
-    const selectedPort = fs.readFileSync(path.join(__dirname, '../server/.port'), 'utf8').trim();
-    if (selectedPort) config.serverUrl = `${configuredUrl.protocol}//${configuredUrl.hostname}:${selectedPort}`;
-  }
-} catch { /* Use configured URL */ }
-
-// CLI pairing mode: node agent.js --pair 123456
-if (process.argv[2] === '--pair') {
-  const code = process.argv[3] || '';
-  if (!/^\d{6}$/.test(code)) {
-    console.error('Usage: node agent.js --pair 123456');
-    process.exit(1);
-  }
-  try {
-    console.log(`[Agent] Pairing with code ${code} at ${config.serverUrl}...`);
-    const result = await pairAgent(config.serverUrl, code);
-    console.log(`[Agent] ✅ Paired successfully with ${result.shop_name}! Token secured with Windows DPAPI.`);
-    process.exit(0);
-  } catch (err) {
-    console.error(`[Agent] ❌ Pairing failed:`, err.message);
-    process.exit(1);
-  }
-}
-
-// Local cache directory
+// Local cache and persistent log directories
 const cacheDir = path.join(__dirname, 'cache');
 if (!fs.existsSync(cacheDir)) {
   fs.mkdirSync(cacheDir, { recursive: true });
 }
+const logsDir = path.join(__dirname, 'logs');
+if (!fs.existsSync(logsDir)) {
+  fs.mkdirSync(logsDir, { recursive: true });
+}
+const agentLogFile = path.join(logsDir, 'agent.log');
+const runtimeStatusFile = path.join(cacheDir, 'runtime-status.json');
 
-// Structured redacted log buffer
-const agentLogs = [];
 function scrubLogText(text) {
   return String(text || '')
     .replace(/pn_agent_[a-f0-9]+/gi, '[REDACTED]')
@@ -117,6 +99,354 @@ function scrubLogText(text) {
     .replace(/\/api\/files\/[a-f0-9]{16,}/gi, '/api/files/[TOKEN]');
 }
 
+function appendPersistentLog(level, message, details = '') {
+  try {
+    const line = `[${new Date().toISOString()}] [${level}] ${scrubLogText(message)}${details ? ` (${scrubLogText(details)})` : ''}\n`;
+    fs.appendFileSync(agentLogFile, line, 'utf8');
+  } catch (_) { /* best-effort */ }
+}
+
+function writeRuntimeStatus(partial = {}) {
+  try {
+    let prev = {};
+    if (fs.existsSync(runtimeStatusFile)) {
+      try { prev = JSON.parse(fs.readFileSync(runtimeStatusFile, 'utf8')); } catch {}
+    }
+    const next = {
+      ...prev,
+      version: AGENT_VERSION,
+      serverUrl: config.serverUrl,
+      ...partial,
+      updatedAt: new Date().toISOString()
+    };
+    fs.writeFileSync(runtimeStatusFile, JSON.stringify(next, null, 2), 'utf8');
+  } catch (_) { /* best-effort */ }
+}
+
+async function showWindowsDialog({ title, message, icon = 'Information', buttons = 'OK' }) {
+  if (process.platform !== 'win32') return 'OK';
+  const { execFileSync } = await import('child_process');
+  const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+$res = [System.Windows.Forms.MessageBox]::Show($env:PN_DLG_MSG, $env:PN_DLG_TITLE, [System.Windows.Forms.MessageBoxButtons]::${buttons}, [System.Windows.Forms.MessageBoxIcon]::${icon})
+Write-Output $res.ToString()
+`;
+  try {
+    return execFileSync(ps, ['-NoProfile', '-Command', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, PN_DLG_TITLE: String(title), PN_DLG_MSG: String(message) }
+    }).trim() || 'OK';
+  } catch (_) {
+    return 'OK';
+  }
+}
+
+async function showWindowsPairingForm(defaultUrl, defaultCode = '', errorBanner = '') {
+  if (process.platform !== 'win32') return null;
+  const { execFileSync } = await import('child_process');
+  const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Pair & Connect PrintNest Agent'
+$form.Size = New-Object System.Drawing.Size(480, 340)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$form.TopMost = $true
+$form.BackColor = [System.Drawing.Color]::White
+
+$lblTitle = New-Object System.Windows.Forms.Label
+$lblTitle.Text = 'Connect This PC to Your PrintNest Shop'
+$lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+$lblTitle.Location = New-Object System.Drawing.Point(20, 16)
+$lblTitle.AutoSize = $true
+$form.Controls.Add($lblTitle)
+
+$lblSub = New-Object System.Windows.Forms.Label
+$lblSub.Text = 'Paste the Server URL and 6-digit code from Merchant Admin -> Print Station & Agent.'
+$lblSub.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+$lblSub.ForeColor = [System.Drawing.Color]::DimGray
+$lblSub.Location = New-Object System.Drawing.Point(20, 44)
+$lblSub.Size = New-Object System.Drawing.Size(425, 20)
+$form.Controls.Add($lblSub)
+
+if ($env:PN_PAIR_ERR) {
+  $lblErr = New-Object System.Windows.Forms.Label
+  $lblErr.Text = $env:PN_PAIR_ERR
+  $lblErr.Font = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Bold)
+  $lblErr.ForeColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
+  $lblErr.BackColor = [System.Drawing.Color]::FromArgb(254, 242, 242)
+  $lblErr.Location = New-Object System.Drawing.Point(20, 68)
+  $lblErr.Size = New-Object System.Drawing.Size(425, 34)
+  $form.Controls.Add($lblErr)
+}
+
+$lblUrl = New-Object System.Windows.Forms.Label
+$lblUrl.Text = 'PrintNest Server URL:'
+$lblUrl.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$lblUrl.Location = New-Object System.Drawing.Point(20, 112)
+$lblUrl.AutoSize = $true
+$form.Controls.Add($lblUrl)
+
+$txtUrl = New-Object System.Windows.Forms.TextBox
+$txtUrl.Text = $env:PN_PAIR_URL
+$txtUrl.Font = New-Object System.Drawing.Font('Consolas', 10)
+$txtUrl.Location = New-Object System.Drawing.Point(20, 134)
+$txtUrl.Size = New-Object System.Drawing.Size(425, 26)
+$form.Controls.Add($txtUrl)
+
+$lblCode = New-Object System.Windows.Forms.Label
+$lblCode.Text = '6-Digit Shop Pairing Code:'
+$lblCode.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$lblCode.Location = New-Object System.Drawing.Point(20, 174)
+$lblCode.AutoSize = $true
+$form.Controls.Add($lblCode)
+
+$txtCode = New-Object System.Windows.Forms.TextBox
+$txtCode.Text = $env:PN_PAIR_CODE
+$txtCode.MaxLength = 6
+$txtCode.Font = New-Object System.Drawing.Font('Consolas', 14, [System.Drawing.FontStyle]::Bold)
+$txtCode.Location = New-Object System.Drawing.Point(20, 196)
+$txtCode.Size = New-Object System.Drawing.Size(180, 32)
+$form.Controls.Add($txtCode)
+
+$btnOk = New-Object System.Windows.Forms.Button
+$btnOk.Text = 'Pair & Connect'
+$btnOk.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnOk.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+$btnOk.ForeColor = [System.Drawing.Color]::White
+$btnOk.FlatStyle = 'Flat'
+$btnOk.Location = New-Object System.Drawing.Point(230, 250)
+$btnOk.Size = New-Object System.Drawing.Size(130, 36)
+$btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+$form.Controls.Add($btnOk)
+
+$btnCancel = New-Object System.Windows.Forms.Button
+$btnCancel.Text = 'Cancel'
+$btnCancel.Location = New-Object System.Drawing.Point(370, 250)
+$btnCancel.Size = New-Object System.Drawing.Size(75, 36)
+$btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+$form.Controls.Add($btnCancel)
+
+$form.AcceptButton = $btnOk
+$form.CancelButton = $btnCancel
+
+$dlg = $form.ShowDialog()
+if ($dlg -eq [System.Windows.Forms.DialogResult]::OK) {
+  @{ url = $txtUrl.Text.Trim(); code = $txtCode.Text.Trim() } | ConvertTo-Json -Compress
+}
+`;
+  const raw = execFileSync(ps, ['-NoProfile', '-STA', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PN_PAIR_URL: String(defaultUrl || 'http://localhost:5000'),
+      PN_PAIR_CODE: String(defaultCode || ''),
+      PN_PAIR_ERR: String(errorBanner || '')
+    }
+  }).trim();
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+async function restartBackgroundAgent() {
+  if (process.platform !== 'win32') return;
+  const { execFileSync } = await import('child_process');
+  const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    // Stop other PrintNestRuntime processes (never kill self)
+    execFileSync(ps, [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `Get-Process PrintNestRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${process.pid} } | Stop-Process -Force -ErrorAction SilentlyContinue`
+    ], { windowsHide: true });
+  } catch (_) {}
+
+  const launcher = path.join(__dirname, 'LaunchPrintNest.vbs');
+  if (fs.existsSync(launcher)) {
+    const wscript = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
+    const child = spawn(wscript, [launcher, 'background'], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+  }
+}
+
+async function executePairingFlow({ code, serverUrl, showDialog = false, restartAgent = true }) {
+  const targetUrl = String(serverUrl || config.serverUrl || 'http://localhost:5000').trim().replace(/\/+$/, '');
+  const cleanCode = String(code || '').trim();
+  appendPersistentLog('INFO', `Pairing attempt started with ${targetUrl}`);
+  const result = await pairAgent(targetUrl, cleanCode);
+  config.serverUrl = targetUrl;
+  saveConfig();
+  writeRuntimeStatus({
+    paired: true,
+    connected: false,
+    shopName: result.shop_name,
+    shopId: result.shop_id,
+    serverUrl: targetUrl,
+    lastError: null
+  });
+  appendPersistentLog('SUCCESS', `Paired with "${result.shop_name}" at ${targetUrl}`);
+  if (restartAgent) {
+    await restartBackgroundAgent();
+  }
+  if (showDialog) {
+    await showWindowsDialog({
+      title: 'PrintNest Agent Connected',
+      message: `Paired successfully with "${result.shop_name}"!\n\nServer: ${targetUrl}\nSumatraPDF: ${fs.existsSync(config.sumatraPath) ? 'Available' : 'Auto-provisioning on startup'}\n\nThe Print Agent is starting in the background and your web dashboard will turn Online within a few seconds.`
+    });
+  }
+  return result;
+}
+
+// Handle pairing, protocol links, prompt GUI, and status before starting long-lived socket daemon
+const cliMode = process.argv[2] || '';
+
+if (cliMode === '--protocol') {
+  const rawUri = process.argv[3] || '';
+  try {
+    const parsed = new URL(rawUri);
+    if (parsed.protocol !== 'printnest:') throw new Error('Unsupported protocol scheme.');
+    const uriCode = parsed.searchParams.get('code') || '';
+    const uriServer = parsed.searchParams.get('server') || config.serverUrl;
+    await executePairingFlow({ code: uriCode, serverUrl: uriServer, showDialog: true, restartAgent: true });
+    process.exit(0);
+  } catch (err) {
+    appendPersistentLog('ERROR', 'Protocol pairing failed', err.message);
+    writeRuntimeStatus({ lastError: err.message });
+    await showWindowsDialog({
+      title: 'PrintNest Pairing Failed',
+      icon: 'Error',
+      message: `Could not connect PrintNest Agent:\n\n${err.message}\n\nPlease generate a fresh 6-digit code in Merchant Admin -> Print Station & Agent and try again.`
+    });
+    process.exit(1);
+  }
+}
+
+if (cliMode === '--pair') {
+  const args = process.argv.slice(3);
+  const noRestart = args.includes('--no-restart');
+  const showUi = args.includes('--ui');
+  const positional = args.filter(a => !a.startsWith('--'));
+  const code = positional[0] || '';
+  const explicitUrl = positional[1] || '';
+  const targetUrl = explicitUrl || config.serverUrl;
+
+  if (!/^\d{6}$/.test(code)) {
+    const msg = 'Usage: PrintNestAgent --pair <6-digit-code> [serverUrl] [--ui]';
+    console.error(msg);
+    if (showUi) await showWindowsDialog({ title: 'PrintNest Pairing Failed', icon: 'Error', message: msg });
+    process.exit(1);
+  }
+
+  try {
+    console.log(`[Agent] Pairing with code ${code} at ${targetUrl}...`);
+    const result = await executePairingFlow({
+      code,
+      serverUrl: targetUrl,
+      showDialog: showUi,
+      restartAgent: !noRestart
+    });
+    console.log(`[Agent] ✅ Paired successfully with ${result.shop_name} (${targetUrl})! Token secured with Windows DPAPI.`);
+    process.exit(0);
+  } catch (err) {
+    console.error(`[Agent] ❌ Pairing failed:`, err.message);
+    appendPersistentLog('ERROR', `CLI pairing failed (${targetUrl})`, err.message);
+    writeRuntimeStatus({ lastError: err.message });
+    if (showUi) {
+      await showWindowsDialog({
+        title: 'PrintNest Pairing Failed',
+        icon: 'Error',
+        message: `Pairing with ${targetUrl} failed:\n\n${err.message}\n\nVerify that your Server URL and 6-digit code match your open Merchant Admin tab.`
+      });
+    }
+    process.exit(1);
+  }
+}
+
+async function runInteractivePairingLoop(initialUrl, initialCode = '', initialError = '') {
+  let candidateUrl = initialUrl;
+  let candidateCode = initialCode;
+  let errBanner = initialError;
+  while (true) {
+    const submission = await showWindowsPairingForm(candidateUrl, candidateCode, errBanner);
+    if (!submission) return false;
+    candidateUrl = submission.url || candidateUrl;
+    candidateCode = submission.code || '';
+    try {
+      await executePairingFlow({ code: candidateCode, serverUrl: candidateUrl, showDialog: true, restartAgent: true });
+      return true;
+    } catch (err) {
+      appendPersistentLog('ERROR', `Interactive pairing failed (${candidateUrl})`, err.message);
+      errBanner = err.message;
+    }
+  }
+}
+
+if (cliMode === '--pair-prompt') {
+  await runInteractivePairingLoop(config.serverUrl);
+  process.exit(0);
+}
+
+if (cliMode === '--status') {
+  const existingToken = process.env.PRINTNEST_AGENT_TOKEN || config.shopToken || await readProtectedToken();
+  let rtStatus = {};
+  try {
+    if (fs.existsSync(runtimeStatusFile)) rtStatus = JSON.parse(fs.readFileSync(runtimeStatusFile, 'utf8'));
+  } catch (_) {}
+  const sumatraExists = Boolean(config.sumatraPath && fs.existsSync(config.sumatraPath));
+  let isDaemonRunning = false;
+  if (process.platform === 'win32') {
+    try {
+      const { execFileSync } = await import('child_process');
+      const ps = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const count = execFileSync(ps, ['-NoProfile', '-Command', `@(Get-Process PrintNestRuntime -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${process.pid} }).Count`], { encoding: 'utf8', windowsHide: true }).trim();
+      isDaemonRunning = Number(count) > 0;
+    } catch (_) {}
+  }
+  const summaryLines = [
+    `Agent Version: v${AGENT_VERSION}`,
+    `Configured Server: ${config.serverUrl}`,
+    `Paired Credential: ${existingToken ? 'Yes (Windows DPAPI stored)' : 'Not paired yet'}`,
+    `Paired Shop: ${rtStatus.shopName || (existingToken ? 'Paired (connecting...)' : 'None')}`,
+    `Background Service: ${isDaemonRunning ? 'Running' : 'Not running'}`,
+    `Live Connection: ${rtStatus.connected ? 'Online & Authenticated' : (rtStatus.lastError ? `Disconnected (${rtStatus.lastError})` : 'Disconnected / Idle')}`,
+    `SumatraPDF: ${sumatraExists ? 'Available' : 'Missing'} (${config.sumatraPath || 'Not configured'})`,
+    '',
+    'Would you like to pair or change the shop/server now?'
+  ];
+  const answer = await showWindowsDialog({
+    title: 'PrintNest Agent Status',
+    message: summaryLines.join('\n'),
+    buttons: 'YesNo',
+    icon: rtStatus.connected ? 'Information' : 'Warning'
+  });
+  if (answer === 'Yes') {
+    await runInteractivePairingLoop(config.serverUrl);
+  }
+  process.exit(0);
+}
+
+// In local development, follow the backend's selected port when 5000 is occupied
+try {
+  const configuredUrl = new URL(config.serverUrl);
+  if (['localhost', '127.0.0.1'].includes(configuredUrl.hostname)) {
+    const devPortFile = path.join(__dirname, '../server/.port');
+    if (fs.existsSync(devPortFile)) {
+      const selectedPort = fs.readFileSync(devPortFile, 'utf8').trim();
+      if (selectedPort) config.serverUrl = `${configuredUrl.protocol}//${configuredUrl.hostname}:${selectedPort}`;
+    }
+  }
+} catch { /* Use configured URL */ }
+
+// Structured redacted log buffer
+const agentLogs = [];
 let socket = null;
 function emitAgentLog(level, message, meta = {}) {
   const entry = {
@@ -130,6 +460,7 @@ function emitAgentLog(level, message, meta = {}) {
   };
   agentLogs.push(entry);
   if (agentLogs.length > 200) agentLogs.shift();
+  appendPersistentLog(entry.level, entry.message, entry.details || '');
 
   const prefix = `[Agent/${entry.level}]${entry.job_id ? ` [${entry.job_id}]` : ''}`;
   if (entry.level === 'ERROR') console.error(`${prefix} ${entry.message}${entry.details ? ` (${entry.details})` : ''}`);
@@ -279,7 +610,6 @@ const updater = new AgentUpdater({
   agentHome: __dirname,
   currentVersion: config.version,
   serverUrl: config.serverUrl,
-  uiPort: config.uiPort || 4820,
   isBusy: () => busyPrinters.size > 0 || Boolean(currentExecutingJob),
   onStatusChange: (st) => {
     if (socket?.connected) socket.emit('agent:update_status', st);
@@ -398,16 +728,13 @@ async function refreshJobGrants(jobId, retryAuthorized = false) {
   return json.data;
 }
 
-// Start Embedded Web GUI for local status & control
-startAgentDashboardServer(agentContext, config.uiPort || 4820);
-
 console.log('========================================================');
-console.log('🖨️  PrintNest Universal Windows Print Agent');
+console.log('🖨️  PrintNest Universal Windows Print Agent (Cloud-Managed)');
 console.log(`📡 Cloud Engine   : ${config.serverUrl}`);
-console.log(`🔑 Credentials    : ${shopToken ? 'Configured (DPAPI Protected)' : 'Not Paired (Run --pair <code> or use Dashboard)'}`);
+console.log(`🔑 Credentials    : ${shopToken ? 'Configured (DPAPI Protected)' : 'Not Paired (Enter 6-digit code in Installer or --pair <code>)'}`);
 console.log(`📦 Agent Version  : ${config.version}`);
 console.log(`📄 SumatraPDF     : ${sumatraHealth.status} (${sumatraHealth.executablePath || sumatraHealth.error})`);
-console.log(`🖥️  Local Dashboard: http://127.0.0.1:${config.uiPort || 4820}`);
+console.log(`⚙️  Control Mode   : Merchant Admin Portal Only (No local port open)`);
 console.log('========================================================');
 
 function setupSocket() {
@@ -442,7 +769,7 @@ function setupSocket() {
         diagnostics: lastDiagnostics
       });
     } else {
-      console.log('[Agent] Waiting for pairing code. Open http://127.0.0.1:4820 or run: node agent.js --pair <code>');
+      console.log('[Agent] Waiting for pairing code. Generate a 6-digit code in Merchant Admin -> Print Station & Agent and run --pair <code>.');
     }
   });
 
@@ -451,6 +778,13 @@ function setupSocket() {
     selectedPrinterNames = Array.isArray(data.selected_printers) ? data.selected_printers : [];
     deviceTypeOverrides = data.device_types || {};
     deviceConfigs = data.device_configs || {};
+    writeRuntimeStatus({
+      paired: true,
+      connected: true,
+      shopName,
+      lastError: null,
+      printerCount: cachedPrinters.length
+    });
     emitAgentLog('SUCCESS', `Authenticated for shop "${shopName}" (${selectedPrinterNames.length} active printer(s)).`, { source: 'socket' });
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -482,7 +816,14 @@ function setupSocket() {
   });
 
   socket.on('agent:error', (data) => {
-    emitAgentLog('ERROR', `Authentication Error: ${data.message}`, { source: 'socket' });
+    const errMsg = data?.message || 'Agent authentication failed';
+    writeRuntimeStatus({ connected: false, lastError: errMsg });
+    emitAgentLog('ERROR', `Authentication Error: ${errMsg}`, { source: 'socket' });
+  });
+
+  socket.on('connect_error', (err) => {
+    writeRuntimeStatus({ connected: false, lastError: err?.message || 'Socket connect error' });
+    appendPersistentLog('ERROR', `Connection to ${config.serverUrl} failed`, err?.message || '');
   });
 
   socket.on('agent:query_printers', async () => {
@@ -579,7 +920,8 @@ function setupSocket() {
     void drainJobQueue();
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason) => {
+    writeRuntimeStatus({ connected: false, lastError: reason ? `Disconnected (${reason})` : 'Disconnected' });
     emitAgentLog('WARNING', 'Disconnected from server. Reconnecting automatically with backoff...', { source: 'socket' });
   });
 }

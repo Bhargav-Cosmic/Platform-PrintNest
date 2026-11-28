@@ -32,6 +32,8 @@ export default function DocumentCanvasPreview({
   pageNumber = 1,
   isColor = false,
   orientation = 'portrait',
+  pagesPerSheet = 1,
+  scaling = 'fit',
   layoutKey = '',
   className = '',
   style = {},
@@ -105,10 +107,16 @@ export default function DocumentCanvasPreview({
         const rotatedViewport = page.getViewport({ scale: 1, rotation: (baseRotation + 90) % 360 });
         const normalScale = Math.min(availableW / initialViewport.width, availableH / initialViewport.height);
         const rotatedScale = Math.min(availableW / rotatedViewport.width, availableH / rotatedViewport.height);
-        // Match the agent's PDF imposition: rotate a page only when doing so lets it
-        // use more of the actual sheet cell. This makes landscape and N-up previews agree.
-        const rotation = rotatedScale > normalScale ? (baseRotation + 90) % 360 : baseRotation;
-        const scale = Math.max(normalScale, rotatedScale);
+        // Match pdfLayout.js imposition 1:1: keep 1-up upright in the chosen orientation;
+        // rotate multi-page N-up cells only when rotating gains >5% area inside the sub-cell.
+        const nupCount = Number(pagesPerSheet) || 1;
+        const shouldAutoRotate = nupCount > 1 && rotatedScale > normalScale * 1.05;
+        const rotation = shouldAutoRotate ? (baseRotation + 90) % 360 : baseRotation;
+        const scale = scaling === 'fill'
+          ? (shouldAutoRotate
+            ? Math.max(availableW / rotatedViewport.width, availableH / rotatedViewport.height)
+            : Math.max(availableW / initialViewport.width, availableH / initialViewport.height))
+          : (shouldAutoRotate ? rotatedScale : normalScale);
         const viewport = page.getViewport({ scale: Math.max(0.2, scale), rotation });
 
         // Cancel previous render if still in progress
@@ -163,7 +171,7 @@ export default function DocumentCanvasPreview({
         } catch (_) {}
       }
     };
-  }, [effectiveUrl, pageNumber, isImageFile, orientation, layoutKey]);
+  }, [effectiveUrl, pageNumber, isImageFile, orientation, pagesPerSheet, scaling, layoutKey]);
 
   const grayscaleFilter = !isColor ? 'grayscale(100%) contrast(1.1)' : 'none';
 

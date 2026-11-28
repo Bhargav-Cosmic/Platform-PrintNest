@@ -7,6 +7,8 @@ server/data/shops.json
 server/data/accounts.json
 server/data/audit.jsonl
 server/data/local-agent-token
+server/data/.payment-master-key
+server/data/payments.json
 server/data/*.tmp
 server/.port
 agent/cache/*

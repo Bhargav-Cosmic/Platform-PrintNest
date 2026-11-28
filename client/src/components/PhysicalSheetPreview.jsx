@@ -5,6 +5,7 @@ import DocumentCanvasPreview from './DocumentCanvasPreview';
 const NUP_GRID_LANDSCAPE = {
   1: { cols: 1, rows: 1 },
   2: { cols: 2, rows: 1 },
+  3: { cols: 3, rows: 1 },
   4: { cols: 2, rows: 2 },
   6: { cols: 3, rows: 2 },
   8: { cols: 4, rows: 2 },
@@ -14,6 +15,7 @@ const NUP_GRID_LANDSCAPE = {
 const NUP_GRID_PORTRAIT = {
   1: { cols: 1, rows: 1 },
   2: { cols: 1, rows: 2 },
+  3: { cols: 1, rows: 3 },
   4: { cols: 2, rows: 2 },
   6: { cols: 2, rows: 3 },
   8: { cols: 2, rows: 4 },
@@ -68,8 +70,8 @@ export default function PhysicalSheetPreview({
   const sheetWidth = Math.round((isLandscape ? baseLong : baseShort) * zoomLevel);
   const sheetHeight = Math.round((isLandscape ? baseShort : baseLong) * zoomLevel);
 
-  // Margin spacing
-  let paddingPx = 8;
+  // Margin spacing matched to pdfLayout.js & PrintNestPrinter.cs
+  let paddingPx = (pps === 1 && scaling === 'actual' && margins === 'default') ? 0 : 8;
   if (margins === 'minimum') paddingPx = 4;
   if (margins === 'none') paddingPx = 0;
   if (margins === 'custom') paddingPx = 12;
@@ -171,7 +173,9 @@ export default function PhysicalSheetPreview({
                         pageNumber={docPageNum}
                         isColor={isColor}
                         orientation={orientation}
-                        layoutKey={`${orientation}-${pps}-${paperSize}-${zoomLevel}-${viewMode}`}
+                        pagesPerSheet={pps}
+                        scaling={scaling}
+                        layoutKey={`${orientation}-${pps}-${paperSize}-${scaling}-${zoomLevel}-${viewMode}`}
                         className="w-full h-full"
                       />
                     </div>
@@ -207,7 +211,13 @@ export default function PhysicalSheetPreview({
               : 'Blank Sheet'}
           </span>
           <span className="font-mono">
-            {scaling === 'custom' ? `${scalePercent}%` : 'Fit (100%)'}
+            {scaling === 'custom'
+              ? `${scalePercent}%`
+              : scaling === 'actual'
+                ? 'Actual (100%)'
+                : scaling === 'fill'
+                  ? 'Fill Sheet'
+                  : 'Fit to Paper'}
           </span>
         </div>
       </div>

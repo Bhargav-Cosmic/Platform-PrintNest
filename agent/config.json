@@ -1,8 +1,9 @@
 {
   "serverUrl": "http://localhost:5000",
   "shopToken": "",
-  "version": "v1.2.0-win64",
+  "version": "1.2.0",
   "silentPrint": true,
+  "autoPrint": true,
   "autoDeleteAfterPrint": true,
   "sumatraPath": "SumatraPDF.exe"
 }

@@ -13,6 +13,8 @@ import { fileStorage, localFileStorage, activeStorageMode } from '../services/st
 import { resolveInstallerPath, readSignedUpdateManifest } from './agent.js';
 import { appendShopAgentLog, getShopAgentLogs, buildHonestDiagnosticsSummary } from '../services/agentDiagnostics.js';
 import { orderRepository } from '../repositories/index.js';
+import { paymentRepository, isModeReadyForOnlinePayments } from '../services/payments/paymentRepository.js';
+import { resolvePublicServerUrl } from '../services/publicUrl.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -524,11 +526,18 @@ router.get('/settings', (req, res) => {
   });
 });
 
-router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 12, keyPrefix: 'agent-pairing-code' }), (req, res) => {
+router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'agent-pairing-code' }), (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
-  return res.json({ success: true, data: createPairingCode(shopId) });
+  const generated = createPairingCode(shopId);
+  return res.json({
+    success: true,
+    data: {
+      ...generated,
+      agent_server_url: resolvePublicServerUrl(req)
+    }
+  });
 });
 
 /**
@@ -581,7 +590,7 @@ router.get('/agent/status', (req, res) => {
       detected_printers: printers,
       selected_printers: selectedPrinters,
       device_configs: status.device_configs || {},
-      printer_limit: store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1,
+      printer_limit: store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 10,
       subscription_plan: shop.subscription_plan || 'Starter',
       default_printer: defaultPrinter,
       last_test_print: status.last_test_print || null,
@@ -597,6 +606,7 @@ router.get('/agent/status', (req, res) => {
         signed_at: latestManifest.signed_at || null
       } : null,
       download_url: '/api/agent/download',
+      agent_server_url: resolvePublicServerUrl(req),
       installer_size: installerSizeFormatted,
       installer_size_bytes: installerSizeBytes
     }
@@ -619,7 +629,7 @@ router.post('/agent/select-printer', (req, res) => {
   const printerNames = [...new Set(requestedRaw.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
   const deviceTypes = req.body?.device_types && typeof req.body.device_types === 'object' && !Array.isArray(req.body.device_types) ? req.body.device_types : {};
   const incomingConfigs = req.body?.device_configs && typeof req.body.device_configs === 'object' && !Array.isArray(req.body.device_configs) ? req.body.device_configs : {};
-  const printerLimit = store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 1;
+  const printerLimit = store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 10;
 
   if (printerNames.some(name => !available.some(printer => printer.name === name))) {
     return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });
@@ -795,12 +805,31 @@ router.post('/agent/check-updates', (req, res) => {
   });
 });
 
+function compareAgentVersion(a = '0.0.0', b = '0.0.0') {
+  const parse = (v) => String(v || '0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 router.post('/agent/apply-update', (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
   if (!shop.agent_status?.connected) {
     return res.status(409).json({ success: false, message: 'Print Agent must be online to apply an automatic update.' });
+  }
+  const installedVersion = shop.agent_status?.version || '1.0.0';
+  if (compareAgentVersion(installedVersion, '1.1.0') < 0) {
+    return res.status(409).json({
+      success: false,
+      requires_manual_installer: true,
+      message: `Agent v${installedVersion} does not support remote 1-click updates. Download and run the latest installer once on this shop PC; future updates (v1.1.0+) apply automatically.`
+    });
   }
   const latestManifest = readSignedUpdateManifest();
   if (!latestManifest) {
@@ -997,7 +1026,7 @@ router.post('/agent/revoke', (req, res) => {
   return res.json({ success: true, message: 'Agent disconnected and access revoked.' });
 });
 
-router.put('/settings', (req, res) => {
+router.put('/settings', async (req, res) => {
   const shopId = resolveShopId(req);
   const { name, address, city, state, pincode, phone, settings } = req.body;
 
@@ -1010,6 +1039,15 @@ router.put('/settings', (req, res) => {
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return res.status(400).json({ success: false, message: 'Invalid shop settings.' });
     for (const key of ['accept_orders', 'accept_cash_at_counter', 'accept_online_payments']) {
       if (settings[key] !== undefined && typeof settings[key] !== 'boolean') return res.status(400).json({ success: false, message: `${key} must be on or off.` });
+    }
+    if (settings.accept_online_payments === true) {
+      const payCfg = paymentRepository.getConfigSync(shopId);
+      if (!isModeReadyForOnlinePayments(payCfg)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Connect and verify your Razorpay gateway keys under Payments before enabling online payments.'
+        });
+      }
     }
     if (settings.working_hours !== undefined) {
       const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -1034,6 +1072,13 @@ router.put('/settings', (req, res) => {
     phone,
     settings
   });
+
+  if (settings && (typeof settings.accept_online_payments === 'boolean' || typeof settings.accept_cash_at_counter === 'boolean')) {
+    await paymentRepository.saveConfig(shopId, {
+      pay_online_enabled: typeof settings.accept_online_payments === 'boolean' ? settings.accept_online_payments : undefined,
+      pay_at_counter_enabled: typeof settings.accept_cash_at_counter === 'boolean' ? settings.accept_cash_at_counter : undefined
+    });
+  }
 
   return res.json({ success: true, data: {
     name: updated.name,

@@ -1,4 +1,7 @@
 import { execFile } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 export const PAPER_SIZE_ALIASES = {
   isoa2: 'A2', isoa3: 'A3', isoa4: 'A4', isoa5: 'A5', isoa6: 'A6',
@@ -311,7 +314,7 @@ export function normalizePrinterRecord(record = {}) {
     },
     nup: {
       supported: true,
-      options: [1, 2, 4, 6, 8, 9, 16]
+      options: [1, 2, 3, 4, 6, 8, 9, 16]
     }
   };
 
@@ -428,22 +431,76 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
 ConvertTo-Json -InputObject @($records) -Depth 5 -Compress
 `;
 
-export function discoverWindowsPrinters(options = {}) {
-  if (Array.isArray(options.mockPrinters)) return Promise.resolve(options.mockPrinters.map(normalizePrinterRecord).filter(Boolean));
-  if (process.platform !== 'win32') return Promise.resolve([]);
-  const runner = options.execFile || execFile;
-  const timeout = options.timeout || 45000;
+function findNativePrinterHelper() {
+  const homeDir = process.env.PRINTNEST_AGENT_HOME || '';
+  const localDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    homeDir && path.join(homeDir, 'bin', 'PrintNestPrinter.exe'),
+    path.join(path.dirname(process.execPath), 'bin', 'PrintNestPrinter.exe'),
+    path.resolve(localDir, '../bin/PrintNestPrinter.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'bin', 'PrintNestPrinter.exe')
+  ].filter(Boolean);
+  return candidates.find(c => fs.existsSync(c)) || null;
+}
+
+function queryNativePrinterCaps(runner, helperPath, timeout = 8000) {
   return new Promise(resolve => {
-    runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', inventoryScript], {
-      windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024
-    }, (error, stdout) => {
-      if (error || !String(stdout || '').trim()) return resolve([]);
+    if (!helperPath) return resolve(new Map());
+    runner(helperPath, ['--list-printers'], { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) return resolve(new Map());
       try {
         const parsed = JSON.parse(stdout);
-        resolve((Array.isArray(parsed) ? parsed : [parsed]).map(normalizePrinterRecord).filter(Boolean));
-      } catch (_) { resolve([]); }
+        const map = new Map();
+        for (const p of (parsed.printers || [])) {
+          if (p?.name) map.set(p.name.toLowerCase(), p);
+        }
+        resolve(map);
+      } catch {
+        resolve(new Map());
+      }
     });
   });
+}
+
+export async function discoverWindowsPrinters(options = {}) {
+  if (Array.isArray(options.mockPrinters)) return options.mockPrinters.map(normalizePrinterRecord).filter(Boolean);
+  if (process.platform !== 'win32') return [];
+  const runner = options.execFile || execFile;
+  const timeout = options.timeout || 45000;
+  const nativeHelper = options.execFile ? null : findNativePrinterHelper();
+  const [psRecords, nativeMap] = await Promise.all([
+    new Promise(resolve => {
+      runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', inventoryScript], {
+        windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024
+      }, (error, stdout) => {
+        if (error || !String(stdout || '').trim()) return resolve([]);
+        try {
+          const parsed = JSON.parse(stdout);
+          resolve(Array.isArray(parsed) ? parsed : [parsed]);
+        } catch (_) { resolve([]); }
+      });
+    }),
+    queryNativePrinterCaps(runner, nativeHelper)
+  ]);
+
+  return psRecords.map(rec => {
+    const n = rec?.Name ? nativeMap.get(String(rec.Name).toLowerCase()) : null;
+    if (n) {
+      if (!rec.ColorValues?.length && typeof n.supports_color === 'boolean') {
+        rec.ColorValues = n.supports_color ? ['Color', 'Monochrome'] : ['Monochrome'];
+      }
+      if (!rec.DuplexValues?.length && typeof n.can_duplex === 'boolean') {
+        rec.DuplexValues = n.can_duplex ? ['OneSided', 'TwoSidedLongEdge', 'TwoSidedShortEdge'] : ['OneSided'];
+      }
+      if (!rec.PaperSizes?.length && Array.isArray(n.paper_sizes)) {
+        rec.PaperSizes = n.paper_sizes.map(ps => ps.name).filter(Boolean);
+      }
+      if (!rec.Trays?.length && Array.isArray(n.trays)) {
+        rec.Trays = n.trays.map(t => t.name).filter(Boolean);
+      }
+    }
+    return normalizePrinterRecord(rec);
+  }).filter(Boolean);
 }
 
 function capabilityState(printer, name, legacyValue) {

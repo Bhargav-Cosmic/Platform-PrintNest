@@ -68,7 +68,7 @@ test('1. Creating default pricing for a new shop', () => {
   assert.equal(p.color_double, 18.0);
   assert.ok(p.services, 'Must contain services pricing');
   assert.equal(p.services.xerox_base, 2.0);
-  assert.equal(p.services.printer_base, 2.0);
+  assert.equal(p.services.printer_base, 3.0);
   assert.ok(p.sides, 'Must contain sides matrix');
   assert.ok(p.sides.xerox && p.sides.printer);
   assert.ok(p.paper_sizes?.A4 !== undefined);
@@ -778,4 +778,69 @@ test('18. Existing checkout and payment workflow compatibility', () => {
   const stored = store.getOrderById(orderId);
   assert.ok(stored);
   assert.equal(stored.payment.status, 'pay_at_counter');
+});
+
+// ---------------------------------------------------------------------------
+// 19. Simplified Printer & Xerox default rates and N-up per-sheet calculation
+// ---------------------------------------------------------------------------
+test('19. Default Printer (₹3 B&W / ₹10 Color) & Xerox (₹2 B&W single/double) and N-up per-sheet billing', () => {
+  const shop = store.createShop({
+    id: `shop_simple_rates_${Date.now()}`,
+    name: 'Simple Rates Shop',
+    slug: `simple-rates-${Date.now()}`,
+    agent_status: { connected: false, detected_printers: [] }
+  });
+
+  // Printer A4 B&W Single (₹3) & Double (₹3 per physical sheet)
+  const pBwSingle = calculateShopOrderQuote(shop, [{
+    pages: 4,
+    settings: { serviceType: 'printer', color: 'bw', sides: 'single', pages_per_sheet: 1, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(pBwSingle.items[0].billableSheets, 4);
+  assert.equal(pBwSingle.total, 12.0);
+
+  const pBwDouble = calculateShopOrderQuote(shop, [{
+    pages: 4,
+    settings: { serviceType: 'printer', color: 'bw', sides: 'double_long', pages_per_sheet: 1, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(pBwDouble.items[0].billableSheets, 2);
+  assert.equal(pBwDouble.total, 6.0);
+
+  // Printer A4 Color Single (₹10) & Double (₹10 per physical sheet)
+  const pColorSingle = calculateShopOrderQuote(shop, [{
+    pages: 3,
+    settings: { serviceType: 'printer', color: 'color', sides: 'single', pages_per_sheet: 1, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(pColorSingle.items[0].billableSheets, 3);
+  assert.equal(pColorSingle.total, 30.0);
+
+  // Xerox A4 B&W Single (₹2) & Double (₹2 per physical sheet)
+  const xBwSingle = calculateShopOrderQuote(shop, [{
+    pages: 5,
+    settings: { serviceType: 'xerox', color: 'bw', sides: 'single', pages_per_sheet: 1, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(xBwSingle.items[0].billableSheets, 5);
+  assert.equal(xBwSingle.total, 10.0);
+
+  const xBwDouble = calculateShopOrderQuote(shop, [{
+    pages: 4,
+    settings: { serviceType: 'xerox', color: 'bw', sides: 'double_long', pages_per_sheet: 1, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(xBwDouble.items[0].billableSheets, 2);
+  assert.equal(xBwDouble.total, 4.0);
+
+  // N-up (3-up & 4-up) calculates strictly per physical sheet at the standard sheet rate (no extra surcharge/discount)
+  const nup3 = calculateShopOrderQuote(shop, [{
+    pages: 6,
+    settings: { serviceType: 'printer', color: 'bw', sides: 'single', pages_per_sheet: 3, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(nup3.items[0].billableSheets, 2);
+  assert.equal(nup3.total, 6.0);
+
+  const nup4 = calculateShopOrderQuote(shop, [{
+    pages: 8,
+    settings: { serviceType: 'xerox', color: 'bw', sides: 'single', pages_per_sheet: 4, copies: 1, paperSize: 'A4' }
+  }]);
+  assert.equal(nup4.items[0].billableSheets, 2);
+  assert.equal(nup4.total, 4.0);
 });

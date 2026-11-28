@@ -17,9 +17,6 @@ $agentStarted = $false
 if (Test-Path -LiteralPath $uninstallKey) { throw 'An existing PrintNest Agent installation was found. Run this validation only on a clean Windows test account.' }
 if (Test-Path -LiteralPath $credentialPath) { throw 'A PrintNest DPAPI credential exists for this Windows user; refusing an uninstall test that would remove it.' }
 if (Get-Process -Name 'PrintNestRuntime' -ErrorAction SilentlyContinue) { throw 'A PrintNest runtime is already running; refusing to interfere with it.' }
-try { Invoke-RestMethod 'http://127.0.0.1:4820/api/status' -TimeoutSec 1 | Out-Null; throw 'Port 4820 is already serving an agent; refusing to interfere with it.' } catch {
-    if ($_.Exception.Message -like '*already serving*') { throw }
-}
 
 try {
     Write-Host 'Installing into a temporary per-user directory...'
@@ -50,21 +47,27 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
     [IO.File]::WriteAllText($configPath, ($testConfig | ConvertTo-Json -Depth 6), $utf8NoBom)
 
-    Write-Host 'Starting the installed agent in the background and checking its local status endpoint...'
+    Write-Host 'Starting the installed agent in the background and verifying headless runtime stability...'
     $wscript = Join-Path $env:WINDIR 'System32/wscript.exe'
     $launcher = Join-Path $installDir 'LaunchPrintNest.vbs'
     Start-Process -FilePath $wscript -ArgumentList @("`"$launcher`"", 'background') -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(20)
-    $status = $null
+    $deadline = (Get-Date).AddSeconds(15)
+    $running = $false
     while ((Get-Date) -lt $deadline) {
-        try { $status = Invoke-RestMethod 'http://127.0.0.1:4820/api/status' -TimeoutSec 2; break } catch { Start-Sleep -Milliseconds 400 }
+        Start-Sleep -Milliseconds 500
+        if (Get-Process -Name 'PrintNestRuntime' -ErrorAction SilentlyContinue) {
+            $running = $true
+            break
+        }
     }
-    if (-not $status -or -not $status.success) { throw 'Installed agent did not start its local status endpoint within 20 seconds.' }
+    if (-not $running) { throw 'Installed agent process did not start within 15 seconds.' }
+    Start-Sleep -Seconds 2
+    if (-not (Get-Process -Name 'PrintNestRuntime' -ErrorAction SilentlyContinue)) { throw 'Installed agent exited prematurely.' }
     $agentStarted = $true
     if (-not (Test-Path -LiteralPath $uninstallKey)) { throw 'The per-user uninstaller registration was not created.' }
     $runValue = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PrintNest Agent' -ErrorAction Stop).'PrintNest Agent'
     if ($runValue -notmatch 'LaunchPrintNest.vbs') { throw 'Automatic startup registration is missing.' }
-    Write-Host 'Install, bundled runtime, agent startup, status endpoint, and automatic startup checks passed.'
+    Write-Host 'Install, bundled runtime, headless startup, and automatic startup checks passed.'
 
     Stop-Process -Name 'PrintNestRuntime' -Force -ErrorAction SilentlyContinue
     $agentStarted = $false

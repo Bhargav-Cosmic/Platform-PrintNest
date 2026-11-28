@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { store } from '../data/store.js';
 import { rateLimit } from '../middleware/rateLimit.js';
+import { paymentRepository, sanitizePaymentConfigForAdmin } from '../services/payments/paymentRepository.js';
 import {
   requirePlatformAdmin,
   activeSuperAdminSessions,
@@ -358,6 +359,101 @@ router.get('/shops/:id/dashboard', (req, res) => {
         orders_count: shopOrders.length,
         active_queue: shopOrders.filter(o => o.status === 'queued' || o.status === 'printing').length
       }
+    }
+  });
+});
+
+/**
+ * Super Admin Multi-Shop Payments, Gateway Statuses & Commission Reporting
+ * Strictly zero secret visibility across all shops.
+ */
+router.get('/payments/overview', (req, res) => {
+  const shops = store.getAllShops();
+  const allTxs = paymentRepository.getAllTransactions();
+  const allRefunds = paymentRepository.getAllRefunds();
+  const allAudits = paymentRepository.getAllAuditLogs().slice(0, 50);
+
+  const capturedTxs = allTxs.filter(t => ['captured', 'partially_refunded', 'refunded'].includes(t.status));
+  const testCaptured = capturedTxs.filter(t => t.mode !== 'live');
+  const liveCaptured = capturedTxs.filter(t => t.mode === 'live');
+  const failedTxs = allTxs.filter(t => t.status === 'failed');
+
+  const shopReports = shops.map(shop => {
+    const cfg = paymentRepository.getConfigSync(shop.id);
+    const sanitized = sanitizePaymentConfigForAdmin(cfg);
+    const shopTxs = allTxs.filter(t => t.shop_id === shop.id);
+    const shopCaptured = shopTxs.filter(t => ['captured', 'partially_refunded', 'refunded'].includes(t.status));
+    const shopFailed = shopTxs.filter(t => t.status === 'failed');
+    const shopRefunds = allRefunds.filter(r => r.shop_id === shop.id);
+
+    const grossInr = Number(shopCaptured.reduce((s, t) => s + Number(t.amount_inr || 0), 0).toFixed(2));
+    const commissionInr = Number(shopCaptured.reduce((s, t) => s + Number(t.platform_commission_amount || 0), 0).toFixed(2));
+    const refundedInr = Number(shopRefunds.reduce((s, r) => s + Number(r.amount_inr || 0), 0).toFixed(2));
+
+    return {
+      shop_id: shop.id,
+      shop_name: shop.name,
+      shop_slug: shop.slug,
+      subscription_plan: shop.subscription_plan || 'Starter',
+      provider: sanitized?.provider || 'razorpay',
+      active_mode: sanitized?.active_mode || 'test',
+      connected: Boolean(sanitized?.connected),
+      pay_online_enabled: Boolean(sanitized?.pay_online_enabled),
+      pay_at_counter_enabled: sanitized ? sanitized.pay_at_counter_enabled : true,
+      test_connection_status: sanitized?.test?.connection_status || 'not_configured',
+      live_connection_status: sanitized?.live?.connection_status || 'not_configured',
+      key_id_masked: sanitized?.active_mode === 'live' ? (sanitized?.live?.key_id_masked || '') : (sanitized?.test?.key_id_masked || ''),
+      captured_count: shopCaptured.length,
+      failed_count: shopFailed.length,
+      refund_count: shopRefunds.length,
+      gross_collections_inr: grossInr,
+      refunded_inr: refundedInr,
+      accrued_commission_inr: commissionInr
+    };
+  });
+
+  const safeTransactions = allTxs.slice(0, 60).map(t => {
+    const shop = store.getShopById(t.shop_id);
+    return {
+      id: t.id,
+      shop_id: t.shop_id,
+      shop_name: shop?.name || t.shop_id,
+      order_id: t.order_id,
+      provider: t.provider,
+      provider_order_id: t.provider_order_id,
+      provider_payment_id: t.provider_payment_id,
+      amount_inr: t.amount_inr,
+      currency: t.currency,
+      status: t.status,
+      mode: t.mode,
+      payment_method_detail: t.payment_method_detail,
+      signature_verified: Boolean(t.signature_verified),
+      webhook_verified: Boolean(t.webhook_verified),
+      platform_commission_rate: t.platform_commission_rate,
+      platform_commission_amount: t.platform_commission_amount,
+      shop_net_amount: t.shop_net_amount,
+      created_at: t.created_at
+    };
+  });
+
+  return res.json({
+    success: true,
+    data: {
+      metrics: {
+        total_online_collections_inr: Number(capturedTxs.reduce((s, t) => s + Number(t.amount_inr || 0), 0).toFixed(2)),
+        test_mode_collections_inr: Number(testCaptured.reduce((s, t) => s + Number(t.amount_inr || 0), 0).toFixed(2)),
+        live_mode_collections_inr: Number(liveCaptured.reduce((s, t) => s + Number(t.amount_inr || 0), 0).toFixed(2)),
+        total_commission_inr: Number(capturedTxs.reduce((s, t) => s + Number(t.platform_commission_amount || 0), 0).toFixed(2)),
+        total_refunded_inr: Number(allRefunds.reduce((s, r) => s + Number(r.amount_inr || 0), 0).toFixed(2)),
+        captured_count: capturedTxs.length,
+        failed_count: failedTxs.length,
+        refund_count: allRefunds.length,
+        connected_shops_count: shopReports.filter(s => s.connected).length,
+        total_shops_count: shops.length
+      },
+      shops: shopReports,
+      recent_transactions: safeTransactions,
+      audit_logs: allAudits
     }
   });
 });

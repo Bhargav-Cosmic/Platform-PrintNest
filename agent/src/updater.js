@@ -149,7 +149,7 @@ export function createBackupSnapshot(agentHome, prevVersion) {
   fs.rmSync(backupDir, { recursive: true, force: true });
   fs.mkdirSync(backupDir, { recursive: true });
 
-  const entriesToPreserve = ['PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'config.json', 'LaunchPrintNest.vbs', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'tools'];
+  const entriesToPreserve = ['PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'config.json', 'LaunchPrintNest.vbs', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'bin', 'tools'];
   for (const name of entriesToPreserve) {
     const src = path.join(agentHome, name);
     const dst = path.join(backupDir, name);
@@ -225,7 +225,8 @@ Stop-Process -Name 'PrintNestRuntime' -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 
 try {
-  $proc = Start-Process -FilePath $InstallerPath -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$AgentHome") -Wait -PassThru
+  $installerArgs = ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $AgentHome + '"')
+  $proc = Start-Process -FilePath $InstallerPath -ArgumentList $installerArgs -Wait -PassThru
   if ($proc.ExitCode -ne 0) {
     Restore-Rollback ("Installer exited with code " + $proc.ExitCode)
   }
@@ -236,7 +237,13 @@ try {
     Restore-Rollback 'New runtime or entry file missing after installation.'
   }
 
+  $sumatraExe = Join-Path $AgentHome 'tools\SumatraPDF\SumatraPDF.exe'
+  if (-not (Test-Path -LiteralPath $sumatraExe)) {
+    Restore-Rollback 'Bundled SumatraPDF.exe missing after installation.'
+  }
+
   $env:PRINTNEST_AGENT_HOME = $AgentHome
+  & $runtime $entry '--migrate-config' $sumatraExe *> $null
   $selfTest = (& $runtime $entry '--self-test' 2>&1 | Out-String).Trim()
   if ($LASTEXITCODE -ne 0 -or $selfTest -notmatch 'startup check passed') {
     Restore-Rollback ("Self-test failed after upgrade: " + $selfTest)
@@ -246,20 +253,22 @@ try {
   $launcher = Join-Path $AgentHome 'LaunchPrintNest.vbs'
   Start-Process -FilePath $wscript -ArgumentList @("\`"$launcher\`"", 'background') -WindowStyle Hidden
 
-  $deadline = (Get-Date).AddSeconds(25)
+  $deadline = (Get-Date).AddSeconds(20)
   $healthy = $false
+  $cfgPath = Join-Path $AgentHome 'config.json'
   while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 700
     try {
-      $st = Invoke-RestMethod ("http://127.0.0.1:" + $UiPort + "/api/status") -TimeoutSec 2
-      if ($st -and $st.success -and $st.data.version -eq $TargetVersion) {
+      $procAlive = [bool](Get-Process -Name 'PrintNestRuntime' -ErrorAction SilentlyContinue)
+      $cfgRaw = if (Test-Path -LiteralPath $cfgPath) { Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json } else { $null }
+      if ($procAlive -and $cfgRaw -and $cfgRaw.version -eq $TargetVersion) {
         $healthy = $true
         break
       }
     } catch {}
-    Start-Sleep -Milliseconds 600
   }
   if (-not $healthy) {
-    Restore-Rollback ("Updated agent v$TargetVersion failed startup health check on port $UiPort.")
+    Restore-Rollback ("Updated agent v$TargetVersion failed startup health check.")
   }
 
   Save-UpdateState 'completed' $null

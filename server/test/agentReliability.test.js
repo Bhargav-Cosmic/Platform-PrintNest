@@ -119,3 +119,36 @@ test('Agent grant refresh requires valid shop agent token, enforces shop ownersh
     store.persistShops();
   }
 });
+
+test('Stale SumatraPDF PATH failure is ignored once connected agent reports SumatraPDF PASS', () => {
+  const summary = buildHonestDiagnosticsSummary({
+    agent_token: 'tok',
+    agent_status: {
+      connected: true,
+      device_name: 'LAPTOP-TEST',
+      version: '1.2.0',
+      last_seen: new Date().toISOString(),
+      sumatra_health: {
+        status: 'PASS',
+        installed: true,
+        version: '3.6.1',
+        executablePath: 'C:\\Program Files\\PrintNest\\SumatraPDF.exe',
+        pdfEngineVerified: true
+      },
+      spooler_status: 'PASS',
+      spooler_printers: 2,
+      detected_printers: [{ name: 'HP LaserJet', classification: 'physical', is_online: true }],
+      selected_printers: ['HP LaserJet'],
+      default_printer: 'HP LaserJet',
+      last_test_print: {
+        status: 'failed',
+        error_message: 'SumatraPDF executable "SumatraPDF.exe" was not found on PATH.'
+      }
+    }
+  });
+
+  assert.equal(summary.checks.sumatra.status, 'PASS');
+  assert.equal(summary.checks.job_dispatch.status, 'UNKNOWN');
+  assert.match(summary.checks.job_dispatch.detail, /SumatraPDF is now verified/i);
+  assert.equal(summary.checks.test_print.status, 'UNKNOWN');
+});

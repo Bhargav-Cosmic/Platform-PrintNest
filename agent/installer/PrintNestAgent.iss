@@ -46,15 +46,20 @@ Source: "{#StageDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Open PrintNest Agent"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LaunchPrintNest.vbs"" dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\PrintNestRuntime.exe"
+Name: "{group}\Pair or Re-Pair PrintNest Agent"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LaunchPrintNest.vbs"" pair"; WorkingDir: "{app}"; IconFilename: "{app}\PrintNestRuntime.exe"
+Name: "{group}\Check PrintNest Agent Status"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LaunchPrintNest.vbs"" status"; WorkingDir: "{app}"; IconFilename: "{app}\PrintNestRuntime.exe"
+Name: "{group}\PrintNest Merchant Admin"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LaunchPrintNest.vbs"" dashboard"; WorkingDir: "{app}"; IconFilename: "{app}\PrintNestRuntime.exe"
 Name: "{group}\Uninstall PrintNest Agent"; Filename: "{uninstallexe}"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PrintNest Agent"; ValueData: """{sys}\wscript.exe"" ""{app}\LaunchPrintNest.vbs"""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\printnest"; ValueType: string; ValueName: ""; ValueData: "URL:PrintNest Agent Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\printnest"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\printnest\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\PrintNestRuntime.exe"",0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\printnest\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{sys}\wscript.exe"" ""{app}\LaunchPrintNest.vbs"" ""%1"""; Flags: uninsdeletekey
 
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\LaunchPrintNest.vbs"" background"; WorkingDir: "{app}"; Description: "Start PrintNest Agent"; Flags: postinstall nowait skipifsilent
-Filename: "http://127.0.0.1:4820"; Description: "Open Agent Web Dashboard (optional)"; Flags: postinstall shellexec skipifsilent unchecked
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\cache"
@@ -68,8 +73,8 @@ begin
   PairingPage := CreateInputQueryPage(wpSelectDir,
     'Shop Pairing & Server Connection',
     'Connect PrintNest Agent to your PrintNest Shop',
-    'Enter your 6-digit shop pairing code from your PrintNest dashboard under "Printer & Agent Setup".' + #13#10 +
-    'If you haven''t generated one yet, you can leave it blank and pair later from the agent dashboard:');
+    'Enter your 6-digit pairing code from your PrintNest dashboard -> "Print Station & Agent".' + #13#10 +
+    'Leave blank only if this PC is already paired to the same shop, or enter a new code to switch/re-pair:');
   PairingPage.Add('6-Digit Shop Pairing Code (optional):', False);
   PairingPage.Add('PrintNest Server URL:', False);
   PairingPage.Values[0] := '';
@@ -99,8 +104,7 @@ begin
         '  "silentPrint": true,' + #13#10 +
         '  "autoPrint": true,' + #13#10 +
         '  "autoDeleteAfterPrint": true,' + #13#10 +
-        '  "sumatraPath": "' + ExpandConstant('{app}\tools\SumatraPDF\SumatraPDF.exe') + '",' + #13#10 +
-        '  "uiPort": 4820' + #13#10 +
+        '  "sumatraPath": "' + ExpandConstant('{app}\tools\SumatraPDF\SumatraPDF.exe') + '"' + #13#10 +
         '}';
       StringChangeEx(ConfigContent, '\', '\\', True);
       SaveStringToFile(ConfigPath, ConfigContent, False);
@@ -113,7 +117,7 @@ begin
 
     if Length(CodeStr) = 6 then begin
       Exec(ExpandConstant('{app}\PrintNestRuntime.exe'),
-           ExpandConstant('"{app}\PrintNestAgent.mjs" --pair ' + CodeStr),
+           ExpandConstant('"{app}\PrintNestAgent.mjs" --pair ' + CodeStr + ' "' + UrlStr + '" --ui --no-restart'),
            ExpandConstant('{app}'),
            SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;
@@ -124,6 +128,8 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM PrintNestRuntime.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SumatraPDF.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
   Result := True;
 end;
 

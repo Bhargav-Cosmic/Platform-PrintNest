@@ -4,7 +4,7 @@
  */
 
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Legal', 'Letter'];
-export const SUPPORTED_NUP_VALUES = [1, 2, 4, 6, 8, 9, 16];
+export const SUPPORTED_NUP_VALUES = [1, 2, 3, 4, 6, 8, 9, 16];
 export const SUPPORTED_SIDES = ['single', 'double', 'double_long', 'double_short'];
 export const SUPPORTED_SCALING = ['fit', 'actual', 'fill', 'custom'];
 export const SUPPORTED_MARGINS = ['default', 'minimum', 'custom'];
@@ -25,12 +25,12 @@ export function getDefaultShopPricing() {
     },
     sides: {
       xerox: {
-        bw: { single: 2.0, double_long: 3.0, double_short: 3.0 },
-        color: { single: 8.0, double_long: 15.0, double_short: 15.0 }
+        bw: { single: 2.0, double_long: 2.0, double_short: 2.0 },
+        color: { single: 10.0, double_long: 10.0, double_short: 10.0 }
       },
       printer: {
-        bw: { single: 3.0, double_long: 4.5, double_short: 4.5 },
-        color: { single: 10.0, double_long: 18.0, double_short: 18.0 }
+        bw: { single: 3.0, double_long: 3.0, double_short: 3.0 },
+        color: { single: 10.0, double_long: 10.0, double_short: 10.0 }
       }
     },
     paper_sizes: {
@@ -43,6 +43,7 @@ export function getDefaultShopPricing() {
     nup_discounts: {
       1: 0,
       2: 0,
+      3: 0,
       4: 0,
       6: 0,
       8: 0,
@@ -74,9 +75,14 @@ export function getDefaultShopPricing() {
 
 export function normalizeShopPricing(inputPricing = {}) {
   const defaults = getDefaultShopPricing();
-  if (!inputPricing || typeof inputPricing !== 'object' || Array.isArray(inputPricing)) {
+  if (!inputPricing || typeof inputPricing !== 'object' || Array.isArray(inputPricing) || Object.keys(inputPricing).length === 0) {
     return defaults;
   }
+
+  const hasExplicitBwSingle = inputPricing.bw_single !== undefined;
+  const hasExplicitBwDouble = inputPricing.bw_double !== undefined;
+  const hasExplicitColorSingle = inputPricing.color_single !== undefined;
+  const hasExplicitColorDouble = inputPricing.color_double !== undefined;
 
   const bw_single = Number(inputPricing.bw_single ?? defaults.bw_single);
   const bw_double = Number(inputPricing.bw_double ?? defaults.bw_double);
@@ -85,8 +91,8 @@ export function normalizeShopPricing(inputPricing = {}) {
   const min_order_amount = Number(inputPricing.services?.min_order_amount ?? inputPricing.min_order_amount ?? defaults.min_order_amount);
 
   const services = {
-    xerox_base: Number(inputPricing.services?.xerox_base ?? bw_single),
-    printer_base: Number(inputPricing.services?.printer_base ?? bw_single),
+    xerox_base: Number(inputPricing.services?.xerox_base ?? (hasExplicitBwSingle ? bw_single : defaults.services.xerox_base)),
+    printer_base: Number(inputPricing.services?.printer_base ?? (hasExplicitBwSingle ? bw_single : defaults.services.printer_base)),
     min_order_amount: min_order_amount,
     service_charge: Number(inputPricing.services?.service_charge ?? 0)
   };
@@ -94,26 +100,26 @@ export function normalizeShopPricing(inputPricing = {}) {
   const sides = {
     xerox: {
       bw: {
-        single: Number(inputPricing.sides?.xerox?.bw?.single ?? bw_single),
-        double_long: Number(inputPricing.sides?.xerox?.bw?.double_long ?? bw_double),
-        double_short: Number(inputPricing.sides?.xerox?.bw?.double_short ?? bw_double)
+        single: Number(inputPricing.sides?.xerox?.bw?.single ?? (hasExplicitBwSingle ? bw_single : defaults.sides.xerox.bw.single)),
+        double_long: Number(inputPricing.sides?.xerox?.bw?.double_long ?? (hasExplicitBwDouble ? bw_double : defaults.sides.xerox.bw.double_long)),
+        double_short: Number(inputPricing.sides?.xerox?.bw?.double_short ?? (hasExplicitBwDouble ? bw_double : defaults.sides.xerox.bw.double_short))
       },
       color: {
-        single: Number(inputPricing.sides?.xerox?.color?.single ?? color_single),
-        double_long: Number(inputPricing.sides?.xerox?.color?.double_long ?? color_double),
-        double_short: Number(inputPricing.sides?.xerox?.color?.double_short ?? color_double)
+        single: Number(inputPricing.sides?.xerox?.color?.single ?? (hasExplicitColorSingle ? color_single : defaults.sides.xerox.color.single)),
+        double_long: Number(inputPricing.sides?.xerox?.color?.double_long ?? (hasExplicitColorDouble ? color_double : defaults.sides.xerox.color.double_long)),
+        double_short: Number(inputPricing.sides?.xerox?.color?.double_short ?? (hasExplicitColorDouble ? color_double : defaults.sides.xerox.color.double_short))
       }
     },
     printer: {
       bw: {
-        single: Number(inputPricing.sides?.printer?.bw?.single ?? bw_single),
-        double_long: Number(inputPricing.sides?.printer?.bw?.double_long ?? bw_double),
-        double_short: Number(inputPricing.sides?.printer?.bw?.double_short ?? bw_double)
+        single: Number(inputPricing.sides?.printer?.bw?.single ?? (hasExplicitBwSingle ? bw_single : defaults.sides.printer.bw.single)),
+        double_long: Number(inputPricing.sides?.printer?.bw?.double_long ?? (hasExplicitBwDouble ? bw_double : defaults.sides.printer.bw.double_long)),
+        double_short: Number(inputPricing.sides?.printer?.bw?.double_short ?? (hasExplicitBwDouble ? bw_double : defaults.sides.printer.bw.double_short))
       },
       color: {
-        single: Number(inputPricing.sides?.printer?.color?.single ?? color_single),
-        double_long: Number(inputPricing.sides?.printer?.color?.double_long ?? color_double),
-        double_short: Number(inputPricing.sides?.printer?.color?.double_short ?? color_double)
+        single: Number(inputPricing.sides?.printer?.color?.single ?? (hasExplicitColorSingle ? color_single : defaults.sides.printer.color.single)),
+        double_long: Number(inputPricing.sides?.printer?.color?.double_long ?? (hasExplicitColorDouble ? color_double : defaults.sides.printer.color.double_long)),
+        double_short: Number(inputPricing.sides?.printer?.color?.double_short ?? (hasExplicitColorDouble ? color_double : defaults.sides.printer.color.double_short))
       }
     }
   };
@@ -130,6 +136,7 @@ export function normalizeShopPricing(inputPricing = {}) {
   const nup_discounts = {
     1: Number(inputPricing.nup_discounts?.[1] ?? 0),
     2: Number(inputPricing.nup_discounts?.[2] ?? 0),
+    3: Number(inputPricing.nup_discounts?.[3] ?? 0),
     4: Number(inputPricing.nup_discounts?.[4] ?? 0),
     6: Number(inputPricing.nup_discounts?.[6] ?? 0),
     8: Number(inputPricing.nup_discounts?.[8] ?? 0),
@@ -334,7 +341,7 @@ export function normalizeAndValidatePrintSettings(shop = {}, input = {}, totalDo
   const orientation = rawOrientation;
 
   // Service Type (Xerox vs Printer)
-  const rawService = input.service_type || input.service || input.printType || 'printer';
+  const rawService = input.service_type || input.serviceType || input.service || input.printType || 'printer';
   const serviceType = rawService === 'xerox' ? 'xerox' : 'printer';
 
   // Paper Type

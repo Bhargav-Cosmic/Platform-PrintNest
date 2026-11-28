@@ -110,8 +110,10 @@ export default function OrderTracker() {
       try {
         if (!customerToken && !trackingToken) {
           setAccessState('auth_required');
+          setLoading(false);
           return;
         }
+        setLoading(prev => (!order ? true : prev));
         const headers = {};
         if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
         if (trackingToken) headers['x-track-token'] = trackingToken;
@@ -182,7 +184,7 @@ export default function OrderTracker() {
     };
   }, [orderId, shopSlug, trackingToken, customerToken, retryVersion]);
 
-  if (loading) {
+  if (loading || (accessState === 'ok' && !order)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600">
         <div className="flex flex-col items-center gap-3">
@@ -272,29 +274,48 @@ export default function OrderTracker() {
     );
   }
 
+  const isAwaitingOnlinePay = order.status === 'awaiting_payment' || (order.payment?.status === 'pending' && order.payment?.method === 'razorpay');
   const isWaitingCash = order.status === 'queued' && order.payment?.status === 'pay_at_counter';
   const steps = [
     {
-      key: 'queued',
-      label: isWaitingCash ? 'Order Queued (Cash Pending)' : 'Order Queued',
-      desc: isWaitingCash ? 'Pay cash at counter to dispatch to printer' : 'Payment verified & dispatched to printer'
+      key: 'accepted',
+      label: isAwaitingOnlinePay ? 'Awaiting Online Payment' : isWaitingCash ? 'Pay at Counter Pending' : 'Accepted & Payment Verified',
+      desc: isAwaitingOnlinePay
+        ? 'Complete Razorpay checkout to send your file to the printer'
+        : isWaitingCash
+        ? 'Pay cash at counter to start automatic printing'
+        : 'Payment received & order accepted by shop'
     },
-    { key: 'printing', label: 'Printing to Hardware', desc: 'Desktop print agent spooling' },
-    { key: 'ready', label: 'Ready for Counter Pickup', desc: 'Collect your printout at the desk' }
+    {
+      key: 'queued',
+      label: 'Added to Print Queue',
+      desc: 'Sent cleanly to desktop print spooler'
+    },
+    {
+      key: 'printing',
+      label: 'Processing & Printing',
+      desc: 'Printing pages on shop hardware now'
+    },
+    {
+      key: 'completed',
+      label: 'Printing Completed',
+      desc: `Ready for pickup at ${order.shop_name || 'the counter'}`
+    }
   ];
 
   const getCurrentStepIndex = () => {
-    if (order.status === 'queued') return 0;
-    if (order.status === 'printing') return 1;
-    if (order.status === 'ready' || order.status === 'completed') return 2;
-    return 0;
+    if (isAwaitingOnlinePay || isWaitingCash) return 0;
+    if (order.status === 'queued') return 1;
+    if (order.status === 'printing') return 2;
+    if (order.status === 'ready' || order.status === 'completed') return 3;
+    return 1;
   };
 
   const currentIdx = getCurrentStepIndex();
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900 pb-20">
-      <CustomerNavbar shop={shop} />
+      <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
 
       <main className="max-w-md w-full mx-auto px-4 pt-6 space-y-5 flex-1">
         <Link to={`/shop/${shopSlug}`} className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-600">
@@ -302,58 +323,69 @@ export default function OrderTracker() {
           Back to Shop
         </Link>
 
-        {/* Status Card */}
+        {/* Animated Status Card */}
         <div className="brand-card p-6 sm:p-8 text-center shadow-brand relative overflow-hidden bg-white">
-          <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3 shadow-brand">
+          <div className="relative w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3 shadow-brand">
+            {(order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued')) && (
+              <span className="absolute inset-0 rounded-2xl bg-blue-400/25 animate-ping" />
+            )}
             {order.status === 'ready' || order.status === 'completed' ? (
-              <CheckCircle2 className="w-9 h-9 text-emerald-600 animate-bounce" />
+              <CheckCircle2 className="w-9 h-9 text-emerald-600 animate-bounce relative z-10" />
             ) : order.status === 'printing' ? (
-              <Printer className="w-9 h-9 text-blue-600 animate-pulse" />
+              <Printer className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
+            ) : !isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' ? (
+              <Zap className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : (
-              <Clock className="w-9 h-9 text-amber-500" />
+              <Clock className="w-9 h-9 text-amber-500 animate-pulse relative z-10" />
             )}
           </div>
 
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-            {order.status === 'completed'
-              ? 'Order Completed!'
-              : order.status === 'ready'
-              ? 'Ready at Counter!'
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight transition-all duration-300">
+            {order.status === 'completed' || order.status === 'ready'
+              ? 'Printing Completed!'
               : order.status === 'printing'
-              ? 'Printing Now...'
+              ? 'Processing & Printing...'
+              : isAwaitingOnlinePay
+              ? 'Awaiting Online Payment'
               : isWaitingCash
               ? 'Awaiting Cash at Counter'
-              : 'Order Queued'}
+              : 'In Print Queue'}
           </h2>
           <p className="text-xs text-slate-600 mt-1 font-medium">
             {order.status === 'ready' || order.status === 'completed'
               ? `Your pages have printed. Please collect at ${order.shop_name}.`
+              : order.status === 'printing'
+              ? `Printing your document on ${order.shop_name} hardware right now.`
+              : isAwaitingOnlinePay
+              ? `Complete online payment for ₹${order.pricing_breakdown?.total_amount} to start automatic printing.`
               : isWaitingCash
               ? `Pay ₹${order.pricing_breakdown?.total_amount} at ${order.shop_name} desk to start automatic printing.`
-              : 'Our Windows print agent has received your job.'}
+              : 'Accepted and queued — sending straight to the desktop print agent.'}
           </p>
 
-          {/* Stepper Progress */}
-          <div className="mt-8 pt-6 border-t border-slate-100 space-y-5 text-left">
+          {/* Animated Stepper Progress */}
+          <div className="mt-8 pt-6 border-t border-slate-100 space-y-4 text-left">
             {steps.map((st, idx) => {
-              const isPast = idx < currentIdx;
-              const isCurrent = idx === currentIdx;
+              const isPast = idx < currentIdx || (idx === steps.length - 1 && (order.status === 'ready' || order.status === 'completed'));
+              const isCurrent = idx === currentIdx && !(idx === steps.length - 1 && (order.status === 'ready' || order.status === 'completed'));
               return (
-                <div key={st.key} className="flex items-start gap-3.5">
+                <div key={st.key} className={`flex items-start gap-3.5 transition-all duration-500 ${isCurrent ? 'translate-x-0.5' : ''}`}>
                   <div className="flex flex-col items-center">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black transition ${
-                      isPast || isCurrent
-                        ? 'bg-blue-600 text-white shadow-brand'
+                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black transition-all duration-500 ${
+                      isPast
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : isCurrent
+                        ? 'bg-blue-600 text-white shadow-brand ring-4 ring-blue-100 animate-pulse'
                         : 'bg-slate-100 text-slate-500'
                     }`}>
                       {isPast ? '✓' : idx + 1}
                     </div>
                     {idx < steps.length - 1 && (
-                      <div className={`w-0.5 h-7 ${isPast ? 'bg-blue-600' : 'bg-slate-200'}`}></div>
+                      <div className={`w-0.5 h-6 transition-all duration-500 ${isPast ? 'bg-emerald-500' : isCurrent ? 'bg-blue-400 animate-pulse' : 'bg-slate-200'}`}></div>
                     )}
                   </div>
-                  <div>
-                    <h4 className={`text-xs font-bold ${isPast || isCurrent ? 'text-slate-900' : 'text-slate-500'}`}>
+                  <div className="pt-0.5">
+                    <h4 className={`text-xs font-bold transition-colors ${isPast ? 'text-emerald-800' : isCurrent ? 'text-blue-700' : 'text-slate-500'}`}>
                       {st.label}
                     </h4>
                     <p className="text-[11px] text-slate-600">{st.desc}</p>

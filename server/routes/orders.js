@@ -487,261 +487,298 @@ router.post('/quote', async (req, res) => {
  * CANONICAL ORDER CREATION ENDPOINT
  * POST /api/orders (and alias POST /api/orders/create)
  */
+export async function buildCanonicalOrderQuoteContext({ body = {}, authenticatedCustomer = null } = {}) {
+  const {
+    shopId,
+    shopSlug,
+    customer_name,
+    customer_phone,
+    customer_email,
+    files = []
+  } = body;
+
+  // SECURITY PRECHECK: Customer Identity Verification
+  if (body.customer_id) {
+    if (!authenticatedCustomer) {
+      return { errorStatus: 401, errorMessage: 'Unauthenticated requests cannot specify customer_id.' };
+    }
+    if (body.customer_id !== authenticatedCustomer.id) {
+      return { errorStatus: 403, errorMessage: 'Supplied customer_id does not match the authenticated session.' };
+    }
+  }
+
+  const finalCustomerId = authenticatedCustomer ? authenticatedCustomer.id : null;
+  const finalCustomerEmail = authenticatedCustomer ? (authenticatedCustomer.email || customer_email || '') : (customer_email || '');
+  const finalCustomerName = customer_name || (authenticatedCustomer ? authenticatedCustomer.name : 'Walk-in Customer');
+
+  const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
+  if (!shop) return { errorStatus: 404, errorMessage: 'Shop not found' };
+
+  // Shop availability and trial check
+  if (shop.status === 'suspended') {
+    return { errorStatus: 403, errorMessage: 'This shop is currently suspended.' };
+  }
+  if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
+    return { errorStatus: 403, errorMessage: 'This shop free trial has ended. Please subscribe to continue.' };
+  }
+
+  // Monthly order quota enforcement based on subscription plan
+  const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
+  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
+  if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
+    return {
+      errorStatus: 403,
+      errorMessage: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
+    };
+  }
+
+  const productsInput = body.products || body.product_items || body.items || [];
+  const hasFiles = Array.isArray(files) && files.length > 0;
+  const hasProducts = Array.isArray(productsInput) && productsInput.length > 0;
+
+  if (!hasFiles && !hasProducts) {
+    return { errorStatus: 400, errorMessage: 'No documents or products provided for order creation.' };
+  }
+
+  let preparedProducts = null;
+  let catalog = null;
+  if (hasProducts) {
+    catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+    preparedProducts = prepareProductOrder(catalog, productsInput);
+    if (preparedProducts.error) {
+      return { errorStatus: 400, errorMessage: preparedProducts.error };
+    }
+  }
+
+  // Authoritative Server-Side Quote Calculation (NEVER trust client total!)
+  const quote = hasFiles ? calculateOrderQuote(shop, files) : null;
+  const printingCharges = quote ? quote.total : 0;
+  const productCharges = preparedProducts ? preparedProducts.totalAmount : 0;
+  const authoritativeTotal = Number((printingCharges + productCharges).toFixed(2));
+
+  return {
+    shop,
+    files,
+    hasFiles,
+    hasProducts,
+    catalog,
+    preparedProducts,
+    quote,
+    printingCharges,
+    productCharges,
+    authoritativeTotal,
+    finalCustomerId,
+    finalCustomerEmail,
+    finalCustomerName,
+    customer_phone
+  };
+}
+
+export async function finalizeCanonicalOrderCreation(ctx, { payment = null, status = 'queued', app = null, emitCreatedEvent = true } = {}) {
+  const {
+    shop, files, hasFiles, hasProducts, catalog, preparedProducts,
+    quote, printingCharges, productCharges, authoritativeTotal,
+    finalCustomerId, finalCustomerEmail, finalCustomerName, customer_phone
+  } = ctx;
+
+  if (preparedProducts && catalog) {
+    for (const update of preparedProducts.inventoryUpdates) {
+      const prod = catalog.find(p => p.id === update.id);
+      if (prod) {
+        prod.stock = update.stock;
+        if (prod.stock === 0) prod.available = false;
+      }
+    }
+    store.persistShops();
+  }
+
+  // Promote files from temporary to processing storage
+  const promotedFiles = [];
+  if (hasFiles) {
+    for (const f of files) {
+      const storedName = path.basename(f.storedName || '');
+      let storageKey;
+      try {
+        storageKey = localFileStorage.promoteUpload(storedName);
+      } catch (err) {
+        // If already promoted or exists in processing
+        storageKey = `processing/${storedName}`;
+      }
+
+      const filePath = localFileStorage.getPath(storageKey);
+      const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
+
+      if (activeStorageMode === 'supabase' && fs.existsSync(filePath)) {
+        try {
+          await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
+        } catch (cloudErr) {
+          console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
+        }
+      }
+
+      promotedFiles.push({
+        original_name: f.originalName || 'Document.pdf',
+        stored_name: storedName,
+        storage_key: storageKey,
+        checksum_sha256: checksum,
+        pages: Number(f.pages) || 1,
+        settings: f.settings || {}
+      });
+    }
+  }
+
+  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
+  const primarySettings = promotedFiles[0]?.settings || {};
+  const trackingTokenValue = randomBytes(24).toString('hex');
+
+  const newOrder = {
+    id: orderId,
+    order_number: orderNumber,
+    tracking_token: trackingTokenValue,
+    summary: { tracking_token: trackingTokenValue },
+    shop_id: shop.id,
+    customer_name: finalCustomerName,
+    customer_phone: customer_phone || '',
+    customer_email: finalCustomerEmail || '',
+    customer_id: finalCustomerId,
+    type: hasFiles && hasProducts ? 'mixed' : (hasProducts ? 'product_pickup' : 'print'),
+    files: promotedFiles.map(f => ({
+      original_name: f.original_name,
+      stored_name: f.stored_name,
+      storage_key: f.storage_key,
+      checksum_sha256: f.checksum_sha256,
+      pages: f.pages,
+      settings: f.settings
+    })),
+    products: preparedProducts ? preparedProducts.orderItems : [],
+    print_config: {
+      print_type: (primarySettings.printType || primarySettings.print_type) === 'xerox' ? 'xerox' : 'printer',
+      color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
+      sides: primarySettings.sides === 'double' ? 'double_long' : (primarySettings.sides || 'single'),
+      paper_size: primarySettings.paperSize || primarySettings.paper_size || 'A4',
+      copies: Number(primarySettings.copies) || 1,
+      orientation: primarySettings.orientation || 'portrait',
+      pages_per_sheet: Number(primarySettings.pagesPerSheet ?? primarySettings.pages_per_sheet ?? 1),
+      scaling: primarySettings.scaling || 'fit',
+      scale_percent: Number(primarySettings.scalePercent ?? primarySettings.scale_percent ?? 100),
+      margins: primarySettings.margins || 'default',
+      paper_tray: primarySettings.paperTray || primarySettings.paper_tray || 'default',
+      page_range: primarySettings.pageRange === 'custom'
+        ? (primarySettings.pageRangeInput || primarySettings.page_range || '')
+        : (primarySettings.pageRange === 'current' ? '1' : ''),
+      print_order: (primarySettings.printOrder || primarySettings.print_order || 'normal').toLowerCase(),
+      collate: primarySettings.collate !== false
+    },
+    pricing_version: quote?.pricing_version || shop.pricing_version || 1,
+    pricing_snapshot: structuredClone(shop.pricing || {}),
+    pricing_breakdown: {
+      printing_charges: printingCharges,
+      product_charges: productCharges,
+      total_amount: authoritativeTotal,
+      pages: quote?.totalPages || 0,
+      copies: quote?.totalCopies || 0,
+      sheets: quote?.totalSheets || quote?.totalImpressions || 0,
+      physical_sheets: quote?.totalSheets || 0,
+      gross_total: quote ? quote.grossTotal : productCharges,
+      discount_amount: quote ? quote.discountAmount : 0,
+      discount_percent: quote ? quote.discountPercent : 0,
+      service_charge: quote?.serviceCharge || 0,
+      min_order_amount: quote?.minOrderAmount || 0,
+      min_order_adjustment: quote?.minOrderAdjustment || 0,
+      items: quote?.items || [],
+      products: preparedProducts ? preparedProducts.orderItems : [],
+      pricing_version: quote?.pricing_version || shop.pricing_version || 1,
+      pricing_snapshot: structuredClone(shop.pricing || {})
+    },
+    payment: payment || { method: 'cash', status: 'pay_at_counter' },
+    status,
+    created_at: new Date().toISOString()
+  };
+
+  await persistOrder(newOrder);
+
+  // Create real notification for customer
+  try {
+    store.createNotification({
+      customer_id: newOrder.customer_id,
+      customer_phone: newOrder.customer_phone,
+      order_id: newOrder.id,
+      title: 'Order Placed Successfully',
+      message: `Your print order #${newOrder.order_number || newOrder.id} has been submitted to ${shop.name}.`,
+      type: 'order_created'
+    });
+  } catch (_) {}
+
+  // If customer phone is present, update or create customer record
+  if (customer_phone) {
+    const existingCustomer = await customerRepository.get(customer_phone);
+    if (!existingCustomer) {
+      await customerRepository.create({
+        id: `cust_${uuidv4().substring(0, 8)}`,
+        name: finalCustomerName || 'Customer',
+        phone: customer_phone,
+        created_at: new Date().toISOString()
+      });
+    }
+  }
+
+  // Broadcast Realtime Events with CORRECT Room Names
+  const io = app?.get ? app.get('io') : null;
+  if (io && emitCreatedEvent) {
+    // 1. Send live order event to merchant dashboard room
+    io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
+
+    // 2. Dispatch to Desktop Print Agent room ONLY once payment is completed (paid).
+    // Cash-at-counter (pay_at_counter) orders wait until shop admin collects cash in Dashboard.
+    if (hasFiles && newOrder.payment.status === 'paid') {
+      const payload = createAgentJobPayload(newOrder);
+      newOrder.dispatched_to_agent_at = new Date().toISOString();
+      await persistOrder(newOrder);
+      io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
+    }
+  }
+
+  return newOrder;
+}
+
 export async function handleCanonicalOrderCreation(req, res) {
   try {
-    const {
-      shopId,
-      shopSlug,
-      jobId,
-      customer_name,
-      customer_phone,
-      customer_email,
-      customer_id,
-      paymentMethod = 'cash',
-      files = []
-    } = req.body;
+    const { paymentMethod = 'cash' } = req.body;
 
-    // SECURITY PRECHECK: Customer Identity Verification
     const getHeader = (h) => (typeof req.get === 'function' ? req.get(h) : (req.headers && req.headers[h.toLowerCase()])) || '';
     const authorization = getHeader('authorization');
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : getHeader('x-customer-token');
     const authenticatedCustomer = token ? findCustomerSession(token) : null;
 
-    if (req.body.customer_id) {
-      if (!authenticatedCustomer) {
-        return res.status(401).json({
-          success: false,
-          message: 'Unauthenticated requests cannot specify customer_id.'
-        });
-      }
-      if (req.body.customer_id !== authenticatedCustomer.id) {
-        return res.status(403).json({
-          success: false,
-          message: 'Supplied customer_id does not match the authenticated session.'
-        });
-      }
+    const ctx = await buildCanonicalOrderQuoteContext({ body: req.body, authenticatedCustomer });
+    if (ctx.errorStatus) {
+      return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
     }
-
-    const finalCustomerId = authenticatedCustomer ? authenticatedCustomer.id : null;
-    const finalCustomerEmail = authenticatedCustomer ? (authenticatedCustomer.email || customer_email || '') : (customer_email || '');
-    const finalCustomerName = customer_name || (authenticatedCustomer ? authenticatedCustomer.name : 'Walk-in Customer');
-
-    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
-    if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
-
-    // Shop availability and trial check
-    if (shop.status === 'suspended') {
-      return res.status(403).json({ success: false, message: 'This shop is currently suspended.' });
-    }
-    if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
-      return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please subscribe to continue.' });
-    }
-
-    // Monthly order quota enforcement based on subscription plan
-    const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
-    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
-    if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
-      return res.status(403).json({
-        success: false,
-        message: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
-      });
-    }
-
-    const productsInput = req.body.products || req.body.product_items || req.body.items || [];
-    const hasFiles = Array.isArray(files) && files.length > 0;
-    const hasProducts = Array.isArray(productsInput) && productsInput.length > 0;
-
-    if (!hasFiles && !hasProducts) {
-      return res.status(400).json({ success: false, message: 'No documents or products provided for order creation.' });
-    }
-
-    let preparedProducts = null;
-    if (hasProducts) {
-      const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
-      preparedProducts = prepareProductOrder(catalog, productsInput);
-      if (preparedProducts.error) {
-        return res.status(400).json({ success: false, message: preparedProducts.error });
-      }
-      for (const update of preparedProducts.inventoryUpdates) {
-        const prod = catalog.find(p => p.id === update.id);
-        if (prod) {
-          prod.stock = update.stock;
-          if (prod.stock === 0) prod.available = false;
-        }
-      }
-      store.persistShops();
-    }
-
-    // Authoritative Server-Side Quote Calculation (NEVER trust client total!)
-    const quote = hasFiles ? calculateOrderQuote(shop, files) : null;
-    const printingCharges = quote ? quote.total : 0;
-    const productCharges = preparedProducts ? preparedProducts.totalAmount : 0;
-    const authoritativeTotal = Number((printingCharges + productCharges).toFixed(2));
-
-    // Promote files from temporary to processing storage
-    const promotedFiles = [];
-    if (hasFiles) {
-      for (const f of files) {
-        const storedName = path.basename(f.storedName || '');
-        let storageKey;
-        try {
-          storageKey = localFileStorage.promoteUpload(storedName);
-        } catch (err) {
-          // If already promoted or exists in processing
-          storageKey = `processing/${storedName}`;
-        }
-
-        const filePath = localFileStorage.getPath(storageKey);
-        const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
-
-        if (activeStorageMode === 'supabase' && fs.existsSync(filePath)) {
-          try {
-            await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
-          } catch (cloudErr) {
-            console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
-          }
-        }
-
-        promotedFiles.push({
-          original_name: f.originalName || 'Document.pdf',
-          stored_name: storedName,
-          storage_key: storageKey,
-          checksum_sha256: checksum,
-          pages: Number(f.pages) || 1,
-          settings: f.settings || {}
-        });
-      }
-    }
-
-    const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
 
     const isCash = paymentMethod === 'cash' || paymentMethod === 'pay_at_counter';
     const paymentStatus = isCash ? 'pay_at_counter' : 'pending';
-
-    const primarySettings = promotedFiles[0]?.settings || {};
-
-    const trackingTokenValue = randomBytes(24).toString('hex');
-    const newOrder = {
-      id: orderId,
-      order_number: orderNumber,
-      tracking_token: trackingTokenValue,
-      summary: { tracking_token: trackingTokenValue },
-      shop_id: shop.id,
-      customer_name: finalCustomerName,
-      customer_phone: customer_phone || '',
-      customer_email: finalCustomerEmail || '',
-      customer_id: finalCustomerId,
-      type: hasFiles && hasProducts ? 'mixed' : (hasProducts ? 'product_pickup' : 'print'),
-      files: promotedFiles.map(f => ({
-        original_name: f.original_name,
-        stored_name: f.stored_name,
-        storage_key: f.storage_key,
-        checksum_sha256: f.checksum_sha256,
-        pages: f.pages,
-        settings: f.settings
-      })),
-      products: preparedProducts ? preparedProducts.orderItems : [],
-      print_config: {
-        print_type: (primarySettings.printType || primarySettings.print_type) === 'xerox' ? 'xerox' : 'printer',
-        color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
-        sides: primarySettings.sides === 'double' ? 'double_long' : (primarySettings.sides || 'single'),
-        paper_size: primarySettings.paperSize || primarySettings.paper_size || 'A4',
-        copies: Number(primarySettings.copies) || 1,
-        orientation: primarySettings.orientation || 'portrait',
-        pages_per_sheet: Number(primarySettings.pagesPerSheet ?? primarySettings.pages_per_sheet ?? 1),
-        scaling: primarySettings.scaling || 'fit',
-        scale_percent: Number(primarySettings.scalePercent ?? primarySettings.scale_percent ?? 100),
-        margins: primarySettings.margins || 'default',
-        paper_tray: primarySettings.paperTray || primarySettings.paper_tray || 'default',
-        page_range: primarySettings.pageRange === 'custom'
-          ? (primarySettings.pageRangeInput || primarySettings.page_range || '')
-          : (primarySettings.pageRange === 'current' ? '1' : ''),
-        print_order: (primarySettings.printOrder || primarySettings.print_order || 'normal').toLowerCase(),
-        collate: primarySettings.collate !== false
-      },
-      pricing_version: quote?.pricing_version || shop.pricing_version || 1,
-      pricing_snapshot: structuredClone(shop.pricing || {}),
-      pricing_breakdown: {
-        printing_charges: printingCharges,
-        product_charges: productCharges,
-        total_amount: authoritativeTotal,
-        pages: quote?.totalPages || 0,
-        copies: quote?.totalCopies || 0,
-        sheets: quote?.totalSheets || quote?.totalImpressions || 0,
-        physical_sheets: quote?.totalSheets || 0,
-        gross_total: quote ? quote.grossTotal : productCharges,
-        discount_amount: quote ? quote.discountAmount : 0,
-        discount_percent: quote ? quote.discountPercent : 0,
-        service_charge: quote?.serviceCharge || 0,
-        min_order_amount: quote?.minOrderAmount || 0,
-        min_order_adjustment: quote?.minOrderAdjustment || 0,
-        items: quote?.items || [],
-        products: preparedProducts ? preparedProducts.orderItems : [],
-        pricing_version: quote?.pricing_version || shop.pricing_version || 1,
-        pricing_snapshot: structuredClone(shop.pricing || {})
-      },
+    const newOrder = await finalizeCanonicalOrderCreation(ctx, {
       payment: {
         method: isCash ? 'cash' : 'upi',
         status: paymentStatus
       },
-      status: 'queued',
-      created_at: new Date().toISOString()
-    };
-
-    await persistOrder(newOrder);
-
-    // Create real notification for customer
-    try {
-      store.createNotification({
-        customer_id: newOrder.customer_id,
-        customer_phone: newOrder.customer_phone,
-        order_id: newOrder.id,
-        title: 'Order Placed Successfully',
-        message: `Your print order #${newOrder.order_number || newOrder.id} has been submitted to ${shop.name}.`,
-        type: 'order_created'
-      });
-    } catch (_) {}
-
-    // If customer phone is present, update or create customer record
-    if (customer_phone) {
-      const existingCustomer = await customerRepository.get(customer_phone);
-      if (!existingCustomer) {
-        await customerRepository.create({
-          id: `cust_${uuidv4().substring(0, 8)}`,
-          name: customer_name || 'Customer',
-          phone: customer_phone,
-          created_at: new Date().toISOString()
-        });
-      }
-    }
-
-    // Broadcast Realtime Events with CORRECT Room Names
-    const io = req.app?.get ? req.app.get('io') : null;
-    if (io) {
-      // 1. Send live order event to merchant dashboard room
-      io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
-
-      // 2. If Cash-at-counter or already paid, dispatch print job to Desktop Agent room (if print files present)
-      // Dispatch to Desktop Print Agent room ONLY once payment is completed (paid).
-      // Cash-at-counter (pay_at_counter) orders wait until shop admin collects cash in Dashboard.
-      if (hasFiles && newOrder.payment.status === 'paid') {
-        const payload = createAgentJobPayload(newOrder);
-        io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
-      }
-    }
+      status: isCash ? 'queued' : 'awaiting_payment',
+      app: req.app,
+      emitCreatedEvent: true
+    });
 
     return res.status(201).json({
       success: true,
-      orderId,
-      orderNumber,
+      orderId: newOrder.id,
+      orderNumber: newOrder.order_number,
       trackingToken: newOrder.tracking_token,
-      amount: quote ? quote.total : authoritativeTotal,
-      totalPages: quote ? quote.totalPages : 0,
+      amount: ctx.quote ? ctx.quote.total : ctx.authoritativeTotal,
+      totalPages: ctx.quote ? ctx.quote.totalPages : 0,
       status: newOrder.status,
       paymentStatus: newOrder.payment.status,
-      quote,
+      quote: ctx.quote,
       data: customerOrder(newOrder)
     });
   } catch (error) {

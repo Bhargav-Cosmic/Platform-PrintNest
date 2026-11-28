@@ -344,7 +344,7 @@ export const ALL_FAQS = [
   {
     category: 'agent',
     q: 'Does the Desktop Agent need to be kept open in a browser tab?',
-    a: 'No. The agent runs as a native Windows background daemon. It includes a local diagnostic GUI at http://127.0.0.1:4820 for monitoring printer status and local print queues.'
+    a: 'No. The agent runs silently as a background Windows service and is completely controlled from your PrintNest Merchant Admin dashboard.'
   },
   {
     category: 'agent',
@@ -359,7 +359,7 @@ export const ALL_FAQS = [
   {
     category: 'agent',
     q: 'Can I test my printer connection directly from the agent interface?',
-    a: 'Yes. The agent UI at http://127.0.0.1:4820 includes a "Test Print" button next to each detected printer to spool a diagnostic test sheet.'
+    a: 'Yes. Merchant Admin includes a "Test Print" button next to each detected printer plus a live Diagnostics & Console tab to spool a diagnostic test sheet.'
   },
   {
     category: 'agent',

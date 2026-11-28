@@ -47,65 +47,42 @@ export default function PrinterAndAgentSetup({
   const [showTroubleshooting, setShowTroubleshooting] = useState(false);
   const [heartbeatAgo, setHeartbeatAgo] = useState('Checking...');
 
-  // Local Windows Agent auto-detection state
-  const [localAgentOnline, setLocalAgentOnline] = useState(false);
-  const [localAgentInfo, setLocalAgentInfo] = useState(null);
-  const [connectingLocalAgent, setConnectingLocalAgent] = useState(false);
+  // Cloud & quick-connect pairing state (all controls live in Merchant Admin)
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [connectTriggered, setConnectTriggered] = useState(false);
 
-  const checkLocalAgent = async () => {
-    try {
-      const controller = new AbortController();
-      const id = setTimeout(() => controller.abort(), 2000);
-      const res = await fetch('http://127.0.0.1:4820/api/status', { signal: controller.signal });
-      clearTimeout(id);
-      const json = await res.json();
-      if (json && json.success) {
-        setLocalAgentOnline(true);
-        setLocalAgentInfo(json.data);
-        return;
-      }
-    } catch (_) {}
-    setLocalAgentOnline(false);
-  };
+  const agentServerUrl = pairingCode?.agent_server_url
+    || agentData?.agent_server_url
+    || (typeof window !== 'undefined' ? window.location.origin : '');
 
-  useEffect(() => {
-    checkLocalAgent();
-    const localInterval = setInterval(checkLocalAgent, 6000);
-    return () => clearInterval(localInterval);
-  }, []);
+  const quickConnectCmd = pairingCode?.code
+    ? `& "$env:LOCALAPPDATA\\Programs\\PrintNest Agent\\PrintNestRuntime.exe" "$env:LOCALAPPDATA\\Programs\\PrintNest Agent\\PrintNestAgent.mjs" --pair ${pairingCode.code} "${agentServerUrl}" --ui`
+    : '';
+
+  const protocolConnectUrl = pairingCode?.code
+    ? `printnest://pair?code=${encodeURIComponent(pairingCode.code)}&server=${encodeURIComponent(agentServerUrl)}`
+    : '';
 
   const handleCopyUrl = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    if (origin) navigator.clipboard.writeText(origin);
+    if (agentServerUrl) navigator.clipboard.writeText(agentServerUrl);
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 2500);
   };
 
-  const handleAutoPairLocalAgent = async () => {
-    if (!pairingCode?.code) return;
-    setConnectingLocalAgent(true);
+  const handleCopyCmd = () => {
+    if (!quickConnectCmd) return;
+    navigator.clipboard.writeText(quickConnectCmd);
+    setCopiedCmd(true);
+    setTimeout(() => setCopiedCmd(false), 2500);
+  };
+
+  const handleLaunchProtocolConnect = () => {
+    if (!protocolConnectUrl) return;
+    setConnectTriggered(true);
     setError('');
-    try {
-      const serverUrl = window.location.origin;
-      const res = await fetch('http://127.0.0.1:4820/api/pair', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: pairingCode.code, serverUrl })
-      });
-      const json = await res.json();
-      if (json && json.success) {
-        setSuccessMsg(json.message || 'Connected local agent successfully!');
-        fetchStatus();
-        checkLocalAgent();
-      } else {
-        throw new Error(json.message || 'Local agent pairing failed.');
-      }
-    } catch (err) {
-      setError(`Could not automatically pair local agent: ${err.message}. Open http://127.0.0.1:4820 to enter code manually.`);
-    } finally {
-      setConnectingLocalAgent(false);
-    }
+    setSuccessMsg('Opening PrintNest Agent connector on this Windows PC — approve any browser prompt to complete pairing...');
+    window.location.href = protocolConnectUrl;
   };
 
   const safeJsonFetch = async (url, options = {}) => {
@@ -147,9 +124,9 @@ export default function PrinterAndAgentSetup({
 
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(fetchStatus, 8000);
+    const interval = setInterval(fetchStatus, pairingCode?.code && !agentData?.connected ? 2500 : 8000);
     return () => clearInterval(interval);
-  }, [shopId]);
+  }, [shopId, Boolean(pairingCode?.code), Boolean(agentData?.connected)]);
 
   useEffect(() => {
     if (!socket) return;
@@ -253,13 +230,13 @@ export default function PrinterAndAgentSetup({
   const isSumatraPass = sumatraHealth?.status === 'PASS' && sumatraHealth?.pdfEngineVerified === true;
   const activePhysicalPrinters = physicalPrinters.filter(p => selectedPrinters.includes(p.name));
   const onlineActivePhysical = activePhysicalPrinters.filter(p => p.is_online !== false && !p.has_blocking_alert);
-  const defaultPrinterObj = physicalPrinters.find(p => p.name === selectedPrinter) || onlineActivePhysical[0] || null;
+  const defaultPrinterObj = physicalPrinters.find(p => p.name === selectedPrinter) || activePhysicalPrinters[0] || null;
   const hasVerifiedTestPrint = activePhysicalPrinters.some(p => printerTestResults[p.name]?.status === 'ready')
     || (testPrintResult?.status === 'ready' && physicalPrinters.some(p => p.name === testPrintResult?.printer_name));
 
   const step1Complete = isAgentInstalled && isAgentConnected;
   const step2Complete = step1Complete && physicalPrinters.length > 0;
-  const step3Complete = step2Complete && onlineActivePhysical.length > 0;
+  const step3Complete = step2Complete && activePhysicalPrinters.length > 0;
   const step4Complete = step3Complete && isSumatraPass && hasVerifiedTestPrint;
 
   const completedStepsCount = [step1Complete, step2Complete, step3Complete, step4Complete].filter(Boolean).length;
@@ -269,14 +246,16 @@ export default function PrinterAndAgentSetup({
     const reasons = [];
     if (!isAgentConnected) reasons.push('Step 1: Windows Print Agent is offline or unpaired.');
     if (isAgentConnected && physicalPrinters.length === 0) reasons.push('Step 2: No physical printer/Xerox queue detected in Windows.');
-    if (physicalPrinters.length > 0 && onlineActivePhysical.length === 0) reasons.push('Step 3: Activate at least one online physical printer for customer orders.');
+    if (physicalPrinters.length > 0 && activePhysicalPrinters.length === 0) reasons.push('Step 3: Activate at least one printer or Xerox machine for customer orders.');
+    if (activePhysicalPrinters.length > 0 && onlineActivePhysical.length === 0) reasons.push('Note: Activated machine(s) are currently powered off — jobs will queue and print automatically once powered on.');
     if (isAgentConnected && !isSumatraPass) reasons.push(`Step 4: SumatraPDF engine check is ${sumatraHealth?.status || 'UNKNOWN'} (${sumatraHealth?.error || 'run executable verification'}).`);
-    if (onlineActivePhysical.length > 0 && !hasVerifiedTestPrint) reasons.push('Step 4: Run a Test Print and confirm Windows Spooler acceptance.');
+    if (activePhysicalPrinters.length > 0 && !hasVerifiedTestPrint) reasons.push('Step 4: Run a Test Print and confirm Windows Spooler acceptance.');
     return reasons;
   })();
 
   const handleGenerateCode = async () => {
     setGeneratingCode(true);
+    setConnectTriggered(false);
     setError('');
     setSuccessMsg('');
     try {
@@ -354,7 +333,7 @@ export default function PrinterAndAgentSetup({
       });
       return;
     }
-    const limit = agentData?.printer_limit || 1;
+    const limit = agentData?.printer_limit || 10;
     if (selectedPrinters.length >= limit) {
       setError(`Your ${agentData?.subscription_plan || 'current'} plan allows up to ${limit} active device${limit === 1 ? '' : 's'}. Deactivate another printer first.`);
       return;
@@ -364,12 +343,14 @@ export default function PrinterAndAgentSetup({
     savePrinterSelection({
       nextSelected: next,
       nextDefault,
-      customSuccess: `Activated "${printer.name}" for customer orders.`
+      customSuccess: printer.is_online === false
+        ? `Activated "${printer.name}" (currently offline — orders will print automatically when powered on).`
+        : `Activated "${printer.name}" for customer orders.`
     });
   };
 
   const handleSetDefaultPrinter = (printerName) => {
-    const nextSelected = selectedPrinters.includes(printerName) ? selectedPrinters : [printerName, ...selectedPrinters].slice(0, agentData?.printer_limit || 1);
+    const nextSelected = selectedPrinters.includes(printerName) ? selectedPrinters : [printerName, ...selectedPrinters].slice(0, agentData?.printer_limit || 10);
     savePrinterSelection({
       nextSelected,
       nextDefault: printerName,
@@ -528,15 +509,17 @@ export default function PrinterAndAgentSetup({
           </div>
 
           <div className="flex items-center gap-2.5 bg-slate-50 px-3 py-2 rounded-2xl border border-slate-200">
-            <div className={`w-3 h-3 rounded-full ${isAgentConnected ? 'bg-emerald-500 ring-4 ring-emerald-100 animate-pulse' : 'bg-rose-500 ring-4 ring-rose-100'}`} />
+            <div className={`w-3 h-3 rounded-full ${isAgentConnected ? 'bg-emerald-500 ring-4 ring-emerald-100 animate-pulse' : (pairingCode ? 'bg-amber-500 ring-4 ring-amber-100 animate-pulse' : 'bg-rose-500 ring-4 ring-rose-100')}`} />
             <div>
               <div className="text-xs font-black text-slate-800">
-                {isAgentConnected ? 'Agent Online' : 'Agent Offline'}
+                {isAgentConnected ? 'Agent Online' : (pairingCode ? 'Waiting for PC Connection' : 'Agent Offline')}
               </div>
               <div className="text-[10px] text-slate-500 font-mono">
                 {isAgentConnected
-                  ? `${agentData?.device_name || 'Station'} · v${agentData?.version || '1.1.0'} · ${heartbeatAgo}`
-                  : (isAgentInstalled ? 'Paired · Waiting for PC connection' : 'Not paired')}
+                  ? `${agentData?.device_name || 'Station'} · v${agentData?.version || '1.2.0'} · ${heartbeatAgo}`
+                  : (pairingCode
+                    ? `Code ${pairingCode.code} ready · Polling live`
+                    : (isAgentInstalled ? 'Paired previously · PC offline or switched server' : 'Not paired'))}
               </div>
             </div>
           </div>
@@ -591,68 +574,174 @@ export default function PrinterAndAgentSetup({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-black text-slate-900">Step 1: Install &amp; Connect Windows Agent</h3>
-              <p className="text-xs text-slate-500">Per-user installer automatically bundles SumatraPDF 3.6.1 without requiring Administrator rights.</p>
+              <p className="text-xs text-slate-500">Per-user installer bundles Node runtime and SumatraPDF 3.6.1 automatically with zero Admin prompts.</p>
             </div>
-            <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${step1Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+            <span className={`px-3 py-1 rounded-full text-[11px] font-bold ${step1Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
               {step1Complete ? 'Connected & Authenticated' : 'Action Required'}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-              <div className="text-xs font-bold text-slate-900">1A. Download &amp; Run Installer</div>
-              <a
-                href={agentData?.download_url || '/api/agent/download'}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition"
-                download="PrintNest-Agent-Setup.exe"
+          {step1Complete && (
+            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+                <div>
+                  <div className="text-sm font-black text-emerald-900">
+                    Connected to {agentData?.device_name || 'Shop PC'} (v{agentData?.version || '1.2.0'})
+                  </div>
+                  <div className="text-xs text-emerald-700">
+                    {isSumatraPass ? `SumatraPDF v${sumatraHealth?.version || '3.6.1'} verified & available.` : 'Verifying SumatraPDF print engine...'} Click <strong>Next Step</strong> to pick printers.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveStep(2)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
-                <Download className="w-4 h-4" />
-                Download PrintNest Agent (.exe)
-              </a>
-              <div className="text-[11px] text-slate-500 font-mono">
-                Size: {agentData?.installer_size || '—'} · Official SumatraPDF 3.6.1 included
+                Continue to Printers <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* 1A: First-time install */}
+            <div className="lg:col-span-5 p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col justify-between space-y-3">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-black text-slate-900 uppercase tracking-wide">1A. Install Windows Agent</div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                    First-Time Setup
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Install once on your counter Windows PC. <strong>Already installed?</strong> You do not need to re-download — generate a code on the right and connect immediately.
+                </p>
+                <a
+                  href={agentData?.download_url || '/api/agent/download'}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-xs transition"
+                  download="PrintNest-Agent-Setup.exe"
+                >
+                  <Download className="w-4 h-4" />
+                  Download PrintNest Agent (.exe)
+                </a>
+                <div className="text-[11px] text-slate-500 font-mono">
+                  Size: {agentData?.installer_size || '—'} · SumatraPDF 3.6.1 included
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white border border-slate-200/90 text-[11px] text-slate-600 space-y-1">
+                <div className="font-bold text-slate-800">Windows Start Menu Tools Included:</div>
+                <div>• <strong>Pair or Re-Pair PrintNest Agent</strong> — Connect or switch shop/server</div>
+                <div>• <strong>Check PrintNest Agent Status</strong> — View connection &amp; Sumatra health</div>
               </div>
             </div>
 
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-              <div className="text-xs font-bold text-slate-900">1B. Pair Shop PC</div>
-              {localAgentOnline && pairingCode && (
-                <button
-                  type="button"
-                  onClick={handleAutoPairLocalAgent}
-                  disabled={connectingLocalAgent}
-                  className="w-full py-2 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  {connectingLocalAgent ? 'Pairing...' : '1-Click Connect Local Agent (Port 4820)'}
-                </button>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
+            {/* 1B: Generate Code & Connect Now */}
+            <div className="lg:col-span-7 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-slate-900 uppercase tracking-wide">1B. Connect Agent to This Shop</div>
                 <button
                   type="button"
                   onClick={handleGenerateCode}
                   disabled={generatingCode}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  <Cpu className="w-3.5 h-3.5" />
+                  <Cpu className={`w-3.5 h-3.5 ${generatingCode ? 'animate-spin' : ''}`} />
                   {pairingCode ? 'Regenerate Code' : 'Generate 6-Digit Code'}
                 </button>
-                {pairingCode && (
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200">
-                    <span className="font-mono text-sm font-black text-blue-800">{pairingCode.code}</span>
-                    <button type="button" onClick={handleCopyCode} className="text-blue-700">
-                      {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              </div>
+
+              {/* Exact Pairing Details Always Visible */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">6-Digit Pairing Code</span>
+                  {pairingCode ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xl font-black tracking-widest text-blue-700">{pairingCode.code}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-mono text-slate-500">{pairingTimeRemaining || '15:00'}</span>
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          className="px-2 py-1 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-blue-100"
+                        >
+                          {copiedCode ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          {copiedCode ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-xs font-semibold text-slate-400">Click Generate Code above</span>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Agent Server URL (Exact Target)</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="text-xs font-mono font-bold text-slate-800 truncate">{agentServerUrl}</code>
+                    <button
+                      type="button"
+                      onClick={handleCopyUrl}
+                      className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold shrink-0 hover:bg-slate-200"
+                    >
+                      {copiedUrl ? 'Copied' : 'Copy'}
                     </button>
-                    <span className="text-[10px] text-blue-600">{pairingTimeRemaining || '15:00'}</span>
                   </div>
-                )}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 flex items-center justify-between">
-                <span className="truncate">Server: <code>{typeof window !== 'undefined' ? window.location.origin : ''}</code></span>
-                <button type="button" onClick={handleCopyUrl} className="text-blue-600 font-bold hover:underline">
-                  {copiedUrl ? 'Copied' : 'Copy'}
-                </button>
-              </div>
+
+              {pairingCode ? (
+                <div className="space-y-3 pt-1">
+                  <div className="p-3.5 rounded-xl bg-blue-50/80 border border-blue-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black text-blue-950">Option 1 — Instant Connect (Agent Already Installed)</div>
+                        <div className="text-[11px] text-blue-800">
+                          Sends code <code className="font-bold">{pairingCode.code}</code> + server URL directly to PrintNest Agent on this PC and restarts it online.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleLaunchProtocolConnect}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Connect Installed Agent Now
+                      </button>
+                    </div>
+                    {connectTriggered && !isAgentConnected && (
+                      <div className="text-[11px] font-semibold text-blue-900 bg-white/80 rounded-lg px-2.5 py-1.5 border border-blue-200 flex items-center gap-2">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                        Waiting for PrintNest Agent popup confirmation &amp; connection... (If your browser didn&apos;t launch an app prompt, use Option 2 below.)
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-slate-800">Option 2 — Copy &amp; Paste into PowerShell (Shows Immediate Result Popup)</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyCmd}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-slate-800"
+                      >
+                        {copiedCmd ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {copiedCmd ? 'Copied Command' : 'Copy Connect Command'}
+                      </button>
+                    </div>
+                    <pre className="text-[10px] font-mono bg-slate-900 text-slate-100 rounded-lg p-2 overflow-x-auto select-all">{quickConnectCmd}</pre>
+                  </div>
+
+                  <div className="text-[11px] text-slate-600">
+                    <strong>Option 3 — Manual:</strong> Paste the 6-digit code and Server URL (<code className="font-mono">{agentServerUrl}</code>) into the installer wizard or Start Menu → <strong>Pair or Re-Pair PrintNest Agent</strong>.
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-white border border-dashed border-slate-300 text-xs text-slate-500">
+                  Click <strong>Generate 6-Digit Code</strong> above to unlock 1-click Agent Connect, the PowerShell connect command, and the exact Server URL to pair your counter PC.
+                </div>
+              )}
             </div>
           </div>
 
@@ -667,12 +756,12 @@ export default function PrinterAndAgentSetup({
             </div>
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/70">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">Agent Version</span>
-              <strong className="font-mono">v{agentData?.version || '—'}</strong>
+              <strong className="font-mono">{agentData?.connected ? `v${agentData?.version}` : (agentData?.version ? `v${agentData.version} (last seen)` : '—')}</strong>
             </div>
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/70">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">SumatraPDF</span>
               <strong className={isSumatraPass ? 'text-emerald-700' : 'text-amber-700'}>
-                {sumatraHealth?.status || (isAgentConnected ? 'Checking' : 'UNKNOWN')}
+                {isSumatraPass ? `Available (v${sumatraHealth?.version || '3.6.1'})` : (sumatraHealth?.status || (isAgentConnected ? 'Checking' : 'UNKNOWN'))}
               </strong>
             </div>
           </div>
@@ -758,7 +847,7 @@ export default function PrinterAndAgentSetup({
             <div>
               <h3 className="text-base font-black text-slate-900">Step 3: Configure Print &amp; Xerox Devices</h3>
               <p className="text-xs text-slate-500">
-                Active devices ({selectedPrinters.length}/{agentData?.printer_limit || 1}) receive customer orders. Deactivating a device preserves its role &amp; tray settings.
+                Active devices ({selectedPrinters.length}/{agentData?.printer_limit || 10}) receive customer orders automatically. You can activate/deactivate multiple machines whether currently Online or Offline; settings are always preserved.
               </p>
             </div>
             <button

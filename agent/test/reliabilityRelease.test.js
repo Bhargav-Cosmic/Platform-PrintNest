@@ -159,7 +159,7 @@ test('Signed auto-updater verifies Ed25519 manifest, rejects tampering/corrupt p
   assert.equal(verifyManifestSignature({ ...manifest, version: '9.9.9' }, pubPem).valid, false);
   assert.equal(compareSemver('1.1.0', '1.0.0'), 1);
 
-  const agentHome = path.join(tmpRoot, 'updater-home');
+  const agentHome = path.join(tmpRoot, 'PrintNest Agent Test');
   fs.mkdirSync(agentHome, { recursive: true });
   fs.writeFileSync(path.join(agentHome, 'PrintNestAgent.mjs'), 'v1.0.0');
   fs.writeFileSync(path.join(agentHome, 'config.json'), JSON.stringify({ serverUrl: 'http://127.0.0.1:5000', version: '1.0.0' }));
@@ -191,6 +191,10 @@ test('Signed auto-updater verifies Ed25519 manifest, rejects tampering/corrupt p
     spawnRunner: false
   });
   assert.equal(validState.status, 'installing');
+
+  const runnerScript = fs.readFileSync(path.join(agentHome, 'updates', 'apply-update.ps1'), 'utf8');
+  assert.match(runnerScript, /\/DIR="' \+ \$AgentHome \+ '"/, 'Updater runner script must quote /DIR path with spaces');
+  assert.match(runnerScript, /--migrate-config/, 'Updater runner script must migrate config and Sumatra path');
 
   const backupDir = createBackupSnapshot(agentHome, '1.0.0');
   fs.writeFileSync(path.join(agentHome, 'PrintNestAgent.mjs'), 'BROKEN_NEW_VERSION');

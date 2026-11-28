@@ -4,9 +4,11 @@ import http from 'http';
 import https from 'https';
 import { spawn, execFile } from 'child_process';
 import { randomUUID } from 'crypto';
+import { fileURLToPath } from 'url';
 import { PDFDocument } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
 import { preparePrintPdf } from './pdfLayout.js';
+import { isLocalOfficeExtension, convertOfficeFileLocally } from './localOfficeConverter.js';
 
 export class PrintDownloadError extends Error {
   constructor(message, { statusCode = null, url = '', code = 'DOWNLOAD_FAILED', cause = null } = {}) {
@@ -151,6 +153,15 @@ export async function ensurePrintablePdf(filePath) {
     return pdfPath;
   }
 
+  // Fallback: convert local Word, Excel, PowerPoint, ODF, or RTF files when delivered raw to the agent
+  if (isLocalOfficeExtension(filePath)) {
+    const convertedPdf = await convertOfficeFileLocally(filePath);
+    if (convertedPdf !== filePath && fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch (_) {}
+    }
+    return convertedPdf;
+  }
+
   throw new Error(`Unsupported document extension for local printing: ${ext}`);
 }
 
@@ -217,6 +228,21 @@ function resolveExecutable(executable, pathExists = fs.existsSync) {
   throw new Error(`SumatraPDF executable "${executable}" was not found on PATH. Install SumatraPDF or configure its full path.`);
 }
 
+function resolveNativePrinterExecutable(customPath = null, pathExists = fs.existsSync) {
+  if (customPath && pathExists(customPath)) return customPath;
+  if (process.platform !== 'win32') return null;
+  const localDir = path.dirname(fileURLToPath(import.meta.url));
+  const homeDir = process.env.PRINTNEST_AGENT_HOME || '';
+  const execDir = path.dirname(process.execPath);
+  const candidates = [
+    homeDir && path.join(homeDir, 'bin', 'PrintNestPrinter.exe'),
+    path.join(execDir, 'bin', 'PrintNestPrinter.exe'),
+    path.resolve(localDir, '../bin/PrintNestPrinter.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'PrintNest Agent', 'bin', 'PrintNestPrinter.exe')
+  ].filter(Boolean);
+  return candidates.find(candidate => pathExists(candidate)) || null;
+}
+
 const SUMATRA_EXIT_MESSAGES = {
   2: 'SumatraPDF could not open the print file.',
   3: 'The document does not allow printing.',
@@ -264,11 +290,18 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   }
 
   let resolvedExecutable;
-  try { resolvedExecutable = resolveExecutable(sumatraPath, pathExists); }
-  catch (error) {
-    throw new PrintExecutionError(error.message, { code: 'SUMATRA_NOT_FOUND', submitted: false, cause: error });
+  const nativePrinterExe = (options.engine !== 'sumatra' && spawnProcess === spawn && process.platform === 'win32' && !printerCapabilities?.is_virtual)
+    ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
+    : null;
+  if (!nativePrinterExe) {
+    try { resolvedExecutable = resolveExecutable(sumatraPath, pathExists); }
+    catch (error) {
+      throw new PrintExecutionError(error.message, { code: 'SUMATRA_NOT_FOUND', submitted: false, cause: error });
+    }
   }
-  const args = [...mapping.cliArgs, filePath];
+  const args = nativePrinterExe
+    ? [...mapping.nativeArgs, '--file', filePath, ...(options.outputFile ? ['--output-file', options.outputFile] : [])]
+    : [...mapping.cliArgs, filePath];
 
   const runPsConfig = (script) => new Promise((resolvePs) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -391,7 +424,21 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     };
 
     (async () => {
-      savedDriverConfig = await applyDriverConfig().catch(() => null);
+      if (nativePrinterExe) {
+        // Native per-job DEVMODE engine patches private job handle directly without mutating global defaults.
+        const existingRes = await runPsConfig([
+          "$ErrorActionPreference = 'SilentlyContinue'",
+          `$p = '${printerName.replace(/'/g, "''")}'`,
+          '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
+          '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
+          'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
+          '$existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID)',
+          '@{ existingJobs = $existingJobs } | ConvertTo-Json -Compress'
+        ].join('; ')).catch(() => ({ stdout: '' }));
+        try { savedDriverConfig = existingRes.stdout ? JSON.parse(existingRes.stdout) : null; } catch {}
+      } else {
+        savedDriverConfig = await applyDriverConfig().catch(() => null);
+      }
       if (settled) return;
       if (savedDriverConfig?.blockedOffline) {
         void finish(reject, new PrintExecutionError(
@@ -401,9 +448,10 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         return;
       }
 
-      try { child = spawnProcess(resolvedExecutable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      const targetBinary = nativePrinterExe || resolvedExecutable;
+      try { child = spawnProcess(targetBinary, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
-        void finish(reject, new PrintExecutionError(`Could not start SumatraPDF: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
+        void finish(reject, new PrintExecutionError(`Could not start ${nativePrinterExe ? 'PrintNestPrinter' : 'SumatraPDF'}: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
         return;
       }
       child.stdout?.setEncoding?.('utf8');

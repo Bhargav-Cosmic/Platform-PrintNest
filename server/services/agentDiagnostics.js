@@ -134,11 +134,17 @@ export function buildHonestDiagnosticsSummary(shop) {
     };
   }
 
+  const staleSumatraFailure = Boolean(
+    sumatra?.status === 'PASS'
+    && lastTest?.status === 'failed'
+    && /sumatrapdf|PATH/i.test(lastTest?.error_message || '')
+  );
+
   // 4. Job dispatch check (never claim PASS unless reported or a recent job/test succeeded without 404/failure)
   let dispatchCheck;
   if (reportedDiag?.job_dispatch?.status) {
     dispatchCheck = reportedDiag.job_dispatch;
-  } else if (lastTest?.status === 'failed') {
+  } else if (lastTest?.status === 'failed' && !staleSumatraFailure) {
     dispatchCheck = {
       status: 'FAIL',
       detail: lastTest.error_message || 'Last dispatched job failed.'
@@ -151,16 +157,20 @@ export function buildHonestDiagnosticsSummary(shop) {
   } else {
     dispatchCheck = {
       status: 'UNKNOWN',
-      detail: 'No test or print job dispatch verified in this session yet.'
+      detail: staleSumatraFailure
+        ? 'SumatraPDF is now verified — click Test Printer or Run Diagnostics to verify job dispatch.'
+        : 'No test or print job dispatch verified in this session yet.'
     };
   }
 
   // 5. Test print check
   let testPrintCheck;
-  if (!lastTest) {
+  if (!lastTest || staleSumatraFailure) {
     testPrintCheck = {
       status: 'UNKNOWN',
-      detail: 'No test print has been executed yet.'
+      detail: staleSumatraFailure
+        ? 'SumatraPDF is now verified — run a new Test Print to confirm physical printer output.'
+        : 'No test print has been executed yet.'
     };
   } else if (lastTest.status === 'failed') {
     testPrintCheck = {

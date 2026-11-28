@@ -1,6 +1,6 @@
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Letter', 'Legal', 'Tabloid', 'Ledger'];
-export const SUPPORTED_NUP = [1, 2, 4, 6, 8, 9, 16];
-export const PRINT_SETTING_TOKEN_HELP = 'SumatraPDF -print-settings options; N-up, margins, and custom scale are prepared into the PDF before printing.';
+export const SUPPORTED_NUP = [1, 2, 3, 4, 6, 8, 9, 16];
+export const PRINT_SETTING_TOKEN_HELP = 'SumatraPDF & Win32 DEVMODE printer mapping; N-up, custom ranges, margins, and custom scale are prepared into the PDF before printing.';
 
 const allowedSides = new Set(['single', 'simplex', 'double', 'double_long', 'double_short']);
 const rangePattern = /^\s*\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*\s*$/;
@@ -140,8 +140,29 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
   if (pagesPerSheet > 1 && !options.layoutApplied) throw new Error('N-up layout must be imposed into the PDF before invoking Sumatra.');
 
   if (settingsTokens.length) cliArgs.push('-print-settings', settingsTokens.join(','));
+
+  const scalingArg = (scaling === 'actual') ? 'actual' : (scaling === 'fill' ? 'fill' : (scaling === 'custom' ? 'custom' : 'fit'));
+  const nativeArgs = [
+    '--print',
+    '--printer', printerName,
+    '--copies', String(copies),
+    '--color', isColor ? 'color' : 'bw',
+    '--sides', isDuplex ? (duplexMode === 'short' ? 'double_short' : 'double_long') : 'single',
+    '--paper', paperSize,
+    '--orientation', orientation,
+    '--scale', options.layoutApplied && scalingArg === 'custom' ? 'actual' : scalingArg,
+    '--collate', printConfig.collate === false ? 'false' : 'true'
+  ];
+  if (tray && !['default', 'auto', 'automatic'].includes(tray.toLowerCase())) {
+    nativeArgs.push('--tray', tray);
+  }
+  if (scaling === 'custom' && !options.layoutApplied) {
+    nativeArgs.push('--scale-percent', String(printConfig.scaling?.percent ?? printConfig.scale_percent ?? printConfig.scalePercent ?? 100));
+  }
+
   return {
     cliArgs,
+    nativeArgs,
     settingsTokens,
     warnings,
     summary: { printer: printerName, copies, color: isColor ? 'color' : 'bw', sides, paperSize, orientation, scaling, pagesPerSheet, tray }

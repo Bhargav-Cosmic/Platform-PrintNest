@@ -23,6 +23,8 @@ import agentRoutes from './routes/agent.js';
 import customerRoutes from './routes/customer.js';
 import productsRoutes from './routes/products.js';
 import jobsRoutes from './routes/jobs.js';
+import paymentsRoutes from './routes/payments.js';
+import webhooksRoutes from './routes/webhooks.js';
 import { consumeAgentFileGrant, consumeAgentFileGrantAsync, createAgentJobPayload, revokeAgentOrderGrants } from './services/fileAccess.js';
 import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
 import { localFileStorage } from './services/storage/localFileStorage.js';
@@ -30,6 +32,7 @@ import { fileStorage, activeStorageMode } from './services/storage/index.js';
 import { parseTrustedOrigins, isTrustedOrigin } from './services/trustedOrigins.js';
 import { registerCustomerOrderJoin } from './services/customerSocketAccess.js';
 import { orderRepository } from './repositories/index.js';
+import { paymentRepository } from './services/payments/paymentRepository.js';
 import { appendShopAgentLog } from './services/agentDiagnostics.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,6 +52,7 @@ cleanupExpiredOrderFiles();
 setInterval(cleanupExpiredOrderFiles, 15 * 60 * 1000).unref();
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
 const configuredOrigins = [
@@ -89,6 +93,8 @@ if (fs.existsSync(earlyDistPath)) {
 
 // Middleware
 app.use(cors(corsOptions));
+// Webhooks MUST be mounted before express.json() so HMAC verification receives exact raw bytes
+app.use('/api/webhooks', webhooksRoutes);
 app.use(express.json());
 
 // Document privacy: Public static access to /uploads is removed.
@@ -100,6 +106,7 @@ app.use('/api/shops', shopsRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/agent', agentRoutes);
 app.use('/api/orders', ordersRoutes);
+app.use('/api/payments', paymentsRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/customer', customerRoutes);
@@ -200,8 +207,24 @@ io.on('connection', (socket) => {
         || 'printer'
     }));
 
+    const baseStatus = { ...shop.agent_status };
+    if (sumatra_health?.status === 'PASS') {
+      if (baseStatus.last_test_print?.status === 'failed' && /sumatrapdf|PATH/i.test(baseStatus.last_test_print?.error_message || '')) {
+        delete baseStatus.last_test_print;
+      }
+      if (baseStatus.printer_test_results && typeof baseStatus.printer_test_results === 'object') {
+        const cleanedResults = {};
+        for (const [k, v] of Object.entries(baseStatus.printer_test_results)) {
+          if (!(v?.status === 'failed' && /sumatrapdf|PATH/i.test(v?.error_message || ''))) {
+            cleanedResults[k] = v;
+          }
+        }
+        baseStatus.printer_test_results = cleanedResults;
+      }
+    }
+
     const updatedAgentStatus = {
-      ...shop.agent_status,
+      ...baseStatus,
       connected: true,
       version,
       device_name,
@@ -269,8 +292,14 @@ io.on('connection', (socket) => {
         || printer.device_type
         || 'printer'
     }));
+    const baseStatus = { ...shop.agent_status };
+    if (data.sumatra_health?.status === 'PASS') {
+      if (baseStatus.last_test_print?.status === 'failed' && /sumatrapdf|PATH/i.test(baseStatus.last_test_print?.error_message || '')) {
+        delete baseStatus.last_test_print;
+      }
+    }
     const updatedAgentStatus = {
-      ...shop.agent_status,
+      ...baseStatus,
       connected: true,
       last_seen: new Date().toISOString(),
       detected_printers: printers,
@@ -497,6 +526,7 @@ server.on('error', (err) => {
 
 try {
   await store.initFromDatabase();
+  await paymentRepository.initFromDatabase();
 } catch (e) {
   console.warn('[Server] Could not initialize database store:', e.message);
 }

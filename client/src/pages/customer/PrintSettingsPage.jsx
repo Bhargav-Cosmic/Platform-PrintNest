@@ -21,6 +21,7 @@ import {
 const NUP_LAYOUTS_LANDSCAPE = {
   1: { cols: 1, rows: 1 },
   2: { cols: 2, rows: 1 },
+  3: { cols: 3, rows: 1 },
   4: { cols: 2, rows: 2 },
   6: { cols: 3, rows: 2 },
   8: { cols: 4, rows: 2 },
@@ -30,6 +31,7 @@ const NUP_LAYOUTS_LANDSCAPE = {
 const NUP_LAYOUTS_PORTRAIT = {
   1: { cols: 1, rows: 1 },
   2: { cols: 1, rows: 2 },
+  3: { cols: 1, rows: 3 },
   4: { cols: 2, rows: 2 },
   6: { cols: 2, rows: 3 },
   8: { cols: 2, rows: 4 },
@@ -861,7 +863,7 @@ export default function PrintSettingsPage() {
 
             {/* 7. PAGES PER SHEET */}
             <SettingsSection icon="⊞" title="Pages Per Sheet" id="section-nup">
-              <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                 {PAGES_PER_SHEET.map((ppsVal) => (
                   <button
                     key={ppsVal}
@@ -966,7 +968,7 @@ export default function PrintSettingsPage() {
                   {/* Margins */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">Margins</label>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       {MARGINS_OPTIONS.map((opt) => (
                         <button
                           key={opt.id}

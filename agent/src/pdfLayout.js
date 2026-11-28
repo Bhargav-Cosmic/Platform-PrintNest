@@ -8,8 +8,8 @@ const PAPER_MM = {
   Letter: [215.9, 279.4], Legal: [215.9, 355.6],
   Tabloid: [279.4, 431.8], Ledger: [431.8, 279.4]
 };
-const NUP_GRID_LANDSCAPE = { 1: [1, 1], 2: [2, 1], 4: [2, 2], 6: [3, 2], 8: [4, 2], 9: [3, 3], 16: [4, 4] };
-const NUP_GRID_PORTRAIT = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4], 9: [3, 3], 16: [4, 4] };
+const NUP_GRID_LANDSCAPE = { 1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2], 6: [3, 2], 8: [4, 2], 9: [3, 3], 16: [4, 4] };
+const NUP_GRID_PORTRAIT = { 1: [1, 1], 2: [1, 2], 3: [1, 3], 4: [2, 2], 6: [2, 3], 8: [2, 4], 9: [3, 3], 16: [4, 4] };
 
 export function getNupGrid(pagesPerSheet, orientation = 'portrait') {
   const nup = Number(pagesPerSheet) || 1;
@@ -76,16 +76,16 @@ function getSheetSize(printConfig, firstPage) {
   return [width, height];
 }
 
-function placeOnPage(target, embeddedPage, sourceWidth, sourceHeight, cell, scaleMode, percent, margin) {
+function placeOnPage(target, embeddedPage, sourceWidth, sourceHeight, cell, scaleMode, percent, margin, allowAutoRotate = false) {
   const availableWidth = cell.width - margin.left - margin.right;
   const availableHeight = cell.height - margin.top - margin.bottom;
   if (availableWidth <= 0 || availableHeight <= 0) throw new Error('Margins leave no printable page area.');
 
-  // Rotate a source page when that gives it a better fit inside the physical cell.
-  // This keeps portrait documents legible on landscape sheets and in wide N-up cells.
+  // Only auto-rotate inside multi-page N-up cells where rotating significantly improves legibility.
+  // For 1-up single pages, keep content upright in the user's selected portrait or landscape sheet orientation.
   const normalFit = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight);
   const rotatedFit = Math.min(availableWidth / sourceHeight, availableHeight / sourceWidth);
-  const rotate = rotatedFit > normalFit;
+  const rotate = Boolean(allowAutoRotate && rotatedFit > normalFit * 1.05);
   const contentWidth = rotate ? sourceHeight : sourceWidth;
   const contentHeight = rotate ? sourceWidth : sourceHeight;
   let width = contentWidth;
@@ -95,8 +95,13 @@ function placeOnPage(target, embeddedPage, sourceWidth, sourceHeight, cell, scal
     width *= ratio;
     height *= ratio;
   } else if (scaleMode === 'fill') {
-    width = availableWidth;
-    height = availableHeight;
+    const ratio = Math.max(availableWidth / contentWidth, availableHeight / contentHeight);
+    width *= ratio;
+    height *= ratio;
+  } else if (scaleMode === 'actual') {
+    // True 100% real-world original scale (72 PDF points = 1 inch)
+    width = contentWidth;
+    height = contentHeight;
   } else {
     width *= percent;
     height *= percent;
@@ -105,21 +110,21 @@ function placeOnPage(target, embeddedPage, sourceWidth, sourceHeight, cell, scal
   const x = cell.x + margin.left + (availableWidth - width) / 2;
   const y = cell.y + margin.bottom + (availableHeight - height) / 2;
   if (rotate) {
-    // pdf-lib rotates around the page origin. Offset the origin so the rotated bounds
-    // remain centered in the available cell.
+    // Rotate 90deg clockwise (degrees(-90)) and anchor bottom-left of rotated frame at (x, y + height)
+    // so the rotated rectangle occupies [x, x + width] x [y, y + height] with zero clipping.
     target.drawPage(embeddedPage, {
-      x: x + (width + height) / 2,
-      y: y + (height - width) / 2,
-      width: sourceWidth * (width / contentWidth),
-      height: sourceHeight * (height / contentHeight),
-      rotate: degrees(90)
+      x,
+      y: y + height,
+      width: height,
+      height: width,
+      rotate: degrees(-90)
     });
   } else {
     target.drawPage(embeddedPage, { x, y, width, height });
   }
 }
 
-/** Creates a print-only transformed PDF when margins, custom scale, or N-up require layout work. */
+/** Creates a print-only transformed PDF when ranges, orientation, margins, custom/actual scale, or N-up require layout work. */
 export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const pagesPerSheet = Number(printConfig.pages_per_sheet ?? printConfig.pagesPerSheet ?? 1);
   if (!SUPPORTED_NUP.includes(pagesPerSheet)) throw new Error(`Pages per sheet must be one of ${SUPPORTED_NUP.join(', ')}.`);
@@ -129,11 +134,11 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const { mode: scalingMode, percent } = getScale(printConfig);
   const targetOrientation = String(printConfig.orientation || 'portrait').toLowerCase();
   const reverseOrder = String(printConfig.print_order || printConfig.printOrder || 'normal').toLowerCase() === 'reverse';
-  const needsLayout = pagesPerSheet > 1 || reverseOrder || targetOrientation === 'landscape' || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill'].includes(scalingMode);
+  const pageRange = String(printConfig.page_range || printConfig.page_range_input || '').trim();
+  const needsLayout = pagesPerSheet > 1 || Boolean(pageRange) || reverseOrder || targetOrientation === 'landscape' || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill', 'actual'].includes(scalingMode);
   if (!needsLayout) return { path: inputPath, generated: false, pageRangeApplied: false, layoutApplied: false };
 
   const source = await PDFDocument.load(fs.readFileSync(inputPath), { ignoreEncryption: true });
-  const pageRange = printConfig.page_range || printConfig.page_range_input || '';
   const indices = parseNumericPageRange(pageRange, source.getPageCount());
   if (reverseOrder) indices.reverse();
   for (const idx of indices) {
@@ -144,25 +149,31 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   }
   const output = await PDFDocument.create();
   const embeddedPages = await output.embedPdf(source, indices);
-  const mode = scalingMode === 'custom' || scalingMode === 'fill' ? scalingMode : (pagesPerSheet > 1 ? 'fit' : scalingMode);
+  const mode = scalingMode === 'custom' || scalingMode === 'fill' || scalingMode === 'actual'
+    ? scalingMode
+    : (pagesPerSheet > 1 ? 'fit' : scalingMode);
 
   if (pagesPerSheet === 1) {
-      const hasExplicitSheet = Boolean(printConfig.paper_size || printConfig.paperSize || printConfig.orientation);
+    const hasExplicitSheet = Boolean(printConfig.paper_size || printConfig.paperSize || printConfig.orientation);
     for (let index = 0; index < embeddedPages.length; index += 1) {
       const sourcePage = source.getPage(indices[index]);
       const [width, height] = hasExplicitSheet
         ? getSheetSize(printConfig, sourcePage)
         : [sourcePage.getWidth(), sourcePage.getHeight()];
       const page = output.addPage([width, height]);
-      const margin = marginsInPoints(marginsValue, width, height);
-      placeOnPage(page, embeddedPages[index], sourcePage.getWidth(), sourcePage.getHeight(), { x: 0, y: 0, width, height }, mode, percent, margin);
+      const margin = (scalingMode === 'actual' && marginsMode === 'default')
+        ? { left: 0, right: 0, top: 0, bottom: 0 }
+        : marginsInPoints(marginsValue, width, height);
+      placeOnPage(page, embeddedPages[index], sourcePage.getWidth(), sourcePage.getHeight(), { x: 0, y: 0, width, height }, mode, percent, margin, false);
     }
   } else {
     const [columns, rows] = getNupGrid(pagesPerSheet, targetOrientation);
     const [sheetWidth, sheetHeight] = getSheetSize(printConfig, source.getPage(0));
     const cellWidth = sheetWidth / columns;
     const cellHeight = sheetHeight / rows;
-    const margin = marginsInPoints(marginsValue, cellWidth, cellHeight);
+    const margin = marginsMode === 'default'
+      ? { left: 2 * MM_TO_PT, right: 2 * MM_TO_PT, top: 2 * MM_TO_PT, bottom: 2 * MM_TO_PT }
+      : marginsInPoints(marginsValue, cellWidth, cellHeight);
     for (let offset = 0; offset < embeddedPages.length; offset += pagesPerSheet) {
       const sheet = output.addPage([sheetWidth, sheetHeight]);
       const sheetPages = embeddedPages.slice(offset, offset + pagesPerSheet);
@@ -175,7 +186,7 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
           y: sheetHeight - (row + 1) * cellHeight,
           width: cellWidth,
           height: cellHeight
-        }, mode === 'actual' ? 'actual' : 'fit', percent, margin);
+        }, mode === 'actual' ? 'fit' : mode, percent, margin, true);
       }
     }
   }

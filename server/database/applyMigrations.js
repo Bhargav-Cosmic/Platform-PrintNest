@@ -27,7 +27,12 @@ async function runMigrations() {
   console.log('[Supabase] Connected to PostgreSQL successfully.');
 
   const migrationsDir = path.join(__dirname, 'migrations');
-  const files = ['001_initial_schema.sql', '002_row_level_security.sql', '003_storage_policies.sql'];
+  const files = [
+    '001_initial_schema.sql',
+    '002_row_level_security.sql',
+    '003_storage_policies.sql',
+    '004_multi_shop_payments.sql'
+  ];
 
   for (const file of files) {
     console.log(`[Supabase] Applying ${file}...`);

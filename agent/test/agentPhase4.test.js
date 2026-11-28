@@ -32,7 +32,11 @@ test('Pairing validates code and keeps the server assigned shop identity', async
   const response = { ok: true, json: async () => ({ success: true, data: { shop_id: 'shop-A', shop_name: 'A', agent_token: 'secret' } }) };
   const paired = await pairAgent('http://local', '123456', 'test-device', async () => response, async () => {});
   assert.equal(paired.shop_id, 'shop-A');
+  assert.equal(paired.server_url, 'http://local');
   await assert.rejects(() => pairAgent('http://local', 'bad', 'device', async () => response, async () => {}), /exactly 6 digits/);
+  await assert.rejects(() => pairAgent('ftp://local', '123456', 'device', async () => response, async () => {}), /http:\/\/ or https:\/\//);
+  const htmlErrorResponse = { ok: false, status: 502, text: async () => '<html>Bad Gateway</html>' };
+  await assert.rejects(() => pairAgent('http://local', '123456', 'device', async () => htmlErrorResponse, async () => {}), /unexpected response \(HTTP 502\)/);
 });
 
 test('Sumatra mappings use documented copies, color, sides, paper, orientation, range and scaling tokens', () => {
@@ -55,7 +59,7 @@ test('Rejects unknown, unsupported and invalid driver settings instead of silent
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_size: 'A3' }, capPrinter), /not supported/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_tray: 'Tray 9' }, capPrinter), /not supported/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_tray: 'Tray 1' }, { name: config.printer_name }), /capabilities are unknown/);
-  assert.throws(() => mapPrintSettingsToCli({ ...config, pages_per_sheet: 3 }, capPrinter), /one of 1, 2, 4, 6, 8, 9, 16/);
+  assert.throws(() => mapPrintSettingsToCli({ ...config, pages_per_sheet: 5 }, capPrinter), /one of 1, 2, 3, 4, 6, 8, 9, 16/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, page_range: 'all' }, capPrinter), /numeric pages/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, sides: 'double' }, { ...capPrinter, capabilities: { ...capPrinter.capabilities, duplex: { state: 'unsupported', values: [] } } }), /does not support duplex/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paperType: 'Glossy Photo' }, capPrinter), /cannot be selected per job/);
@@ -68,13 +72,13 @@ test('PDF page imposition supports each requested N-up layout and numeric ranges
   for (let i = 0; i < 17; i++) source.addPage([400, 600]);
   fs.writeFileSync(sourcePath, await source.save());
   assert.deepEqual(parseNumericPageRange('1-3,5', 17), [0, 1, 2, 4]);
-  for (const nup of [1, 2, 4, 6, 8, 9, 16]) {
+  for (const nup of [1, 2, 3, 4, 6, 8, 9, 16]) {
     const outputPath = path.join(tmp, `nup-${nup}.pdf`);
     const prepared = await preparePrintPdf(sourcePath, outputPath, { ...config, pages_per_sheet: nup, page_range: '1-17', paper_size: 'A4' });
     const rawBytes = fs.readFileSync(prepared.path);
     const result = await PDFDocument.load(rawBytes);
     assert.equal(result.getPageCount(), Math.ceil(17 / nup), `N-up ${nup}`);
-    assert.equal(prepared.pageRangeApplied, nup > 1);
+    assert.equal(prepared.pageRangeApplied, true);
     if (nup > 1) {
       assert.ok(rawBytes.toString('latin1').includes('/Subtype /Form'), `N-up ${nup} output must embed visible Form XObject content`);
     }

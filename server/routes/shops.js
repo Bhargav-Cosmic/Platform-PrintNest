@@ -1,6 +1,7 @@
 import express from 'express';
 import { store } from '../data/store.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
+import { getShopPublicPaymentSummary } from '../services/payments/paymentRepository.js';
 
 const router = express.Router();
 
@@ -21,6 +22,7 @@ router.get('/:slug', (req, res) => {
 
   // Return public-safe information (exclude internal tokens & secrets)
   const availability = getShopAvailability(shop);
+  const paymentSummary = getShopPublicPaymentSummary(shop.id);
   const publicData = {
     id: shop.id,
     name: shop.name,
@@ -44,8 +46,9 @@ router.get('/:slug', (req, res) => {
       next_open_time: availability.next_open_time,
     },
     working_hours: shop.settings?.working_hours || null,
-    accept_online_payments: Boolean(shop.settings?.accept_online_payments),
-    accept_cash_at_counter: shop.settings?.accept_cash_at_counter !== false,
+    accept_online_payments: paymentSummary.pay_online_enabled,
+    accept_cash_at_counter: paymentSummary.pay_at_counter_enabled,
+    payment_gateway: paymentSummary,
     pricing: shop.pricing,
     services: Array.isArray(shop.services) ? shop.services.filter(s => s.enabled) : []
   };

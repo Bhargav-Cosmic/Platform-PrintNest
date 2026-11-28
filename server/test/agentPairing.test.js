@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentPairingStore } from '../services/agentPairing.js';
+import { resolvePublicServerUrl } from '../services/publicUrl.js';
 
 test('pairing code is six digits, one use, and replacing a code invalidates the old one', () => {
   const pairing = createAgentPairingStore();
@@ -18,4 +19,26 @@ test('pairing code expires before exchange', () => {
   const { code } = pairing.create('shop-b');
   now += 501;
   assert.equal(pairing.consume(code), null);
+});
+
+test('resolvePublicServerUrl never outputs localhost in production and supports local dev cleanly', () => {
+  const mockLocalReq = { protocol: 'http', get: (h) => (h.toLowerCase() === 'host' ? 'localhost:5000' : '') };
+  const prodUrlWithLocalHeader = resolvePublicServerUrl(mockLocalReq, {
+    NODE_ENV: 'production',
+    PUBLIC_APP_URL: 'https://printnest-a56o.onrender.com'
+  });
+  assert.equal(prodUrlWithLocalHeader, 'https://printnest-a56o.onrender.com');
+
+  const prodNeverLocal = resolvePublicServerUrl(mockLocalReq, {
+    NODE_ENV: 'production',
+    PUBLIC_APP_URL: 'http://localhost:5173'
+  });
+  assert.equal(prodNeverLocal.includes('localhost'), false);
+  assert.equal(prodNeverLocal, 'https://printnest-a56o.onrender.com');
+
+  const devUrl = resolvePublicServerUrl(mockLocalReq, {
+    NODE_ENV: 'development',
+    PORT: '5000'
+  });
+  assert.equal(devUrl, 'http://localhost:5000');
 });
