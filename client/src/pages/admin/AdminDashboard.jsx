@@ -14,7 +14,7 @@ import {
   BarChart3, ClipboardList, Receipt, Search, Filter, Phone,
   MessageCircle, FileText, Check, ArrowRight, Layers, Copy,
   CheckCircle, XCircle, Store, BellRing, PackageCheck, Zap,
-  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag, Menu
+  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag, Menu, LogOut
 } from 'lucide-react';
 
 async function apiRequest(url, options = {}) {
@@ -1132,12 +1132,12 @@ export default function AdminDashboard() {
               </div>
             </nav>
 
-            <div className="p-3 border-t border-slate-100 bg-slate-50">
+            <div className="p-3 border-t border-slate-100 bg-slate-50 space-y-2">
               <a
                 href={`/shop/${shopInfo.slug}`}
                 target="_blank"
                 rel="noreferrer"
-                className="w-full mb-2 py-2 px-3 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition"
+                className="w-full py-2 px-3 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>View Customer Store</span>
@@ -1147,6 +1147,19 @@ export default function AdminDashboard() {
                 className="w-full py-2 bg-slate-900 text-white rounded-xl text-xs font-bold"
               >
                 Manage Plan ({shopInfo.subscription_plan || 'Pro'})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('printnest_admin_token');
+                  localStorage.removeItem('printqr_admin_token');
+                  sessionStorage.removeItem('printqr_admin_token');
+                  window.location.assign('/login');
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-50"
+              >
+                <LogOut className="h-4 w-4" />
+                Log out
               </button>
             </div>
           </div>
@@ -1246,6 +1259,20 @@ export default function AdminDashboard() {
               <ExternalLink className="w-3.5 h-3.5" />
               Open Customer QR Store
             </a>
+            <button
+              type="button"
+              aria-label="Log out"
+              onClick={() => {
+                localStorage.removeItem('printnest_admin_token');
+                localStorage.removeItem('printqr_admin_token');
+                sessionStorage.removeItem('printqr_admin_token');
+                window.location.assign('/login');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-bold text-slate-600 transition"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Log out</span>
+            </button>
           </div>
         </header>
 

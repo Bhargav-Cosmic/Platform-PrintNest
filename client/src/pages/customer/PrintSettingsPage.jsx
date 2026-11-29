@@ -3,7 +3,7 @@ import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import HorizontalDocumentPreview from '../../components/HorizontalDocumentPreview';
 import CustomerOrderSteps from '../../components/CustomerOrderSteps';
-import { FileText, Printer, Palette, Copy as CopyIcon, BookOpen, Ruler, LayoutGrid, Zap } from 'lucide-react';
+import { FileText, Printer, Palette, Copy as CopyIcon, BookOpen, Ruler, LayoutGrid, Zap, ArrowLeft, ArrowRight } from 'lucide-react';
 import {
   calculateFilePrice,
   calculateOrderTotal,
@@ -456,7 +456,7 @@ export default function PrintSettingsPage() {
   const nup = getNupGrid(pps, currentSettings.orientation || 'portrait');
 
   return (
-    <div className="min-h-screen pn-canvas text-slate-800 pb-20 pt-4 overflow-x-hidden">
+    <div className="min-h-screen pn-canvas text-slate-800 pb-4 pt-4 overflow-x-hidden">
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       {/* Responsive customer print flow (fluid single column on mobile, spacious 2-column split on desktop) */}
@@ -1119,8 +1119,8 @@ export default function PrintSettingsPage() {
         </div>
 
         {/* Document-step navigation and order confirmation after the settings */}
-        <div className="mt-4 rounded-2xl border border-blue-100 bg-white p-3 shadow-lg sm:p-4">
-          <div className="ps-bottom-bar mx-auto flex w-full max-w-7xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="mt-2 rounded-2xl border border-blue-100 bg-white p-3 shadow-lg">
+          <div className="ps-bottom-bar mx-auto flex w-full max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:gap-3">
             <div className="ps-bottom-stat">
               <span>Documents</span>
@@ -1137,17 +1137,17 @@ export default function PrintSettingsPage() {
             </div>
           </div>
 
-          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-          {files.length > 1 && activeDocument > 0 && <button type="button" onClick={() => { setActiveDocument((index) => index - 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50 sm:flex-none">Previous</button>}
+          <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
+          {files.length > 1 && activeDocument > 0 && <button type="button" onClick={() => { setActiveDocument((index) => index - 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="inline-flex h-10 min-w-[112px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"><ArrowLeft className="h-4 w-4" />Previous</button>}
           {files.length > 1 && activeDocument < files.length - 1 ? <button
             type="button"
             onClick={() => { setActiveDocument((index) => index + 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
-            className="continue-button flex-1 rounded-xl px-5 py-2.5 font-extrabold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition cursor-pointer sm:flex-none"
+            className="inline-flex h-10 min-w-[140px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
           >
-            Next document
+            Next document <ArrowRight className="h-4 w-4" />
           </button> : <button
             type="button"
-            className="continue-button flex-1 px-5 sm:flex-none sm:px-8 py-2.5 rounded-xl font-extrabold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition cursor-pointer"
+            className="inline-flex h-10 min-w-[112px] items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
             id="btn-confirm-order"
             onClick={handleContinue}
           >
