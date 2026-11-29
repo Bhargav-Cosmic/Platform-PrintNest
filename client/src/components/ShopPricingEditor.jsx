@@ -3,7 +3,7 @@ import {
   Printer, Copy, Check, RefreshCw, Sparkles, Calculator, ShieldCheck, Layers, ArrowRight
 } from 'lucide-react';
 
-const NUP_OPTIONS = [1, 2, 3, 4, 6, 8, 9, 16];
+const NUP_OPTIONS = [1, 2, 4, 6, 8, 9, 16];
 
 function PriceStepperCard({
   label,
@@ -230,7 +230,7 @@ export default function ShopPricingEditor({
             </div>
             <h3 className="text-xl sm:text-2xl font-black tracking-tight">Printer &amp; Xerox A4 Rates</h3>
             <p className="text-sm text-slate-300 max-w-2xl">
-              Simple, transparent per-sheet rates for this shop. Multi-page N-up layouts (1, 2, 3, 4, 6, 8, 9, 16 per sheet) calculate automatically using the exact same per-sheet rate.
+              Simple, transparent per-sheet rates for this shop. Multi-page N-up layouts (1, 2, 4, 6, 8, 9, 16 per sheet) calculate automatically using the exact same per-sheet rate.
             </p>
           </div>
 
@@ -371,7 +371,7 @@ export default function ShopPricingEditor({
               N-Up (Pages Per Sheet) Billing Rule
             </div>
             <p className="text-violet-800/90 leading-relaxed">
-              Whether a customer selects <strong>1, 2, 3, 4, 6, 8, 9, or 16 pages per sheet</strong>, billing simply counts the physical printed sheets at these exact rates — no extra discounts or complex surcharges.
+              Whether a customer selects <strong>1, 2, 4, 6, 8, 9, or 16 pages per sheet</strong>, billing simply counts the physical printed sheets at these exact rates — no extra discounts or complex surcharges.
             </p>
           </div>
         </div>

@@ -59,7 +59,7 @@ test('Rejects unknown, unsupported and invalid driver settings instead of silent
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_size: 'A3' }, capPrinter), /not supported/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_tray: 'Tray 9' }, capPrinter), /not supported/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paper_tray: 'Tray 1' }, { name: config.printer_name }), /capabilities are unknown/);
-  assert.throws(() => mapPrintSettingsToCli({ ...config, pages_per_sheet: 5 }, capPrinter), /one of 1, 2, 3, 4, 6, 8, 9, 16/);
+  assert.throws(() => mapPrintSettingsToCli({ ...config, pages_per_sheet: 5 }, capPrinter), /one of 1, 2, 4, 6, 8, 9, 16/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, page_range: 'all' }, capPrinter), /numeric pages/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, sides: 'double' }, { ...capPrinter, capabilities: { ...capPrinter.capabilities, duplex: { state: 'unsupported', values: [] } } }), /does not support duplex/);
   assert.throws(() => mapPrintSettingsToCli({ ...config, paperType: 'Glossy Photo' }, capPrinter), /cannot be selected per job/);
@@ -72,7 +72,7 @@ test('PDF page imposition supports each requested N-up layout and numeric ranges
   for (let i = 0; i < 17; i++) source.addPage([400, 600]);
   fs.writeFileSync(sourcePath, await source.save());
   assert.deepEqual(parseNumericPageRange('1-3,5', 17), [0, 1, 2, 4]);
-  for (const nup of [1, 2, 3, 4, 6, 8, 9, 16]) {
+  for (const nup of [1, 2, 4, 6, 8, 9, 16]) {
     const outputPath = path.join(tmp, `nup-${nup}.pdf`);
     const prepared = await preparePrintPdf(sourcePath, outputPath, { ...config, pages_per_sheet: nup, page_range: '1-17', paper_size: 'A4' });
     const rawBytes = fs.readFileSync(prepared.path);

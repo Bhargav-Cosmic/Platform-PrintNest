@@ -829,14 +829,7 @@ test('19. Default Printer (₹3 B&W / ₹10 Color) & Xerox (₹2 B&W single/doub
   assert.equal(xBwDouble.items[0].billableSheets, 2);
   assert.equal(xBwDouble.total, 4.0);
 
-  // N-up (3-up & 4-up) calculates strictly per physical sheet at the standard sheet rate (no extra surcharge/discount)
-  const nup3 = calculateShopOrderQuote(shop, [{
-    pages: 6,
-    settings: { serviceType: 'printer', color: 'bw', sides: 'single', pages_per_sheet: 3, copies: 1, paperSize: 'A4' }
-  }]);
-  assert.equal(nup3.items[0].billableSheets, 2);
-  assert.equal(nup3.total, 6.0);
-
+  // N-up (4-up) calculates strictly per physical sheet at the standard sheet rate.
   const nup4 = calculateShopOrderQuote(shop, [{
     pages: 8,
     settings: { serviceType: 'xerox', color: 'bw', sides: 'single', pages_per_sheet: 4, copies: 1, paperSize: 'A4' }

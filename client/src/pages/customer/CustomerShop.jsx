@@ -4,7 +4,7 @@ import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import { 
   Printer, Upload, FileText, CheckCircle2, ShieldCheck, Zap, 
-  Clock, MapPin, Phone, Layers, Sparkles, CreditCard, ChevronRight, AlertCircle, ArrowLeft
+  MapPin, Phone, CreditCard, AlertCircle, ArrowLeft
 } from 'lucide-react';
 
 export default function CustomerShop() {
@@ -14,9 +14,6 @@ export default function CustomerShop() {
   const [shop, setShop] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-
-  // Active Tab: 'print' or 'services'
-  const [activeTab, setActiveTab] = useState('print');
 
   // Customer Auth
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -41,9 +38,6 @@ export default function CustomerShop() {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [currentOrder, setCurrentOrder] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-
-  // Selected Citizen Service
-  const [selectedService, setSelectedService] = useState(null);
 
   // Fetch Shop Info
   useEffect(() => {
@@ -136,7 +130,7 @@ export default function CustomerShop() {
   // Submit Order & Open Payment
   const handleProceedToPayment = async (e) => {
     e.preventDefault();
-    if (activeTab === 'print' && files.length === 0) {
+    if (files.length === 0) {
       alert('Please upload at least one document or photo to print.');
       return;
     }
@@ -147,22 +141,16 @@ export default function CustomerShop() {
       formData.append('shop_id', shop.id);
       formData.append('customer_name', customerName || 'Walk-in Customer');
       formData.append('customer_phone', customerPhone || '');
-      formData.append('type', activeTab);
+      formData.append('type', 'print');
 
-      if (activeTab === 'print') {
-        files.forEach(f => formData.append('files', f));
-        formData.append('page_count', pageCount);
-        formData.append('copies', copies);
-        formData.append('color_mode', colorMode);
-        formData.append('sides', sides);
-        formData.append('paper_size', paperSize);
-        formData.append('finishing', JSON.stringify(selectedFinishing));
-        formData.append('notes', notes);
-      } else if (activeTab === 'service' && selectedService) {
-        files.forEach(f => formData.append('files', f));
-        formData.append('service_id', selectedService.id);
-        formData.append('notes', notes);
-      }
+      files.forEach(f => formData.append('files', f));
+      formData.append('page_count', pageCount);
+      formData.append('copies', copies);
+      formData.append('color_mode', colorMode);
+      formData.append('sides', sides);
+      formData.append('paper_size', paperSize);
+      formData.append('finishing', JSON.stringify(selectedFinishing));
+      formData.append('notes', notes);
 
       const res = await fetch('/api/orders/create', {
         method: 'POST',
@@ -264,35 +252,8 @@ export default function CustomerShop() {
           </p>
         </div>
 
-        {/* Tab Toggle: Print vs Services */}
-        <div className="flex p-1 bg-white border border-slate-200 rounded-xl mb-6 shadow-sm">
-          <button
-            onClick={() => { setActiveTab('print'); setSelectedService(null); }}
-            className={`flex-1 py-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition ${
-              activeTab === 'print'
-                ? 'bg-blue-600 text-white shadow-brand'
-                : 'text-slate-600 hover:text-blue-600'
-            }`}
-          >
-            <Printer className="w-4 h-4" />
-            Upload & Print Documents
-          </button>
-          <button
-            onClick={() => setActiveTab('services')}
-            className={`flex-1 py-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition ${
-              activeTab === 'services'
-                ? 'bg-blue-600 text-white shadow-brand'
-                : 'text-slate-600 hover:text-blue-600'
-            }`}
-          >
-            <Sparkles className="w-4 h-4" />
-            Government & ID Services
-          </button>
-        </div>
-
-        {/* TAB 1: PRINT DOCUMENTS */}
-        {activeTab === 'print' && (
-          <form onSubmit={handleProceedToPayment} className="space-y-5">
+        {/* Print Documents */}
+        <form onSubmit={handleProceedToPayment} className="space-y-5">
             {/* 1. File Upload Dropzone */}
             <div className="brand-card p-6 border-dashed border-2 border-blue-300 hover:border-blue-600 bg-white transition cursor-pointer">
               <input
@@ -483,88 +444,7 @@ export default function CustomerShop() {
                 </button>
               </div>
             )}
-          </form>
-        )}
-
-        {/* TAB 2: GOVERNMENT & ID SERVICES */}
-        {activeTab === 'services' && (
-          <div className="space-y-4">
-            <p className="text-xs text-slate-500">
-              Select any document service below to submit your application directly to the shop counter.
-            </p>
-
-            <div className="grid grid-cols-1 gap-3">
-              {(shop.services || []).map((srv) => (
-                <div
-                  key={srv.id}
-                  onClick={() => {
-                    setSelectedService(srv);
-                    setQuote({ finalTotal: srv.price });
-                  }}
-                  className={`brand-card p-4 cursor-pointer border transition flex items-center justify-between ${
-                    selectedService?.id === srv.id
-                      ? 'border-blue-600 bg-blue-50/60 shadow-brand'
-                      : 'hover:border-slate-300'
-                  }`}
-                >
-                  <div>
-                    <span className="text-[10px] font-mono font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-                      {srv.category}
-                    </span>
-                    <h4 className="text-sm font-bold text-slate-900 mt-1">{srv.name}</h4>
-                    <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
-                      <Clock className="w-3 h-3 text-slate-400" />
-                      Turnaround: {srv.turnaround}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-lg font-black font-mono text-blue-700">₹{srv.price}</span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 ml-auto mt-1" />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {selectedService && (
-              <form onSubmit={handleProceedToPayment} className="brand-card p-5 space-y-3 mt-4 border-blue-300">
-                <h4 className="text-xs font-bold text-slate-900">Apply for: {selectedService.name}</h4>
-                <input
-                  type="text"
-                  required
-                  placeholder="Applicant Full Name"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
-                />
-                <input
-                  type="tel"
-                  required
-                  placeholder="Mobile Phone Number"
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
-                />
-                <div>
-                  <label className="text-[11px] text-slate-500 block mb-1 font-bold">Attach Supporting Document (PDF / Photo)</label>
-                  <input
-                    type="file"
-                    onChange={handleFileChange}
-                    className="text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:bg-blue-50 file:text-blue-700 cursor-pointer"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="btn-primary w-full text-xs"
-                >
-                  <CreditCard className="w-4 h-4" />
-                  {submitting ? 'Submitting Request...' : `Submit & Pay ₹${selectedService.price}`}
-                </button>
-              </form>
-            )}
-          </div>
-        )}
+        </form>
       </main>
 
       {/* PAYMENT MODAL (UPI & CASH) */}

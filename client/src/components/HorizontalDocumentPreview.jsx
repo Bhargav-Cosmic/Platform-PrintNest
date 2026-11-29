@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import PhysicalSheetPreview from './PhysicalSheetPreview';
 import { resolvePagesPerSheet } from '../utils/printLayoutGeometry';
-import { ZoomIn, ZoomOut, Maximize2, Minimize2, ChevronLeft, ChevronRight, Hand } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize2, Minimize2, ChevronLeft, ChevronRight, Hand, Eye } from 'lucide-react';
 
 export default function HorizontalDocumentPreview({
   file,
@@ -231,12 +231,12 @@ export default function HorizontalDocumentPreview({
   const effectiveViewMode = !isDuplex ? 'single' : viewMode;
 
   return (
-    <div className={`w-full bg-blue-50/50 border border-blue-200/90 rounded-2xl p-3 sm:p-5 space-y-3.5 shadow-xs ${className}`}>
+    <div className={`w-full overflow-hidden rounded-3xl border border-blue-200/90 bg-gradient-to-br from-white via-blue-50 to-indigo-50 p-3 shadow-md shadow-blue-900/5 space-y-3.5 sm:p-5 sm:space-y-4 ${className}`}>
       {/* Top Header Controls: Title Badge, Hand Swipe Notice, and Front/Back/Both Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-black text-blue-700 uppercase tracking-wider bg-white px-3 py-1 rounded-full border border-blue-200 shadow-2xs">
-            <span>🔍</span>
+            <Eye className="h-3.5 w-3.5 text-blue-600" />
             <span>LIVE PREVIEW</span>
           </span>
           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200/90 px-2.5 py-0.5 rounded-full shadow-2xs">
@@ -301,7 +301,7 @@ export default function HorizontalDocumentPreview({
         onPointerCancel={handlePointerUp}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        className={`w-full overflow-x-auto py-4 px-3 sm:px-6 flex items-center ${totalSheets === 1 && zoomLevel <= 1 ? 'justify-center' : 'justify-start'} rounded-2xl bg-slate-200/65 border border-slate-200/90 shadow-inner scrollbar-thin select-none touch-pan-x transition-colors ${
+        className={`w-full overflow-x-auto py-5 px-3 sm:px-6 flex items-center ${totalSheets === 1 && zoomLevel <= 1 ? 'justify-center' : 'justify-start'} rounded-3xl bg-gradient-to-b from-slate-100 to-slate-200/90 border border-white/80 shadow-inner scrollbar-thin select-none touch-pan-x transition-colors ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{
@@ -416,37 +416,6 @@ export default function HorizontalDocumentPreview({
                   />
                 )}
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Interactive Horizontal Filmstrip Carousel: Click or Hand Swipe */}
-      <div className="w-full overflow-x-auto py-1 px-1 scrollbar-thin">
-        <div className="flex items-center gap-2 min-w-max pb-1">
-          {Array.from({ length: totalSheets }, (_, idx) => {
-            const sheetNum = idx + 1;
-            const isActive = sheetNum === currentSheet;
-            const pageLabel = getSheetPageLabel(sheetNum);
-            return (
-              <button
-                key={sheetNum}
-                type="button"
-                onClick={() => scrollToSheet(sheetNum)}
-                className={`flex flex-col items-center justify-center px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition-all shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm scale-105'
-                    : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
-                }`}
-                title={`Jump to Sheet ${sheetNum} (${pageLabel})`}
-              >
-                <span className="font-bold text-[11px]">
-                  Sheet {sheetNum}
-                </span>
-                <span className={`text-[9.5px] font-mono ${isActive ? 'text-blue-100' : 'text-slate-400'}`}>
-                  {pageLabel}
-                </span>
-              </button>
             );
           })}
         </div>

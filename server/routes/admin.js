@@ -461,53 +461,6 @@ router.get('/pricing/history', (req, res) => {
 });
 
 /**
- * Document Services (PAN Card, Aadhaar, PVC, Voter ID)
- */
-router.get('/services', (req, res) => {
-  const shopId = resolveShopId(req);
-  const shop = store.getShopById(shopId);
-  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
-
-  return res.json({ success: true, data: shop.services });
-});
-
-router.put('/services', (req, res) => {
-  const shopId = resolveShopId(req);
-  const { services } = req.body;
-
-  if (!Array.isArray(services) || services.length > 200) {
-    return res.status(400).json({ success: false, message: 'Services must be a list with no more than 200 entries.' });
-  }
-  const ids = new Set();
-  for (const service of services) {
-    if (!service || typeof service !== 'object' || Array.isArray(service)
-      || typeof service.id !== 'string' || !service.id.trim()
-      || ids.has(service.id)
-      || typeof service.name !== 'string' || service.name.trim().length < 2
-      || typeof service.category !== 'string' || service.category.trim().length < 2
-      || !Number.isFinite(Number(service.price)) || Number(service.price) < 0
-      || typeof service.enabled !== 'boolean'
-      || (service.turnaround !== undefined && typeof service.turnaround !== 'string')) {
-      return res.status(400).json({ success: false, message: 'Each service needs a unique ID, category, name, valid price, and enabled state.' });
-    }
-    ids.add(service.id);
-  }
-
-  const updated = store.updateShop(shopId, {
-    services: services.map(service => ({
-      ...service,
-      id: service.id.trim(),
-      name: service.name.trim(),
-      category: service.category.trim(),
-      price: Number(service.price),
-      turnaround: (service.turnaround || '').trim()
-    }))
-  });
-  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found.' });
-  return res.json({ success: true, data: updated.services });
-});
-
-/**
  * Shop Coupons & Promo Codes CRUD
  */
 router.get('/coupons', (req, res) => {

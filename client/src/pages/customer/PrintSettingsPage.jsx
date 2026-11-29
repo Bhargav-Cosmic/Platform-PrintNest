@@ -3,7 +3,7 @@ import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import HorizontalDocumentPreview from '../../components/HorizontalDocumentPreview';
 import CustomerOrderSteps from '../../components/CustomerOrderSteps';
-import { FileText } from 'lucide-react';
+import { FileText, Printer, Palette, Copy as CopyIcon, BookOpen, Ruler, LayoutGrid, Zap } from 'lucide-react';
 import {
   calculateFilePrice,
   calculateOrderTotal,
@@ -121,15 +121,20 @@ export default function PrintSettingsPage() {
 
   // Load uploaded files from router state first, then fallback to sessionStorage
   const [files, setFiles] = useState(() => {
+    const normalizeFiles = (items) => items.map((file) => ({
+      ...file,
+      settings: { ...createDefaultSettings(), ...(file?.settings || {}) }
+    }));
     if (location.state?.files && Array.isArray(location.state.files) && location.state.files.length > 0) {
+      const normalizedFiles = normalizeFiles(location.state.files);
       try {
-        sessionStorage.setItem('printnest_upload_files', JSON.stringify(location.state.files));
+        sessionStorage.setItem('printnest_upload_files', JSON.stringify(normalizedFiles));
       } catch (_) {}
-      return location.state.files;
+      return normalizedFiles;
     }
     try {
       const stored = sessionStorage.getItem('printnest_upload_files');
-      return stored ? JSON.parse(stored) : [];
+      return stored ? normalizeFiles(JSON.parse(stored)) : [];
     } catch {
       return [];
     }
@@ -455,7 +460,7 @@ export default function PrintSettingsPage() {
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       {/* Responsive customer print flow (fluid single column on mobile, spacious 2-column split on desktop) */}
-      <main className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-4">
+      <main className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-4 space-y-4">
 
         {/* Top Action Nav & Unified 4-Step Progress Rail */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-1">
@@ -621,7 +626,7 @@ export default function PrintSettingsPage() {
               <div className="space-y-1">
 
             {/* 1. SERVICE */}
-            <SettingsSection icon="🖨️" title="Service" id="section-service">
+            <SettingsSection icon={<Printer className="w-4 h-4 text-blue-600" />} title="Service" id="section-service">
               <div className="ps-option-grid">
                 <OptionBtn
                   id="opt-service-xerox"
@@ -629,7 +634,7 @@ export default function PrintSettingsPage() {
                   selected={isXerox}
                   onClick={() => handleServiceChange(activeDocument, 'xerox')}
                 >
-                  <span className="ps-opt-icon">⚡</span>
+                  <span className="ps-opt-icon"><Zap className="w-4 h-4 text-amber-500" /></span>
                   <strong>Xerox</strong>
                   <small>Black &amp; white</small>
                 </OptionBtn>
@@ -640,7 +645,7 @@ export default function PrintSettingsPage() {
                   selected={!isXerox}
                   onClick={() => handleServiceChange(activeDocument, 'print')}
                 >
-                  <span className="ps-opt-icon">🖨️</span>
+                  <span className="ps-opt-icon"><Printer className="w-4 h-4 text-blue-600" /></span>
                   <strong>Printer</strong>
                   <small>Color or B&amp;W</small>
                 </OptionBtn>
@@ -648,7 +653,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 2. COLOR MODE */}
-            <SettingsSection icon="🎨" title="Color Mode" id="section-color">
+            <SettingsSection icon={<Palette className="w-4 h-4 text-violet-600" />} title="Color Mode" id="section-color">
               <div className={`ps-option-grid${isXerox ? ' single-col' : ''}`}>
                 <OptionBtn
                   id="opt-color-bw"
@@ -681,7 +686,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 3. COPIES */}
-            <SettingsSection icon="📑" title="Copies" rightText={`Max ${maxAllowedCopies}`} id="section-copies">
+            <SettingsSection icon={<CopyIcon className="w-4 h-4 text-slate-500" />} title="Copies" rightText={`Max ${maxAllowedCopies}`} id="section-copies">
               <div className="ps-copies-row">
                 <div className="ps-copies-controls">
                   <button
@@ -725,7 +730,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 4. PRINT SIDES */}
-            <SettingsSection icon="📄" title="Print Sides" id="section-sides">
+            <SettingsSection icon={<FileText className="w-4 h-4 text-slate-500" />} title="Print Sides" id="section-sides">
               <div className="ps-option-grid">
                 <OptionBtn
                   id="opt-sides-single"
@@ -782,7 +787,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 5. PAGE RANGE */}
-            <SettingsSection icon="📖" title="Page Range" id="section-pages">
+            <SettingsSection icon={<BookOpen className="w-4 h-4 text-blue-500" />} title="Page Range" id="section-pages">
               <div className="ps-option-grid">
                 <OptionBtn
                   id="opt-range-all"
@@ -831,7 +836,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 6. ORIENTATION */}
-            <SettingsSection icon="📐" title="Orientation" id="section-orientation">
+            <SettingsSection icon={<Ruler className="w-4 h-4 text-indigo-500" />} title="Orientation" id="section-orientation">
               <div className="ps-option-grid">
                 <OptionBtn
                   id="opt-orient-portrait"
@@ -858,7 +863,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 7. PAGES PER SHEET */}
-            <SettingsSection icon="⊞" title="Pages Per Sheet" id="section-nup">
+            <SettingsSection icon={<LayoutGrid className="w-4 h-4 text-blue-600" />} title="Pages Per Sheet" id="section-nup">
               <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
                 {PAGES_PER_SHEET.map((ppsVal) => (
                   <button
@@ -941,7 +946,7 @@ export default function PrintSettingsPage() {
                           type="button"
                           onClick={() => updateFileSetting(activeDocument, 'scaling', opt.id)}
                           className={`p-2 rounded-xl border-2 text-left transition-all ${
-                            (currentSettings.scaling || 'fit') === opt.id
+                            (currentSettings.scaling || 'actual') === opt.id
                               ? 'border-blue-600 bg-blue-50 text-blue-800'
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
@@ -1113,9 +1118,10 @@ export default function PrintSettingsPage() {
           </div>
         </div>
 
-        {/* Bottom Sticky Bar: Documents: X · Estimated total: ₹X · [Confirm] */}
-        <div className="ps-bottom-bar brand-card rounded-xl border border-slate-200 p-3 shadow-lg flex items-center justify-between gap-3 sticky bottom-3 bg-white/95 backdrop-blur-md z-30">
-          <div className="flex items-center gap-3">
+        {/* Document-step navigation and order confirmation after the settings */}
+        <div className="mt-4 rounded-2xl border border-blue-100 bg-white p-3 shadow-lg sm:p-4">
+          <div className="ps-bottom-bar mx-auto flex w-full max-w-7xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:gap-3">
             <div className="ps-bottom-stat">
               <span>Documents</span>
               <strong>{files.length}</strong>
@@ -1131,14 +1137,24 @@ export default function PrintSettingsPage() {
             </div>
           </div>
 
-          <button
+          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
+          {files.length > 1 && activeDocument > 0 && <button type="button" onClick={() => { setActiveDocument((index) => index - 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 hover:bg-slate-50 sm:flex-none">Previous</button>}
+          {files.length > 1 && activeDocument < files.length - 1 ? <button
             type="button"
-            className="continue-button px-6 py-2.5 rounded-xl font-extrabold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition cursor-pointer"
+            onClick={() => { setActiveDocument((index) => index + 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+            className="continue-button flex-1 rounded-xl px-5 py-2.5 font-extrabold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition cursor-pointer sm:flex-none"
+          >
+            Next document
+          </button> : <button
+            type="button"
+            className="continue-button flex-1 px-5 sm:flex-none sm:px-8 py-2.5 rounded-xl font-extrabold text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition cursor-pointer"
             id="btn-confirm-order"
             onClick={handleContinue}
           >
             Confirm
-          </button>
+          </button>}
+          </div>
+          </div>
         </div>
 
       </main>

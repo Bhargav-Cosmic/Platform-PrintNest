@@ -14,7 +14,6 @@ import CustomerOrdersPage from './pages/customer/CustomerOrdersPage';
 import CustomerReportsPage from './pages/customer/CustomerReportsPage';
 import CustomerStationeryPage from './pages/customer/CustomerStationeryPage';
 import CustomerQrPage from './pages/customer/CustomerQrPage';
-import CustomerServicesPage from './pages/customer/CustomerServicesPage';
 import ShopCustomerProfilePage from './pages/customer/CustomerProfilePage';
 import OrderTracker from './pages/customer/OrderTracker';
 import AdminDashboard from './pages/admin/AdminDashboard';
@@ -119,7 +118,6 @@ export default function App() {
             <Route path="/shop/:shopSlug/payments" element={<CustomerReportsPage />} />
             <Route path="/shop/:shopSlug/products" element={<CustomerStationeryPage />} />
             <Route path="/shop/:shopSlug/qr" element={<CustomerQrPage />} />
-            <Route path="/shop/:shopSlug/services" element={<CustomerServicesPage />} />
             <Route path="/shop/:shopSlug/profile" element={<ShopCustomerProfilePage />} />
             <Route path="/order-status" element={<CustomerOrdersPage />} />
 
@@ -136,7 +134,6 @@ export default function App() {
             <Route path="/s/:shopSlug/payments" element={<CustomerReportsPage />} />
             <Route path="/s/:shopSlug/products" element={<CustomerStationeryPage />} />
             <Route path="/s/:shopSlug/qr" element={<CustomerQrPage />} />
-            <Route path="/s/:shopSlug/services" element={<CustomerServicesPage />} />
             <Route path="/s/:shopSlug/profile" element={<ShopCustomerProfilePage />} />
 
             {/* Merchant Admin Dashboard */}

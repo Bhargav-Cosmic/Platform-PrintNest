@@ -9,25 +9,15 @@ import {
   Camera, CreditCard, IdCard, Sparkles, ExternalLink
 } from 'lucide-react';
 
+function WhatsAppLogo({ className = 'w-5 h-5' }) {
+  return <img src="/icons/whatsapp.svg" alt="" className={className} aria-hidden="true" />;
+}
+
 function getGreeting() {
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
   return 'Good evening';
-}
-
-function ServiceTileIcon({ category = '', name = '' }) {
-  const txt = `${category} ${name}`.toLowerCase();
-  if (txt.includes('pvc') || txt.includes('card') || txt.includes('id') || txt.includes('pan') || txt.includes('voter')) {
-    return <IdCard className="w-5 h-5 text-blue-600" />;
-  }
-  if (txt.includes('aadhaar')) {
-    return <CreditCard className="w-5 h-5 text-indigo-600" />;
-  }
-  if (txt.includes('health') || txt.includes('ayushman')) {
-    return <ShieldCheck className="w-5 h-5 text-emerald-600" />;
-  }
-  return <Sparkles className="w-5 h-5 text-sky-600" />;
 }
 
 export default function CustomerHome() {
@@ -98,10 +88,11 @@ export default function CustomerHome() {
     }
   };
 
+  const cleanWhatsapp = String(shop?.whatsapp_number || '').replace(/[^0-9]/g, '');
+  const normalizedWhatsapp = cleanWhatsapp && (cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp);
   const cleanPhone = (shop?.phone || '').replace(/[^0-9]/g, '');
-  const cleanWhatsapp = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-  const whatsappUrl = cleanWhatsapp
-    ? `https://wa.me/${cleanWhatsapp}?text=Hi%20${encodeURIComponent(shop?.name || 'Smart Printing')}%2C%20I%20want%20to%20send%20documents%20for%20printing`
+  const whatsappUrl = normalizedWhatsapp
+    ? `https://wa.me/${normalizedWhatsapp}?text=${encodeURIComponent(`Hi ${shop?.name || 'Smart Printing'}, I want to send documents for printing.`)}`
     : null;
 
   const mapsQuery = encodeURIComponent([shop?.name, shop?.address, shop?.city].filter(Boolean).join(', '));
@@ -119,8 +110,6 @@ export default function CustomerHome() {
   const isShopAccepting = shop?.availability
     ? Boolean(shop.availability.open && shop.availability.accepting_orders)
     : isOnline;
-
-  const enabledServices = (Array.isArray(shop?.services) ? shop.services : []).filter((s) => s.enabled !== false);
 
   return (
     <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen text-slate-800 overflow-x-hidden">
@@ -208,7 +197,7 @@ export default function CustomerHome() {
                   className="flex flex-col items-center gap-0.5 group"
                 >
                   <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
-                    <Phone className="w-4 h-4 sm:w-5 sm:h-5" />
+                    <WhatsAppLogo className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
                   <span className="text-[10px] font-bold text-white">WhatsApp</span>
                 </Link>
@@ -216,39 +205,6 @@ export default function CustomerHome() {
             </div>
           </div>
         </section>
-
-        {/* 2. Popular Services Horizontal Strip */}
-        {enabledServices.length > 0 && (
-          <section className="rounded-2xl sm:rounded-3xl bg-gradient-to-r from-blue-600 to-indigo-600 p-3 sm:p-4.5 text-white shadow-md shadow-blue-900/10">
-            <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
-              <h2 className="text-xs sm:text-base font-black tracking-tight">Popular services</h2>
-              <Link
-                to={`/shop/${slug}/services`}
-                className="text-[11px] sm:text-xs font-bold text-blue-100 hover:text-white inline-flex items-center gap-0.5"
-              >
-                <span>All services</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-
-            <div className="flex sm:grid sm:grid-cols-4 md:grid-cols-6 gap-2 sm:gap-3 overflow-x-auto pb-0.5 snap-x pn-no-scrollbar">
-              {enabledServices.slice(0, 6).map((srv) => (
-                <Link
-                  key={srv.id || srv.name}
-                  to={`/shop/${slug}/services`}
-                  className="snap-start shrink-0 w-[78px] sm:w-auto rounded-xl sm:rounded-2xl bg-white text-slate-900 p-2 sm:p-3 flex flex-col items-center justify-center text-center gap-1.5 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all"
-                >
-                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center">
-                    <ServiceTileIcon category={srv.category} name={srv.name} />
-                  </div>
-                  <span className="text-[10px] sm:text-[11px] font-extrabold text-slate-800 leading-tight line-clamp-2">
-                    {srv.name}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          </section>
-        )}
 
         {/* 3. Featured Upload & Print + Dual Quick Actions */}
         <section className="space-y-2.5 sm:space-y-4">
@@ -308,7 +264,7 @@ export default function CustomerHome() {
             </div>
           </div>
 
-          {/* Two Side-by-Side Quick Cards (Scan Documents & ID Card / Services) */}
+          {/* Quick actions for documents and the shop catalogue */}
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
             <Link
               to={`/shop/${slug}/upload?scan=1`}
@@ -325,17 +281,14 @@ export default function CustomerHome() {
               </div>
             </Link>
 
-            <Link
-              to={`/shop/${slug}/services`}
-              className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 p-1 sm:p-1.5 shadow-md hover:brightness-105 transition group"
-            >
+            <Link to={`/shop/${slug}/products`} className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 p-1 sm:p-1.5 shadow-md hover:brightness-105 transition group">
               <div className="h-full rounded-[16px] sm:rounded-[20px] border-2 border-dashed border-white/40 px-2.5 py-3 sm:p-5 flex flex-col items-center justify-center text-center text-white space-y-1.5">
                 <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center group-hover:scale-105 transition">
-                  <IdCard className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
                 </div>
                 <div>
-                  <h3 className="text-xs sm:text-sm font-black leading-tight">ID &amp; PVC Cards</h3>
-                  <p className="text-[10px] sm:text-[11px] text-indigo-100 mt-0.5">Front + back &amp; forms</p>
+                  <h3 className="text-xs sm:text-sm font-black leading-tight">Shop Products</h3>
+                  <p className="text-[10px] sm:text-[11px] text-indigo-100 mt-0.5">Browse the shop catalogue</p>
                 </div>
               </div>
             </Link>

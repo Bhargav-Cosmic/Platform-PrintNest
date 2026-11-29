@@ -24,12 +24,12 @@ async function makeMultiPagePdf(filePath, count = 16, width = 595.28, height = 8
   return filePath;
 }
 
-test('Supports every requested N-up layout (1, 2, 3, 4, 6, 8, 9, 16) in both portrait and landscape', async () => {
-  assert.deepEqual(SUPPORTED_NUP, [1, 2, 3, 4, 6, 8, 9, 16]);
+test('Supports every requested N-up layout (1, 2, 4, 6, 8, 9, 16) in both portrait and landscape', async () => {
+  assert.deepEqual(SUPPORTED_NUP, [1, 2, 4, 6, 8, 9, 16]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn_optc_nup_'));
   try {
     const srcPdf = await makeMultiPagePdf(path.join(dir, 'src16.pdf'), 16);
-    for (const nup of [1, 2, 3, 4, 6, 8, 9, 16]) {
+    for (const nup of [1, 2, 4, 6, 8, 9, 16]) {
       for (const orientation of ['portrait', 'landscape']) {
         const outPdf = path.join(dir, `out_${nup}_${orientation}.pdf`);
         const res = await preparePrintPdf(srcPdf, outPdf, {
@@ -56,7 +56,7 @@ test('Supports every requested N-up layout (1, 2, 3, 4, 6, 8, 9, 16) in both por
   }
 });
 
-test('Slices custom page ranges, preserves real-world 100% actual scale, and validates 3-up on server', async () => {
+test('Slices custom page ranges, preserves real-world 100% actual scale, and rejects removed 3-up on server', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn_optc_range_'));
   try {
     const srcPdf = await makeMultiPagePdf(path.join(dir, 'src8.pdf'), 8);
@@ -82,13 +82,15 @@ test('Slices custom page ranges, preserves real-world 100% actual scale, and val
       pageRangeInput: '1-3,5',
       orientation: 'landscape',
       sides: 'double_long',
-      pagesPerSheet: 3,
+      pagesPerSheet: 4,
       scaling: 'actual'
     }, 8);
     assert.equal(validServer.valid, true);
-    assert.equal(validServer.normalized.pages_per_sheet, 3);
+    assert.equal(validServer.normalized.pages_per_sheet, 4);
     assert.equal(validServer.normalized.selected_page_count, 4);
     assert.equal(validServer.normalized.scaling.mode, 'actual');
+    const removedThreeUp = normalizeAndValidatePrintSettings({}, { pagesPerSheet: 3 }, 8);
+    assert.equal(removedThreeUp.valid, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -118,7 +120,7 @@ test('Maps color/bw, sides, copies, tray, orientation, and real scale cleanly fo
     orientation: 'landscape',
     scaling: 'actual',
     paper_tray: 'Bypass Tray',
-    pages_per_sheet: 3
+    pages_per_sheet: 4
   }, caps, { layoutApplied: true, pageRangeApplied: true });
 
   assert.ok(mapping.cliArgs.includes('-print-to'));
@@ -136,7 +138,7 @@ test('Maps color/bw, sides, copies, tray, orientation, and real scale cleanly fo
   assert.ok(mapping.nativeArgs.includes('Bypass Tray'));
 });
 
-test('Real Windows hardware pipeline renders 3-up landscape and 8-up B&W cleanly to Microsoft Print to PDF', {
+test('Real Windows hardware pipeline renders 4-up landscape and 8-up B&W cleanly to Microsoft Print to PDF', {
   skip: process.platform !== 'win32' || !fs.existsSync(path.resolve('agent/bin/PrintNestPrinter.exe'))
 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn_realprint_'));
@@ -144,18 +146,18 @@ test('Real Windows hardware pipeline renders 3-up landscape and 8-up B&W cleanly
     const srcPdf = await makeMultiPagePdf(path.join(dir, 'src8.pdf'), 8);
     const helper = path.resolve('agent/bin/PrintNestPrinter.exe');
 
-    // 3-up landscape print via PrintNestPrinter.exe
-    const imposed3 = path.join(dir, 'imposed3.pdf');
-    await preparePrintPdf(srcPdf, imposed3, { pages_per_sheet: 3, orientation: 'landscape', paper_size: 'A4' });
-    const out3 = path.join(dir, 'printed_3up.pdf');
+    // 4-up landscape print via PrintNestPrinter.exe
+    const imposed4 = path.join(dir, 'imposed4.pdf');
+    await preparePrintPdf(srcPdf, imposed4, { pages_per_sheet: 4, orientation: 'landscape', paper_size: 'A4' });
+    const out4 = path.join(dir, 'printed_4up.pdf');
     execFileSync(helper, [
-      '--print', '--printer', 'Microsoft Print to PDF', '--file', imposed3, '--output-file', out3,
+      '--print', '--printer', 'Microsoft Print to PDF', '--file', imposed4, '--output-file', out4,
       '--color', 'bw', '--orientation', 'landscape', '--paper', 'A4', '--scale', 'fit', '--dpi', '150'
     ], { windowsHide: true });
-    const pdf3 = await PDFDocument.load(fs.readFileSync(out3));
-    assert.equal(pdf3.getPageCount(), 3); // ceil(8 / 3) = 3 physical landscape sheets
-    const s3 = pdf3.getPage(0).getSize();
-    assert.ok(s3.width > 800 && s3.height < 620, `expected A4 landscape output, got ${s3.width}x${s3.height}`);
+    const pdf4 = await PDFDocument.load(fs.readFileSync(out4));
+    assert.equal(pdf4.getPageCount(), 2); // ceil(8 / 4) = 2 physical landscape sheets
+    const s4 = pdf4.getPage(0).getSize();
+    assert.ok(s4.width > 800 && s4.height < 620, `expected A4 landscape output, got ${s4.width}x${s4.height}`);
 
     // 8-up portrait print via PrintNestPrinter.exe with 100% actual scale check
     const imposed8 = path.join(dir, 'imposed8.pdf');

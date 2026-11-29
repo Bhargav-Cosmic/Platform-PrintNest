@@ -32,8 +32,8 @@ test('Shared layout geometry resolves N-up uniformly for both Printer and Xerox 
 test('1-page document in 2-up reserves 2 identically sized slots without stretching 1 page over whole sheet', () => {
   const specPortrait = computeSheetLayoutSpec({ paperSize: 'A4', orientation: 'portrait', pagesPerSheet: 2 });
   assert.equal(specPortrait.slots.length, 2);
-  assert.equal(specPortrait.cols, 1);
-  assert.equal(specPortrait.rows, 2);
+  assert.equal(specPortrait.cols, 2);
+  assert.equal(specPortrait.rows, 1);
   assert.ok(specPortrait.sheetHeightPt > specPortrait.sheetWidthPt);
 
   const placement = computeSlotContentPlacementPt(
@@ -45,7 +45,8 @@ test('1-page document in 2-up reserves 2 identically sized slots without stretch
     100,
     2
   );
-  // Placed page must fit cleanly inside slot 0 height (<= half sheet height), never spanning across slot 1
+  // Placed page must fit inside its side-by-side slot, never spanning across slot 1.
+  assert.ok(placement.drawWidthPt <= specPortrait.slots[0].widthPt);
   assert.ok(placement.drawHeightPt <= specPortrait.slots[0].heightPt);
   assert.ok(placement.drawWidthPt < specPortrait.sheetWidthPt * 0.6);
 

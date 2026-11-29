@@ -5,7 +5,7 @@
  */
 
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Letter', 'Legal'];
-export const SUPPORTED_NUP = [1, 2, 3, 4, 6, 8, 9, 16];
+export const SUPPORTED_NUP = [1, 2, 4, 6, 8, 9, 16];
 export const MM_TO_PT = 72 / 25.4;
 
 export const PAPER_MM = {
@@ -20,8 +20,10 @@ export const PAPER_MM = {
 
 export const NUP_GRID_PORTRAIT = {
   1: { cols: 1, rows: 1 },
-  2: { cols: 1, rows: 2 },
-  3: { cols: 1, rows: 3 },
+  // Portrait 2-up uses the same left-to-right reading order as browser print
+  // previews. Stacking the pages vertically made the physical-sheet preview
+  // disagree with the imposition sent to the agent.
+  2: { cols: 2, rows: 1 },
   4: { cols: 2, rows: 2 },
   6: { cols: 2, rows: 3 },
   8: { cols: 2, rows: 4 },
@@ -32,7 +34,6 @@ export const NUP_GRID_PORTRAIT = {
 export const NUP_GRID_LANDSCAPE = {
   1: { cols: 1, rows: 1 },
   2: { cols: 2, rows: 1 },
-  3: { cols: 3, rows: 1 },
   4: { cols: 2, rows: 2 },
   6: { cols: 3, rows: 2 },
   8: { cols: 4, rows: 2 },

@@ -34,7 +34,7 @@ export const DEFAULT_PRICING = {
 };
 
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Legal', 'Letter'];
-export const PAGES_PER_SHEET = [1, 2, 3, 4, 6, 8, 9, 16];
+export const PAGES_PER_SHEET = [1, 2, 4, 6, 8, 9, 16];
 
 export const SIDES_OPTIONS = [
   { id: 'single', label: 'Single Sided', desc: 'Printed on front only', short: 'Single' },
@@ -62,12 +62,12 @@ export function createDefaultSettings() {
     sides: 'single',
     paperSize: 'A4',
     orientation: 'portrait',
-    printType: 'print',
+    printType: 'xerox',
     pageRange: 'all',
     pageRangeInput: '',
     pagesPerSheet: 1,
     microXerox: 'normal',
-    scaling: 'fit',
+    scaling: 'actual',
     scalePercent: 100,
     margins: 'default',
     paperTray: 'default'

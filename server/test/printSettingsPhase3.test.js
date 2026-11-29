@@ -193,7 +193,7 @@ test('Phase 3 - 2. Print Settings Normalization & Capability Checks', () => {
   assert.match(disabledFinishing.error, /unavailable/i);
 });
 
-test('Phase 3 - 3. N-up Grid Configurations (1, 2, 3, 4, 6, 8, 9, 16) and Rejection of Arbitrary Values', () => {
+test('Phase 3 - 3. N-up Grid Configurations (1, 2, 4, 6, 8, 9, 16) and Rejection of Unsupported Values', () => {
   // All supported N-up values must be accepted
   for (const n of SUPPORTED_NUP_VALUES) {
     const res = normalizeAndValidatePrintSettings(mockShopA, { pages_per_sheet: n }, 20);
@@ -202,7 +202,7 @@ test('Phase 3 - 3. N-up Grid Configurations (1, 2, 3, 4, 6, 8, 9, 16) and Reject
   }
 
   // Unsupported N-up values must be rejected
-  for (const invalidN of [0, 5, 7, 10, 12, 15, -2]) {
+  for (const invalidN of [0, 3, 5, 7, 10, 12, 15, -2]) {
     const res = normalizeAndValidatePrintSettings(mockShopA, { pages_per_sheet: invalidN }, 20);
     assert.equal(res.valid, false, `N-up = ${invalidN} should be rejected`);
     assert.match(res.error, /Pages per sheet/i);

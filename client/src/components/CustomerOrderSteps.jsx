@@ -11,15 +11,15 @@ const STEPS = [
 export default function CustomerOrderSteps({ currentStep = 1 }) {
   return (
     <nav aria-label="Order progress" className="w-full">
-      <ol className="flex items-center justify-between gap-1.5 sm:gap-2 bg-white border border-slate-200/90 rounded-2xl px-3 sm:px-4 py-2 shadow-2xs">
+      <ol className="flex w-full min-w-0 items-center justify-between gap-1 bg-white border border-slate-200/90 rounded-2xl px-2 sm:gap-2 sm:px-4 py-2 shadow-2xs">
         {STEPS.map((step, idx) => {
           const isDone = step.num < currentStep;
           const isActive = step.num === currentStep;
           return (
             <React.Fragment key={step.num}>
-              <li className="flex items-center gap-1.5 shrink-0">
+              <li className="flex min-w-0 flex-1 items-center justify-center gap-1 sm:gap-1.5">
                 <span
-                  className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 transition-transform duration-200 ${
+                  className={`w-5 h-5 sm:w-6 sm:h-6 rounded-full text-[10px] sm:text-[11px] font-black flex items-center justify-center shrink-0 transition-transform duration-200 ${
                     isDone
                       ? 'bg-emerald-600 text-white'
                       : isActive
@@ -30,7 +30,7 @@ export default function CustomerOrderSteps({ currentStep = 1 }) {
                   {isDone ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : step.num}
                 </span>
                 <span
-                  className={`text-[11px] sm:text-xs font-bold whitespace-nowrap ${
+                  className={`min-w-0 overflow-hidden text-ellipsis text-[9px] sm:text-xs font-bold whitespace-nowrap ${
                     isDone
                       ? 'text-emerald-800'
                       : isActive
@@ -43,7 +43,7 @@ export default function CustomerOrderSteps({ currentStep = 1 }) {
                 </span>
               </li>
               {idx < STEPS.length - 1 && (
-                <li aria-hidden="true" className="flex-1 min-w-[12px] sm:min-w-[18px]">
+                <li aria-hidden="true" className="flex-1 min-w-[6px] sm:min-w-[18px]">
                   <div className={`h-0.5 rounded-full transition-colors duration-300 ${isDone ? 'bg-emerald-500' : 'bg-slate-200'}`} />
                 </li>
               )}

@@ -4,7 +4,7 @@
  */
 
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Legal', 'Letter'];
-export const SUPPORTED_NUP_VALUES = [1, 2, 3, 4, 6, 8, 9, 16];
+export const SUPPORTED_NUP_VALUES = [1, 2, 4, 6, 8, 9, 16];
 export const SUPPORTED_SIDES = ['single', 'double', 'double_long', 'double_short'];
 export const SUPPORTED_SCALING = ['fit', 'actual', 'fill', 'custom'];
 export const SUPPORTED_MARGINS = ['default', 'minimum', 'custom'];

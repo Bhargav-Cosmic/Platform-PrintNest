@@ -90,10 +90,6 @@ export default function AdminDashboard() {
   const [pricingData, setPricingData] = useState(null);
   const [savingPricing, setSavingPricing] = useState(false);
 
-  // Services State
-  const [servicesData, setServicesData] = useState([]);
-  const [savingServices, setSavingServices] = useState(false);
-
   // Settings State
   const [settingsData, setSettingsData] = useState(null);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -251,7 +247,6 @@ export default function AdminDashboard() {
     const loadTab = async () => {
       try {
         if (activeTab === 'pricing') setPricingData(await apiRequest('/api/admin/pricing', { headers: authHeaders }));
-        else if (activeTab === 'services') setServicesData(await apiRequest('/api/admin/services', { headers: authHeaders }));
         else if (activeTab === 'shop' || activeTab === 'agent') setSettingsData(await apiRequest('/api/admin/settings', { headers: authHeaders }));
         else if (activeTab === 'products') setProductsData(await apiRequest(`/api/products/admin?shop_id=${currentShopId}`, { headers: authHeaders }));
         else if (activeTab === 'payments') setCashOrders(await apiRequest('/api/admin/orders', { headers: authHeaders }).then(data => data.filter(order => order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending')));
@@ -317,24 +312,6 @@ export default function AdminDashboard() {
       setAdminError('');
     } catch (error) {
       setAdminError(error.message);
-    }
-  };
-
-  const saveServices = async () => {
-    setSavingServices(true);
-    try {
-      const updated = await apiRequest('/api/admin/services', {
-        method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ services: servicesData })
-      });
-      setServicesData(updated);
-      showToast('Services catalog saved!');
-      setAdminError('');
-    } catch (error) {
-      setAdminError(error.message);
-    } finally {
-      setSavingServices(false);
     }
   };
 
@@ -880,18 +857,6 @@ export default function AdminDashboard() {
               </button>
 
               <button
-                onClick={() => setActiveTab('services')}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
-                  activeTab === 'services'
-                    ? 'bg-blue-600 text-white font-bold shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <ClipboardList className="w-4 h-4 shrink-0" />
-                <span>Services Catalog</span>
-              </button>
-
-              <button
                 onClick={() => setActiveTab('products')}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                   activeTab === 'products'
@@ -1105,13 +1070,6 @@ export default function AdminDashboard() {
                   >
                     <DollarSign className="w-4 h-4 shrink-0" />
                     <span>Printing & Xerox Rates</span>
-                  </button>
-                  <button
-                    onClick={() => { setActiveTab('services'); setMobileSidebarOpen(false); }}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'services' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
-                  >
-                    <ClipboardList className="w-4 h-4 shrink-0" />
-                    <span>Services Catalog</span>
                   </button>
                   <button
                     onClick={() => { setActiveTab('products'); setMobileSidebarOpen(false); }}
@@ -1781,68 +1739,6 @@ export default function AdminDashboard() {
             />
           )}
 
-          {/* ========================================================= */}
-          {/* TAB: SERVICES CATALOG                                     */}
-          {/* ========================================================= */}
-          {activeTab === 'services' && (
-            <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-black text-slate-900">Services Catalog</h3>
-                  <p className="text-xs text-slate-500">Add binding, lamination, and scanning services shown on your storefront.</p>
-                </div>
-                <button
-                  type="button"
-                  className="px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs flex items-center gap-1.5 transition"
-                  onClick={() => setServicesData(prev => [...prev, {
-                    id: `service_${Date.now()}`, category: 'Finishing', name: 'New Service', price: 20, turnaround: '15 mins', enabled: true
-                  }])}
-                >
-                  <Plus className="w-4 h-4" /> Add Service
-                </button>
-              </div>
-
-              {servicesData.length === 0 ? (
-                <p className="text-xs text-slate-400">No extra services configured yet.</p>
-              ) : (
-                <div className="space-y-3">
-                  {servicesData.map((service, index) => (
-                    <div key={service.id} className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-4 rounded-xl border border-slate-200 bg-slate-50/50 items-end">
-                      <label className="sm:col-span-2">
-                        <span className="mb-1 block text-[11px] font-bold text-slate-500">Category</span>
-                        <input className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs" value={service.category} onChange={e => setServicesData(prev => prev.map((item, i) => i === index ? { ...item, category: e.target.value } : item))} />
-                      </label>
-                      <label className="sm:col-span-4">
-                        <span className="mb-1 block text-[11px] font-bold text-slate-500">Service Name</span>
-                        <input className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold" value={service.name} onChange={e => setServicesData(prev => prev.map((item, i) => i === index ? { ...item, name: e.target.value } : item))} />
-                      </label>
-                      <label className="sm:col-span-2">
-                        <span className="mb-1 block text-[11px] font-bold text-slate-500">Price (₹)</span>
-                        <input type="number" min="0" step="1" className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono font-bold" value={service.price} onChange={e => setServicesData(prev => prev.map((item, i) => i === index ? { ...item, price: e.target.value } : item))} />
-                      </label>
-                      <label className="sm:col-span-2">
-                        <span className="mb-1 block text-[11px] font-bold text-slate-500">Turnaround</span>
-                        <input className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs" value={service.turnaround || ''} onChange={e => setServicesData(prev => prev.map((item, i) => i === index ? { ...item, turnaround: e.target.value } : item))} />
-                      </label>
-                      <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 sm:col-span-1 pb-2">
-                        <input type="checkbox" checked={service.enabled} onChange={e => setServicesData(prev => prev.map((item, i) => i === index ? { ...item, enabled: e.target.checked } : item))} />
-                        Live
-                      </label>
-                      <button type="button" className="p-2 text-red-500 hover:bg-red-50 rounded-lg sm:col-span-1 justify-self-end" onClick={() => setServicesData(prev => prev.filter((_, i) => i !== index))}>
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <button type="button" disabled={savingServices} onClick={saveServices} className="btn-primary text-xs">
-                {savingServices ? 'Saving…' : 'Save Services Catalog'}
-              </button>
-            </div>
-          )}
-
-          {/* ========================================================= */}
           {/* TAB: COUPONS & OFFERS                                     */}
           {/* ========================================================= */}
           {activeTab === 'coupons' && (
@@ -2174,7 +2070,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-slate-400 mt-1">Click "Add New Product" above to create your first item.</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
                     {productsData
                       .filter(p => {
                         if (productCategoryFilter !== 'All' && p.category !== productCategoryFilter) return false;
@@ -2189,22 +2085,22 @@ export default function AdminDashboard() {
                         return true;
                       })
                       .map((prod) => (
-                        <div key={prod.id} className="grid grid-cols-1 sm:grid-cols-12 gap-3 py-3.5 items-center hover:bg-slate-50/50 rounded-xl px-2 transition">
+                        <div key={prod.id} className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs transition hover:border-blue-200 hover:shadow-sm sm:gap-3 sm:p-4">
                           {/* Image & Title */}
-                          <div className="sm:col-span-5 flex items-center gap-3">
+                          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                             {prod.image ? (
                               <img
                                 src={prod.image}
                                 alt={prod.name}
-                                className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+                              className="h-10 w-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0 sm:h-14 sm:w-14"
                               />
                             ) : (
-                              <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                              <div className="h-10 w-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0 sm:h-14 sm:w-14">
                                 <ShoppingBag className="w-5 h-5" />
                               </div>
                             )}
                             <div className="min-w-0">
-                              <span className="font-bold text-xs text-slate-900 block truncate">{prod.name}</span>
+                              <span className="font-bold text-[11px] leading-snug text-slate-900 block line-clamp-2 sm:text-sm">{prod.name}</span>
                               <div className="flex items-center gap-2 mt-0.5">
                                 <span className="text-[10px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.2 rounded-full border border-blue-100">
                                   {prod.category}
@@ -2218,7 +2114,7 @@ export default function AdminDashboard() {
                           </div>
 
                           {/* Price & Original Price */}
-                          <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between gap-2">
                             <div className="flex items-baseline gap-1.5">
                               <span className="text-xs font-black text-slate-900 font-mono">₹{prod.price}</span>
                               {prod.original_price && prod.original_price > prod.price && (
@@ -2229,7 +2125,7 @@ export default function AdminDashboard() {
                           </div>
 
                           {/* Stock & Quick Restock */}
-                          <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
                               <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold font-mono ${
                                 prod.stock === 0
@@ -2247,7 +2143,7 @@ export default function AdminDashboard() {
                           </div>
 
                           {/* Actions: Live Toggle, Available Toggle, Edit, Delete */}
-                          <div className="sm:col-span-3 flex items-center justify-end gap-2">
+                          <div className="mt-auto flex flex-wrap items-center justify-start gap-1.5 border-t border-slate-100 pt-2">
                             {/* Live Toggle */}
                             <button
                               type="button"

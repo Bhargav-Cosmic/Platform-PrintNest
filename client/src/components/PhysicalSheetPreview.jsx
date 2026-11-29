@@ -142,11 +142,6 @@ export default function PhysicalSheetPreview({
                   className="w-full h-full"
                 />
 
-                {pps > 1 && (
-                  <span className="absolute bottom-1 right-1 z-20 pointer-events-none bg-slate-900/75 text-white font-mono font-bold text-[8px] px-1.5 py-0.2 rounded-xs">
-                    P.{docPageNum}
-                  </span>
-                )}
               </div>
             );
           }

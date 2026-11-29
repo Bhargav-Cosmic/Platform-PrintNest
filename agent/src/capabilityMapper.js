@@ -1,5 +1,5 @@
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Letter', 'Legal', 'Tabloid', 'Ledger'];
-export const SUPPORTED_NUP = [1, 2, 3, 4, 6, 8, 9, 16];
+export const SUPPORTED_NUP = [1, 2, 4, 6, 8, 9, 16];
 export const PRINT_SETTING_TOKEN_HELP = 'SumatraPDF & Win32 DEVMODE printer mapping; N-up, custom ranges, margins, and custom scale are prepared into the PDF before printing.';
 
 const allowedSides = new Set(['single', 'simplex', 'double', 'double_long', 'double_short']);

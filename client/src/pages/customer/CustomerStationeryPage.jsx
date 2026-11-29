@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
+import ProductDetailGalleryModal from '../../components/ProductDetailGalleryModal';
 import { 
   ShoppingBag, Plus, Minus, Trash2, CheckCircle2, 
   CreditCard, ArrowRight, PackageCheck, AlertCircle,
@@ -363,7 +364,7 @@ export default function CustomerStationeryPage() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 {filteredProducts.map((prod) => {
                   const qty = cart[prod.id] || 0;
                   const inStock = prod.stock > 0;
@@ -374,7 +375,7 @@ export default function CustomerStationeryPage() {
                   return (
                     <div
                       key={prod.id}
-                      className="bg-white rounded-3xl p-4 border border-slate-200/90 shadow-xs hover:shadow-md transition-all flex flex-col justify-between group"
+                      className="bg-white rounded-2xl sm:rounded-3xl p-2.5 sm:p-4 border border-slate-200/90 shadow-xs hover:shadow-md transition-all flex flex-col justify-between group"
                     >
                       {/* Product Image & Badges */}
                       <div>
@@ -480,7 +481,8 @@ export default function CustomerStationeryPage() {
                               <button
                                 type="button"
                                 onClick={() => updateQuantity(prod.id, 1)}
-                                className="px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs hover:shadow-md transition-all active:scale-95 flex items-center gap-1.5 group select-none cursor-pointer"
+                                aria-label={`Add ${prod.name} to cart`}
+                                className="inline-flex min-h-9 min-w-[62px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-sm transition-all hover:from-blue-700 hover:to-indigo-700 hover:shadow-md active:scale-95 group select-none cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5 group-hover:scale-125 transition-transform" />
                                 <span>Add</span>
@@ -497,85 +499,18 @@ export default function CustomerStationeryPage() {
           </div>
         )}
 
-        {/* Product Detail Modal */}
-        {detailProduct && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative max-h-[90vh] overflow-y-auto">
-              <button
-                type="button"
-                onClick={() => setDetailProduct(null)}
-                className="absolute top-4 right-4 p-1.5 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="space-y-4">
-                {/* Image */}
-                <div className="w-full aspect-video rounded-2xl bg-slate-50 border border-slate-200 overflow-hidden flex items-center justify-center">
-                  {detailProduct.image ? (
-                    <img src={detailProduct.image} alt={detailProduct.name} className="w-full h-full object-contain" />
-                  ) : (
-                    <ShoppingBag className="w-16 h-16 text-slate-300" />
-                  )}
-                </div>
-
-                {/* Details */}
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-                      {detailProduct.category}
-                    </span>
-                    {detailProduct.sku && (
-                      <span className="text-xs font-mono text-slate-400">#{detailProduct.sku}</span>
-                    )}
-                  </div>
-                  <h3 className="text-lg font-black text-slate-900">{detailProduct.name}</h3>
-                  <div className="flex items-baseline gap-2 mt-2">
-                    <span className="text-2xl font-black text-slate-900 font-mono">₹{detailProduct.price}</span>
-                    {detailProduct.original_price && detailProduct.original_price > detailProduct.price && (
-                      <span className="text-sm text-slate-400 line-through font-mono">₹{detailProduct.original_price}</span>
-                    )}
-                  </div>
-                  <span className={`text-xs font-bold block mt-1 ${detailProduct.stock > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                    {detailProduct.stock > 0 ? `${detailProduct.stock} units available in shop` : 'Out of Stock'}
-                  </span>
-                </div>
-
-                {detailProduct.description && (
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                    {detailProduct.description}
-                  </div>
-                )}
-
-                {/* Add to Cart Actions */}
-                <div className="pt-2 flex items-center gap-3">
-                  {detailProduct.stock > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateQuantity(detailProduct.id, 1);
-                        setDetailProduct(null);
-                        setCartDrawerOpen(true);
-                      }}
-                      className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-2xl shadow-brand flex items-center justify-center gap-2 transition"
-                    >
-                      <ShoppingBag className="w-4 h-4" />
-                      <span>Add to Pickup Cart · ₹{detailProduct.price}</span>
-                    </button>
-                  ) : (
-                    <button disabled className="flex-1 py-3 bg-slate-200 text-slate-400 font-bold text-xs rounded-2xl cursor-not-allowed">
-                      Currently Out of Stock
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Product Detail & Multi-Image Gallery Modal */}
+        <ProductDetailGalleryModal
+          product={detailProduct}
+          quantity={detailProduct ? (cart[detailProduct.id] || 0) : 0}
+          onUpdateQty={updateQuantity}
+          onClose={() => setDetailProduct(null)}
+          primaryButtonLabel="Add to Pickup Cart"
+        />
 
         {/* Floating Cart Pill (Mobile & Desktop) */}
         {totalCartCount > 0 && !cartDrawerOpen && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4">
+          <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4">
             <button
               type="button"
               onClick={() => setCartDrawerOpen(true)}

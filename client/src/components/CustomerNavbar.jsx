@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { 
-  Printer, Upload, ShoppingBag, User, LogOut, FileText, QrCode, Wrench, CreditCard,
+  Printer, Upload, ShoppingBag, User, LogOut, FileText, QrCode, CreditCard,
   UserPlus, LogIn
 } from 'lucide-react';
 
@@ -33,12 +33,11 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
   const shopLogo = shop?.logo || shop?.logo_url;
 
   const navLinks = [
-    { name: 'Print', path: `/shop/${slug}`, icon: Upload, short: 'Print' },
     { name: 'QR code', path: `/shop/${slug}/qr`, icon: QrCode, short: 'QR' },
-    { name: 'Services', path: `/shop/${slug}/services`, icon: Wrench, short: 'Services' },
     { name: 'Orders', path: `/shop/${slug}/orders`, icon: FileText, short: 'Orders' },
+    { name: 'Print', path: `/shop/${slug}`, icon: Upload, short: 'Print', featured: true },
     { name: 'Shop', path: `/shop/${slug}/products`, icon: ShoppingBag, short: 'Shop' },
-    { name: 'Payments', path: `/shop/${slug}/payments`, icon: CreditCard, short: 'Pay' }
+    { name: 'Pay', path: `/shop/${slug}/payments`, icon: CreditCard, short: 'Pay' }
   ];
 
   const handleAuthClick = (mode = 'login') => {
@@ -195,12 +194,14 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
             <Link
               key={link.name}
               to={link.path}
-              className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl text-[10px] font-bold transition min-w-[48px] ${
+              className={`relative flex flex-col items-center justify-center py-1 px-1 rounded-xl text-[10px] font-bold transition min-w-[48px] ${link.featured ? 'z-10 -mt-5 min-w-[60px]' : ''} ${
                 isActive ? 'text-blue-600' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              <Icon className={`w-5 h-5 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
-              <span className="mt-0.5">{link.short}</span>
+              <span className={link.featured ? `flex h-14 w-14 items-center justify-center rounded-full border-[4px] border-white bg-gradient-to-br from-blue-500 to-indigo-700 text-white shadow-lg ring-2 ring-blue-200 transition-transform duration-300 ${isActive ? 'scale-105 animate-pulse' : 'hover:scale-105'}` : 'flex h-7 items-center justify-center'}>
+                <Icon className={link.featured ? 'h-6 w-6' : `w-5 h-5 ${isActive ? 'text-blue-600' : 'text-slate-400'}`} />
+              </span>
+              <span className={link.featured ? 'mt-0.5 text-blue-700' : 'mt-0.5'}>{link.short}</span>
             </Link>
           );
         })}

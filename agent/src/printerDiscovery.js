@@ -314,7 +314,7 @@ export function normalizePrinterRecord(record = {}) {
     },
     nup: {
       supported: true,
-      options: [1, 2, 3, 4, 6, 8, 9, 16]
+      options: [1, 2, 4, 6, 8, 9, 16]
     }
   };
 
