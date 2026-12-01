@@ -139,10 +139,18 @@ export function getShopPublicPaymentSummary(shopId) {
 class MultiShopPaymentRepository {
   constructor() {
     this.state = loadLocalPaymentsDb();
+    this._generatedWebhookSecrets = new Map();
   }
 
   reloadFromDisk() {
     this.state = loadLocalPaymentsDb();
+  }
+
+  consumeGeneratedWebhookSecret(shopId, mode = 'live') {
+    const key = `${shopId}:${mode}`;
+    const secret = this._generatedWebhookSecrets.get(key);
+    if (secret) this._generatedWebhookSecrets.delete(key);
+    return secret || null;
   }
 
   async initFromDatabase() {
@@ -347,9 +355,16 @@ class MultiShopPaymentRepository {
       if (key_secret !== undefined && String(key_secret).trim() !== '') {
         cfg.test_key_secret_enc = encryptPaymentSecret(String(key_secret).trim());
       }
+      if (cfg.test_key_id && cfg.test_key_secret_enc && !cfg.test_webhook_secret_enc) {
+        const generatedWebhookSecret = randomBytes(32).toString('base64url');
+        cfg.test_webhook_secret_enc = encryptPaymentSecret(generatedWebhookSecret);
+        cfg.test_webhook_status = 'configured';
+        this._generatedWebhookSecrets.set(`${shopId}:test`, generatedWebhookSecret);
+      }
       if (webhook_secret !== undefined && String(webhook_secret).trim() !== '') {
         cfg.test_webhook_secret_enc = encryptPaymentSecret(String(webhook_secret).trim());
         if (!webhook_status) cfg.test_webhook_status = 'configured';
+        this._generatedWebhookSecrets.delete(`${shopId}:test`);
       }
       if (connection_status) cfg.test_connection_status = connection_status;
       else if (credsChanged) cfg.test_connection_status = (cfg.test_key_id && cfg.test_key_secret_enc) ? 'not_tested' : 'not_configured';
@@ -361,9 +376,16 @@ class MultiShopPaymentRepository {
       if (key_secret !== undefined && String(key_secret).trim() !== '') {
         cfg.live_key_secret_enc = encryptPaymentSecret(String(key_secret).trim());
       }
+      if (cfg.live_key_id && cfg.live_key_secret_enc && !cfg.live_webhook_secret_enc) {
+        const generatedWebhookSecret = randomBytes(32).toString('base64url');
+        cfg.live_webhook_secret_enc = encryptPaymentSecret(generatedWebhookSecret);
+        cfg.live_webhook_status = 'configured';
+        this._generatedWebhookSecrets.set(`${shopId}:live`, generatedWebhookSecret);
+      }
       if (webhook_secret !== undefined && String(webhook_secret).trim() !== '') {
         cfg.live_webhook_secret_enc = encryptPaymentSecret(String(webhook_secret).trim());
         if (!webhook_status) cfg.live_webhook_status = 'configured';
+        this._generatedWebhookSecrets.delete(`${shopId}:live`);
       }
       if (connection_status) cfg.live_connection_status = connection_status;
       else if (credsChanged) cfg.live_connection_status = (cfg.live_key_id && cfg.live_key_secret_enc) ? 'not_tested' : 'not_configured';

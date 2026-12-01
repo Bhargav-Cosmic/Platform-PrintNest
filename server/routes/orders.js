@@ -21,6 +21,8 @@ import { findCustomerSession, verifyCustomerSession, verifyShopSession } from '.
 import { prepareProductOrder } from './products.js';
 import { customerOwnsOrder, customerOrderQueryMatches } from '../services/orderAccess.js';
 import { persistOrder } from '../services/orderPersistence.js';
+import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
+import { dispatchMethodBJob } from '../services/printAgentMethod.js';
 
 const router = express.Router();
 
@@ -591,23 +593,9 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
   const shop = await resolveOrderShop(shopId, shopSlug);
   if (!shop) return { errorStatus: 404, errorMessage: 'Shop not found' };
 
-  // Shop availability and trial check
+  // Shop availability check
   if (shop.status === 'suspended') {
     return { errorStatus: 403, errorMessage: 'This shop is currently suspended.' };
-  }
-  if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
-    return { errorStatus: 403, errorMessage: 'This shop free trial has ended. Please subscribe to continue.' };
-  }
-
-  // Monthly order quota enforcement based on subscription plan
-  const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
-  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
-  if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
-    return {
-      errorStatus: 403,
-      errorMessage: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
-    };
   }
 
   const productsInput = body.products || body.product_items || body.items || [];
@@ -672,7 +660,8 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
   };
 }
 
-export async function finalizeCanonicalOrderCreation(ctx, { payment = null, status = 'queued', app = null, emitCreatedEvent = true } = {}) {
+async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaReservationIds, state) {
+  const { payment = null, status = 'queued', app = null, emitCreatedEvent = true } = options;
   const {
     shop, files, hasFiles, hasProducts, catalog, preparedProducts,
     quote, printingCharges, productCharges, appliedCoupon, couponDiscount, authoritativeTotal,
@@ -738,7 +727,6 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
     }
   }
 
-  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
   const primarySettings = promotedFiles[0]?.settings || {};
   const trackingTokenValue = randomBytes(24).toString('hex');
@@ -747,7 +735,10 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
     id: orderId,
     order_number: orderNumber,
     tracking_token: trackingTokenValue,
-    summary: { tracking_token: trackingTokenValue },
+    summary: {
+      tracking_token: trackingTokenValue,
+      subscription_quota_reservations: quotaReservationIds
+    },
     shop_id: shop.id,
     customer_name: finalCustomerName,
     customer_phone: customer_phone || '',
@@ -805,12 +796,24 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
       pricing_snapshot: structuredClone(shop.pricing || {})
     },
     coupon: appliedCoupon ? { ...appliedCoupon, discount_amount: couponDiscount } : null,
+    subscription_quota_reservations: quotaReservationIds,
     payment: payment || { method: 'cash', status: 'pay_at_counter' },
     status,
     created_at: new Date().toISOString()
   };
 
   await persistOrder(newOrder);
+  state.persisted = true;
+  try {
+    await commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+  } catch (error) {
+    console.error('[Orders] Quota reservation remains held after order persistence:', {
+      shopId: shop.id,
+      orderId,
+      reservationIds: quotaReservationIds,
+      error: error.message
+    });
+  }
 
   // Create real notification for customer
   try {
@@ -849,11 +852,48 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
       const payload = createAgentJobPayload(newOrder);
       newOrder.dispatched_to_agent_at = new Date().toISOString();
       await persistOrder(newOrder);
-      io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
+      dispatchMethodBJob(io, shop, payload);
     }
   }
 
   return newOrder;
+}
+
+export async function finalizeCanonicalOrderCreation(ctx, options = {}) {
+  const { shop, quote, files, hasFiles } = ctx;
+  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const quotaReservationIds = await reserveOrderQuota({
+    shop,
+    orderId,
+    quote,
+    files,
+    hasFiles
+  });
+  const state = { persisted: false };
+
+  try {
+    return await createCanonicalOrderWithReservation(
+      ctx,
+      options,
+      orderId,
+      quotaReservationIds,
+      state
+    );
+  } catch (error) {
+    if (!state.persisted && quotaReservationIds.length > 0) {
+      try {
+        await releaseOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+      } catch (releaseError) {
+        console.error('[Orders] Failed to release quota reservations after order creation failed:', {
+          shopId: shop.id,
+          orderId,
+          reservationIds: quotaReservationIds,
+          error: releaseError.message
+        });
+      }
+    }
+    throw error;
+  }
 }
 
 export async function handleCanonicalOrderCreation(req, res) {
@@ -896,7 +936,8 @@ export async function handleCanonicalOrderCreation(req, res) {
     });
   } catch (error) {
     console.error('[Orders] Creation error:', error);
-    return res.status(500).json({ success: false, message: error.message || 'Error creating order.' });
+    return res.status(Number.isInteger(error.statusCode) ? error.statusCode : 500)
+      .json({ success: false, code: error.code, message: error.message || 'Error creating order.' });
   }
 }
 
@@ -937,7 +978,7 @@ router.post('/:id/simulate-payment', async (req, res) => {
   if (io) {
       io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updated));
-    io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updated));
+    dispatchMethodBJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updated));
   }
 
   return res.json({
@@ -967,6 +1008,9 @@ router.get('/customer/:phone', verifyCustomerSession, async (req, res) => {
  */
 router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix: 'order-upload' }), legacyUpload.array('files', 5), async (req, res) => {
   const promotedStorageKeys = [];
+  let quotaReservationIds = [];
+  let createdOrderId = null;
+  let orderPersisted = false;
   try {
     const {
       shop_id,
@@ -1008,22 +1052,6 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
     if (shop.status === 'suspended') {
       removeUploadedFiles(req.files);
       return res.status(403).json({ success: false, message: 'This shop is currently suspended by platform administrator.' });
-    }
-    if (shop.trial_days_left <= 0 && shop.subscription_status !== 'active') {
-      removeUploadedFiles(req.files);
-      return res.status(403).json({ success: false, message: 'This shop free trial has ended. Please ask shop owner to activate subscription.' });
-    }
-
-    // Monthly order quota enforcement based on subscription plan
-    const activePlan = store.subscriptions.find(p => p.name === shop.subscription_plan) || store.subscriptions[0];
-    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const monthlyOrderCount = (store.orders || []).filter(o => o.shop_id === shop.id && o.created_at && new Date(o.created_at).getTime() >= thirtyDaysAgo).length;
-    if (activePlan?.max_orders && monthlyOrderCount >= activePlan.max_orders) {
-      removeUploadedFiles(req.files);
-      return res.status(403).json({
-        success: false,
-        message: `Monthly order capacity reached (${activePlan.max_orders} orders) for the ${activePlan.name} plan. Please upgrade your subscription plan in the shop dashboard.`
-      });
     }
     const availability = getShopAvailability(shop);
     if (!availability.available) {
@@ -1086,13 +1114,23 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       file.malwareScanStatus = scan.status;
     }
 
+    createdOrderId = `ORD-${uuidv4().replaceAll('-', '').toUpperCase()}`;
+    quotaReservationIds = await reserveOrderQuota({
+      shop,
+      orderId: createdOrderId,
+      quote: type === 'print'
+        ? { items: [{ selectedPagesCount: validatedOptions.page_count, copies: validatedOptions.copies }] }
+        : null,
+      hasFiles: type === 'print'
+    });
+
     const acceptedFiles = (req.files || []).map(file => {
       const storageKey = localFileStorage.promoteUpload(file.filename);
       promotedStorageKeys.push(storageKey);
       return { file, storageKey, checksum: localFileStorage.checksumFile(localFileStorage.getPath(storageKey)) };
     });
 
-    const orderId = `ORD-${uuidv4().replaceAll('-', '').toUpperCase()}`;
+    const orderId = createdOrderId;
     const uploadedFiles = acceptedFiles.map(({ file: f, storageKey, checksum }) => ({
       original_name: f.originalname,
       stored_name: f.filename,
@@ -1137,6 +1175,7 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       customer_id: finalCustomerId,
       type,
       files: uploadedFiles,
+      summary: { subscription_quota_reservations: quotaReservationIds },
       print_config: validatedOptions || {},
       pricing_version: shop.pricing_version || 1,
       pricing_snapshot: structuredClone(shop.pricing || {}),
@@ -1145,12 +1184,24 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
         pricing_version: shop.pricing_version || 1,
         pricing_snapshot: structuredClone(shop.pricing || {})
       },
+      subscription_quota_reservations: quotaReservationIds,
       payment: { method: "pending", status: "pending" },
       status: "queued",
       created_at: new Date().toISOString()
     };
 
     await persistOrder(newOrder);
+    orderPersisted = true;
+    try {
+      await commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+    } catch (error) {
+      console.error('[Orders] Quota reservation remains held after legacy order persistence:', {
+        shopId: shop.id,
+        orderId,
+        reservationIds: quotaReservationIds,
+        error: error.message
+      });
+    }
 
     // Create real notification for customer
     try {
@@ -1178,7 +1229,24 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
     for (const key of promotedStorageKeys) {
       try { localFileStorage.deleteObject(key); } catch { /* best effort */ }
     }
-    return res.status(500).json({ success: false, message: error.message });
+    removeUploadedFiles(req.files);
+    if (!orderPersisted && quotaReservationIds.length > 0) {
+      try {
+        await releaseOrderQuota({
+          shopId: req.body.shop_id,
+          reservationIds: quotaReservationIds
+        });
+      } catch (releaseError) {
+        console.error('[Orders] Failed to release quota reservations after legacy order creation failed:', {
+          shopId: req.body.shop_id,
+          orderId: createdOrderId,
+          reservationIds: quotaReservationIds,
+          error: releaseError.message
+        });
+      }
+    }
+    return res.status(Number.isInteger(error.statusCode) ? error.statusCode : 500)
+      .json({ success: false, code: error.code, message: error.message });
   }
 });
 
@@ -1246,7 +1314,7 @@ router.post('/:id/pay', async (req, res) => {
   if (io) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updatedOrder));
     if (updatedOrder.type === 'print' && updatedOrder.payment?.status === 'paid') {
-      io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', createAgentJobPayload(updatedOrder));
+      dispatchMethodBJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updatedOrder));
     }
   }
 
@@ -1282,10 +1350,10 @@ async function findOrderForTracking(identifier) {
   const value = String(identifier || '').trim();
   if (typeof orderRepository.getByTrackingIdentifier === 'function') {
     const found = await orderRepository.getByTrackingIdentifier(value);
-    if (found) return found;
+    if (found) return { ...found, print_agent: found.print_agent || found.summary?.print_agent || null };
   }
   const byId = await orderRepository.getById(value);
-  if (byId) return byId;
+  if (byId) return { ...byId, print_agent: byId.print_agent || byId.summary?.print_agent || null };
   return store.getOrderById(value) || (store.orders || []).find((item) => item.order_number === value) || null;
 }
 
@@ -1324,6 +1392,15 @@ router.get('/:id/public-status', rateLimit({ windowMs: 15 * 60 * 1000, max: 120,
       updated_at: order.updated_at || null,
       shop_name: shop.name,
       payment: { status: paymentStatus, method: paymentMethod },
+      // Tracking is public, so only expose a small, non-sensitive printer
+      // availability hint. Never return internal errors, printer metadata,
+      // customer data, files, or print configuration here.
+      print_agent_status: ['waiting_for_printer', 'downloading', 'validating', 'printing', 'submitted', 'ready', 'completed', 'failed', 'needs_attention'].includes(String(order.print_agent?.status || '').toLowerCase())
+        ? String(order.print_agent.status).toLowerCase()
+        : null,
+      print_wait_reason: order.print_agent?.status === 'waiting_for_printer'
+        ? String(order.print_agent.wait_reason || 'Waiting for a compatible selected printer.').slice(0, 180)
+        : null,
       public_status: true
     }
   });

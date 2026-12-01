@@ -2,7 +2,7 @@ import { IShopRepository } from '../interfaces/IShopRepository.js';
 import { dbClient } from '../../database/dbClient.js';
 
 const VALID_SHOP_COLUMNS = new Set([
-  'id', 'name', 'slug', 'owner_name', 'email', 'phone', 'address', 'city', 'state', 'pincode',
+  'id', 'name', 'slug', 'owner_name', 'email', 'phone', 'whatsapp_number', 'address', 'city', 'state', 'pincode',
   'status', 'pricing_version', 'subscription_plan', 'subscription_status', 'trial_days_left',
   'agent_token', 'agent_status', 'settings', 'pricing', 'services', 'created_at', 'updated_at'
 ]);
@@ -20,14 +20,11 @@ function sanitizeShopPayload(payload) {
 export class PostgresShopRepository extends IShopRepository {
   constructor() {
     super();
-    const dbUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
-    const isPlaceholder = (val) => !val || val.includes('<I_WILL_ADD') || val.includes('[YOUR-');
-    if (!dbUrl || isPlaceholder(dbUrl)) {
+    if (!dbClient.getPool() && !dbClient.getSupabase()) {
       throw new Error(
-        "[Database Configuration Error] DATABASE_MODE='postgres' requires a valid DATABASE_URL or SUPABASE_DB_URL in your .env file. For local testing without PostgreSQL, set DATABASE_MODE=local."
+        "[Database Configuration Error] DATABASE_MODE='postgres' requires a configured PostgreSQL pool or privileged Supabase service client. For local testing without PostgreSQL, set DATABASE_MODE=local."
       );
     }
-    this.dbUrl = dbUrl;
   }
 
   async getById(id) {

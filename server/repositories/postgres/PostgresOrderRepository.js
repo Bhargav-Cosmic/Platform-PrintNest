@@ -21,14 +21,11 @@ function sanitizeOrderPayload(payload) {
 export class PostgresOrderRepository extends IOrderRepository {
   constructor() {
     super();
-    const dbUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
-    const isPlaceholder = (val) => !val || val.includes('<I_WILL_ADD') || val.includes('[YOUR-');
-    if (!dbUrl || isPlaceholder(dbUrl)) {
+    if (!dbClient.getPool() && !dbClient.getSupabase()) {
       throw new Error(
-        "[Database Configuration Error] DATABASE_MODE='postgres' requires a valid DATABASE_URL or SUPABASE_DB_URL in your .env file. For local testing without PostgreSQL, set DATABASE_MODE=local."
+        "[Database Configuration Error] DATABASE_MODE='postgres' requires a configured PostgreSQL pool or privileged Supabase service client. For local testing without PostgreSQL, set DATABASE_MODE=local."
       );
     }
-    this.dbUrl = dbUrl;
   }
 
   async getById(id) {
@@ -40,6 +37,22 @@ export class PostgresOrderRepository extends IOrderRepository {
     }
     const pool = dbClient.getPool();
     const res = await pool.query('SELECT * FROM orders WHERE id = $1', [id]);
+    return res.rows[0] || null;
+  }
+
+  async getByTrackingIdentifier(identifier) {
+    const value = String(identifier || '').trim();
+    const sb = dbClient.supabaseClient;
+    if (sb) {
+      const byId = await sb.from('orders').select('*').eq('id', value).maybeSingle();
+      if (byId.error) throw new Error(`[PostgresOrderRepository] order lookup failed: ${byId.error.message}`);
+      if (byId.data) return byId.data;
+      const byNumber = await sb.from('orders').select('*').eq('order_number', value).maybeSingle();
+      if (byNumber.error) throw new Error(`[PostgresOrderRepository] order lookup failed: ${byNumber.error.message}`);
+      return byNumber.data || null;
+    }
+    const pool = dbClient.getPool();
+    const res = await pool.query('SELECT * FROM orders WHERE id = $1 OR order_number = $1 LIMIT 1', [value]);
     return res.rows[0] || null;
   }
 

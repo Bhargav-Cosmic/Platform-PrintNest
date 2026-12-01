@@ -4,6 +4,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { store } from '../data/store.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { paymentRepository, sanitizePaymentConfigForAdmin } from '../services/payments/paymentRepository.js';
+import { shopRepository } from '../repositories/index.js';
+import { subscriptionService } from '../services/subscriptions/index.js';
+import { ensureSubscription } from '../services/subscriptions/orderQuota.js';
+import { createSubscriptionSchemaError, isSubscriptionSchemaMissing, subscriptionUnavailableDetails } from '../services/subscriptions/errors.js';
 import {
   requirePlatformAdmin,
   activeSuperAdminSessions,
@@ -15,6 +19,37 @@ import {
 
 const router = express.Router();
 router.use(requirePlatformAdmin);
+
+export { isSubscriptionSchemaMissing };
+
+export async function loadPlatformSubscriptionOverview(shops, service) {
+  try {
+    const [subscriptions, plans] = await Promise.all([
+      Promise.all(shops.map(shop => ensureSubscription(shop, service))),
+      service.listPlans()
+    ]);
+    return { subscriptions, plans, schemaReady: true };
+  } catch (error) {
+    if (!isSubscriptionSchemaMissing(error)) throw error;
+    throw createSubscriptionSchemaError(error);
+  }
+}
+
+async function verifySubscriptionSchema() {
+  const shops = store.getAllShops();
+  const checks = [subscriptionService.listPlans()];
+  if (shops[0]) checks.push(subscriptionService.getSubscription(shops[0].id));
+  await Promise.all(checks);
+}
+
+function subscriptionUnavailableResponse(res, error) {
+  const details = subscriptionUnavailableDetails(error);
+  return res.status(503).json({
+    success: false,
+    code: details.code,
+    message: details.message
+  });
+}
 
 export function serializePlatformShop(shop) {
   const safeShop = { ...shop };
@@ -79,8 +114,21 @@ router.post('/logout', (req, res) => {
 /**
  * Super Admin Overview Metrics
  */
-router.get('/overview', (req, res) => {
+router.get('/overview', async (req, res) => {
   const shops = store.getAllShops();
+  let subscriptionOverview;
+  try {
+    subscriptionOverview = await loadPlatformSubscriptionOverview(
+      shops,
+      subscriptionService
+    );
+  } catch (error) {
+    return subscriptionUnavailableResponse(res, error);
+  }
+  const { subscriptions, plans } = subscriptionOverview;
+  const subscriptionByShopId = new Map(
+    shops.map((shop, index) => [shop.id, subscriptions[index]])
+  );
   const totalOrders = store.orders.length;
   const activeShops = shops.filter(s => s.status === 'active').length;
   const suspendedShops = shops.filter(s => s.status === 'suspended').length;
@@ -89,8 +137,8 @@ router.get('/overview', (req, res) => {
   const totalPlatformVolume = store.orders
     .filter(o => o.payment && (o.payment.status === 'paid' || o.payment.status === 'pay_at_counter'))
     .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
-  const activeSubscriptions = shops.filter(s => s.subscription_status === 'active').length;
-  const trialShops = shops.filter(s => s.subscription_status === 'trial').length;
+  const activeSubscriptions = subscriptions.filter(subscription => subscription?.status === 'ACTIVE').length;
+  const trialShops = subscriptions.filter(subscription => subscription?.status === 'TRIALING').length;
 
   return res.json({
     success: true,
@@ -105,7 +153,7 @@ router.get('/overview', (req, res) => {
         active_subscriptions: activeSubscriptions,
         trial_shops: trialShops
       },
-      subscription_plans: store.subscriptions,
+      subscription_plans: plans,
       shops: shops.map(s => {
         const shopOrders = store.orders.filter(o => o.shop_id === s.id);
         const revenue = shopOrders
@@ -114,6 +162,12 @@ router.get('/overview', (req, res) => {
         const counterDue = shopOrders
           .filter(o => o.payment?.status === 'pay_at_counter')
           .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
+        const subscription = subscriptionByShopId.get(s.id);
+        const trialDaysLeft = subscription?.status === 'TRIALING'
+          ? (subscription.trialEndsAt
+            ? Math.max(0, Math.ceil((new Date(subscription.trialEndsAt).getTime() - Date.now()) / 86400000))
+            : Math.max(0, Number(s.trial_days_left) || 0))
+          : 0;
 
         return {
           id: s.id,
@@ -126,10 +180,10 @@ router.get('/overview', (req, res) => {
           address: s.address || '',
           upi_id: s.upi_id || '',
           accepting_orders: s.accepting_orders !== false,
-          plan: s.subscription_plan || 'Starter',
+          plan: subscription?.planName || s.subscription_plan || 'Starter',
           status: s.status || 'active',
-          subscription_status: s.subscription_status || 'trial',
-          trial_days_left: s.trial_days_left ?? 3,
+          subscription_status: (subscription?.status || s.subscription_status || 'trial').toLowerCase(),
+          trial_days_left: trialDaysLeft,
           agent_connected: Boolean(s.agent_status?.connected),
           agent_version: s.agent_status?.version || 'N/A',
           printers_count: s.agent_status?.detected_printers?.length || 0,
@@ -199,11 +253,16 @@ router.patch('/shops/:id', (req, res) => {
 /**
  * Extend or Set Shop Free Trial
  */
-router.patch('/shops/:id/trial', (req, res) => {
+router.patch('/shops/:id/trial', async (req, res) => {
   const { id } = req.params;
   const { trial_days_left, add_days, subscription_status } = req.body;
   const shop = store.getShopById(id);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  try {
+    await verifySubscriptionSchema();
+  } catch (error) {
+    return subscriptionUnavailableResponse(res, error);
+  }
 
   const updates = {};
   if (typeof add_days === 'number' && Number.isFinite(add_days) && add_days > 0) {
@@ -229,47 +288,79 @@ router.patch('/shops/:id/trial', (req, res) => {
 /**
  * Upgrade or Change Shop Subscription Plan
  */
-router.patch('/shops/:id/plan', (req, res) => {
+router.patch('/shops/:id/plan', async (req, res) => {
   const { id } = req.params;
-  const { plan } = req.body;
-
-  const validPlans = ['Starter', 'Growth', 'Professional', 'Business'];
-  if (!validPlans.includes(plan)) {
+  const { plan, reason } = req.body;
+  if (typeof reason !== 'string' || reason.trim().length < 8) {
+    return res.status(400).json({ success: false, message: 'Provide an audit reason of at least 8 characters.' });
+  }
+  let selectedPlan;
+  let shop;
+  try {
+    selectedPlan = await subscriptionService.getPlan(plan);
+    shop = await shopRepository.getById(id);
+  } catch (error) {
+    if (isSubscriptionSchemaMissing(error)) return subscriptionUnavailableResponse(res, error);
+    return res.status(503).json({ success: false, message: error.message || 'Subscription plan lookup failed.' });
+  }
+  if (!selectedPlan || selectedPlan.isActive === false) {
     return res.status(400).json({ success: false, message: 'Invalid plan selected' });
   }
-
-  const shop = store.getShopById(id);
   if (!shop) {
     return res.status(404).json({ success: false, message: 'Shop not found' });
   }
 
-  const selectedPlan = store.subscriptions.find(p => p.name === plan) || store.subscriptions[0];
+  let subscription;
+  try {
+    subscription = await subscriptionService.setPlan({
+      shopId: id,
+      planName: selectedPlan.name,
+      reason,
+      actorId: (process.env.SUPER_ADMIN_EMAIL || 'platform_super_admin').trim()
+    });
+  } catch (error) {
+    const statusCode = error.code === 'SHOP_NOT_FOUND' ? 404
+      : error.code === 'SUBSCRIPTION_PLAN_NOT_FOUND' ? 400
+        : error.code === 'SUBSCRIPTION_OVERRIDE_INVALID' ? 400
+          : 503;
+    return res.status(statusCode)
+      .json({ success: false, code: error.code, message: error.message });
+  }
   const updates = {
-    subscription_plan: plan,
+    subscription_plan: subscription.planName,
     subscription_status: 'active',
-    trial_days_left: Math.max(30, shop.trial_days_left || 0)
+    trial_days_left: 0,
+    updated_at: subscription.updatedAt
   };
 
   // Clamp selected printers if the downgraded plan allows fewer machines
   const currentPrinters = shop.agent_status?.selected_printers || [];
-  if (currentPrinters.length > selectedPlan.max_printers) {
+  if (selectedPlan.maxPrinters !== null && currentPrinters.length > selectedPlan.maxPrinters) {
     updates.agent_status = {
       ...shop.agent_status,
-      selected_printers: currentPrinters.slice(0, selectedPlan.max_printers)
+      selected_printers: currentPrinters.slice(0, selectedPlan.maxPrinters)
     };
   }
 
-  const updated = store.updateShop(id, updates);
+  let updated;
+  try {
+    updated = await shopRepository.update(id, updates);
+  } catch (error) {
+    return res.status(503).json({ success: false, message: error.message || 'Shop subscription could not be refreshed.' });
+  }
+  if (!updated) return res.status(404).json({ success: false, message: 'Shop not found' });
   emitShopUpdate(req, updated);
 
   return res.json({
     success: true,
     data: {
       id: updated.id,
-      subscription_plan: updated.subscription_plan,
+      subscription_plan: subscription.planName,
       subscription_status: updated.subscription_status,
       trial_days_left: updated.trial_days_left,
-      printer_limit: selectedPlan.max_printers
+      printer_limit: selectedPlan.maxPrinters,
+      period_ends_at: subscription.periodEndsAt,
+      audit_reason: reason.trim()
     }
   });
 });
@@ -292,10 +383,15 @@ router.delete('/shops/:id', (req, res) => {
 /**
  * Create New Shop from SuperAdmin
  */
-router.post('/shops', (req, res) => {
+router.post('/shops', async (req, res) => {
   const { name, owner_name, email, phone, city, address, plan = 'Starter' } = req.body;
   if (!name?.trim() || !owner_name?.trim()) {
     return res.status(400).json({ success: false, message: 'Shop name and owner name are required.' });
+  }
+  try {
+    await verifySubscriptionSchema();
+  } catch (error) {
+    return subscriptionUnavailableResponse(res, error);
   }
 
   const validPlans = ['Starter', 'Growth', 'Professional', 'Business'];
@@ -367,7 +463,15 @@ router.get('/shops/:id/dashboard', (req, res) => {
  * Super Admin Multi-Shop Payments, Gateway Statuses & Commission Reporting
  * Strictly zero secret visibility across all shops.
  */
-router.get('/payments/overview', (req, res) => {
+router.get('/payments/overview', async (req, res) => {
+  let subscriptionSchemaReady = true;
+  try {
+    await verifySubscriptionSchema();
+  } catch (error) {
+    if (!isSubscriptionSchemaMissing(error)) throw error;
+    subscriptionSchemaReady = false;
+  }
+
   const shops = store.getAllShops();
   const allTxs = paymentRepository.getAllTransactions();
   const allRefunds = paymentRepository.getAllRefunds();
@@ -451,6 +555,10 @@ router.get('/payments/overview', (req, res) => {
         connected_shops_count: shopReports.filter(s => s.connected).length,
         total_shops_count: shops.length
       },
+      subscription_schema_ready: subscriptionSchemaReady,
+      subscription_schema_warning: subscriptionSchemaReady
+        ? null
+        : 'Subscription database tables are not installed. Existing shops and orders are shown, but plan changes and subscription controls are disabled until the migration history is reconciled and subscription migrations are safely applied.',
       shops: shopReports,
       recent_transactions: safeTransactions,
       audit_logs: allAudits

@@ -6,6 +6,7 @@ import { store, defaultStationeryProducts } from '../data/store.js';
 import { verifyShopSession } from './auth.js';
 import { persistOrder } from '../services/orderPersistence.js';
 import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
+import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
 import { 
   validateImageBuffer, 
   saveProductImage, 
@@ -244,6 +245,17 @@ router.post('/shop/:slug/order', async (req, res) => {
 
   const { orderItems, totalAmount } = prepared;
 
+  const isCash = ['cash', 'counter', 'pay_at_counter'].includes(String(payment_method).toLowerCase());
+  const paymentStatus = isCash ? 'pay_at_counter' : 'pending';
+  const orderId = `ORD-ST-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  let quotaReservationIds;
+  try {
+    quotaReservationIds = await reserveOrderQuota({ shop, orderId });
+  } catch (error) {
+    return res.status(Number.isInteger(error.statusCode) ? error.statusCode : 500)
+      .json({ success: false, code: error.code, message: error.message });
+  }
+
   // Atomically update inventory
   for (const update of prepared.inventoryUpdates) {
     const product = catalog.find(item => item.id === update.id);
@@ -258,10 +270,6 @@ router.post('/shop/:slug/order', async (req, res) => {
   store.persistShops();
   void store.syncProductsToDb(shop.id, catalog);
 
-  const isCash = ['cash', 'counter', 'pay_at_counter'].includes(String(payment_method).toLowerCase());
-  const paymentStatus = isCash ? 'pay_at_counter' : 'pending';
-
-  const orderId = `ORD-ST-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
 
   const newOrder = {
@@ -272,6 +280,7 @@ router.post('/shop/:slug/order', async (req, res) => {
     customer_phone: customer_phone || '',
     customer_email: customer_email || '',
     customer_id: customer_id || null,
+    summary: { subscription_quota_reservations: quotaReservationIds },
     type: 'product_pickup',
     items: orderItems,
     notes: notes || '',
@@ -286,6 +295,7 @@ router.post('/shop/:slug/order', async (req, res) => {
       method: isCash ? 'cash' : 'upi',
       status: paymentStatus
     },
+    subscription_quota_reservations: quotaReservationIds,
     status: 'queued',
     created_at: new Date().toISOString()
   };
@@ -293,8 +303,28 @@ router.post('/shop/:slug/order', async (req, res) => {
   try {
     await persistOrder(newOrder);
   } catch (error) {
+    try {
+      await releaseOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+    } catch (releaseError) {
+      console.error('[Products] Failed to release quota reservations after persistence failure:', {
+        shopId: shop.id,
+        orderId,
+        reservationIds: quotaReservationIds,
+        error: releaseError.message
+      });
+    }
     console.error('[Products] Order persistence failed:', error);
     return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' });
+  }
+  try {
+    await commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+  } catch (error) {
+    console.error('[Products] Quota reservation remains held after order persistence:', {
+      shopId: shop.id,
+      orderId,
+      reservationIds: quotaReservationIds,
+      error: error.message
+    });
   }
 
   // Notify merchant in real-time

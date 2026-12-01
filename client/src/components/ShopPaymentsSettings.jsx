@@ -29,8 +29,9 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
 
-  // Live Mode only — simple single merchant setup
+  const [mode, setMode] = useState('test');
   const [keyId, setKeyId] = useState('');
   const [keySecret, setKeySecret] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
@@ -63,9 +64,11 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
       setAuthExpired(false);
       const data = json.data;
       setState(data);
-      setKeyId(data.config?.live?.key_id || '');
+      const currentMode = data.config?.active_mode === 'live' ? 'live' : 'test';
+      setMode(currentMode);
+      setKeyId(data.config?.[currentMode]?.key_id || '');
       setKeySecret('');
-      setWebhookSecret('');
+      setWebhookSecret(data.generated_webhook_secret || '');
       setPayOnlineEnabled(Boolean(data.config?.pay_online_enabled));
       setPayAtCounterEnabled(data.config?.pay_at_counter_enabled !== false);
       setError('');
@@ -85,6 +88,15 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
     : `${CANONICAL_WEBHOOK_ORIGIN}/api/webhooks/razorpay/your-shop-id`;
   const webhookUrl = state?.webhook_url || state?.config?.webhook_url || fallbackWebhookUrl;
 
+  const handleModeChange = (nextMode) => {
+    setMode(nextMode);
+    setKeyId(state?.config?.[nextMode]?.key_id || '');
+    setKeySecret('');
+    setWebhookSecret(nextMode === (state?.config?.active_mode || 'test') ? (state?.generated_webhook_secret || '') : '');
+    setError('');
+    setNotice('');
+  };
+
   const handleSaveConfig = async (overrides = {}) => {
     try {
       setSaving(true);
@@ -98,8 +110,8 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           shop_id: shopId,
-          active_mode: 'live',
-          mode: 'live',
+          active_mode: mode,
+          mode,
           key_id: keyId.trim(),
           key_secret: keySecret.trim() || undefined,
           webhook_secret: webhookSecret.trim() || undefined,
@@ -132,7 +144,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           shop_id: shopId,
-          mode: 'live',
+          mode,
           key_id: keyId.trim(),
           key_secret: keySecret.trim() || undefined,
           webhook_secret: webhookSecret.trim() || undefined
@@ -145,7 +157,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
       }
       const result = json.data;
       if (result.connected) {
-        setNotice(result.message || 'Razorpay Live credentials verified!');
+        setNotice(result.message || `Razorpay ${mode.toUpperCase()} credentials verified!`);
       } else {
         setError(result.message || 'Razorpay rejected these credentials.');
       }
@@ -167,7 +179,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
       const res = await fetch('/api/payments/admin/disconnect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ shop_id: shopId, mode: 'live' })
+        body: JSON.stringify({ shop_id: shopId, mode })
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || 'Failed to disconnect.');
@@ -187,6 +199,15 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
       await navigator.clipboard.writeText(webhookUrl);
       setCopiedWebhook(true);
       setTimeout(() => setCopiedWebhook(false), 2000);
+    } catch (_) {}
+  };
+
+  const handleCopyWebhookSecret = async () => {
+    if (!webhookSecret) return;
+    try {
+      await navigator.clipboard.writeText(webhookSecret);
+      setCopiedWebhookSecret(true);
+      setTimeout(() => setCopiedWebhookSecret(false), 2000);
     } catch (_) {}
   };
 
@@ -228,10 +249,10 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
   }
 
   const cfg = state?.config || {};
-  const liveInfo = cfg.live || {};
+  const modeInfo = cfg[mode] || {};
   const summary = state?.summary || {};
-  const statusBadge = STATUS_BADGES[liveInfo.connection_status] || STATUS_BADGES.not_configured;
-  const isConnected = liveInfo.connection_status === 'connected';
+  const statusBadge = STATUS_BADGES[modeInfo.connection_status] || STATUS_BADGES.not_configured;
+  const isConnected = modeInfo.connection_status === 'connected';
 
   const filteredTxs = (state?.transactions || []).filter(tx => {
     if (txFilter === 'all') return true;
@@ -301,13 +322,20 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
         )}
       </div>
 
-      {/* Single Simple Razorpay Live Setup Card (Larger Clear Text) */}
+      {/* Razorpay mode and merchant key setup */}
       <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="text-base font-black text-slate-900">How to Connect Your Razorpay Account</h4>
-            <p className="text-sm text-slate-500">Follow these 4 easy steps once to receive UPI, Card, and NetBanking payments.</p>
+            <p className="text-sm text-slate-500">Verify test credentials first. Use live credentials only when you are ready to accept real payments.</p>
           </div>
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+            Payment mode
+            <select value={mode} onChange={(e) => handleModeChange(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold">
+              <option value="test">Test / Sandbox</option>
+              <option value="live">Live</option>
+            </select>
+          </label>
           <a
             href="https://dashboard.razorpay.com/app/website-app-settings/api-keys"
             target="_blank"
@@ -325,11 +353,11 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
           </div>
           <div className="flex items-start gap-3">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">2</span>
-            <p><strong className="text-slate-900">Create Live API Keys:</strong> In Razorpay Dashboard (top bar = <strong className="text-slate-900">Live Mode</strong>), open <strong className="text-slate-900">Account &amp; Settings → API Keys → Generate Key</strong>. Copy <strong className="text-slate-900">Key ID</strong> (<code className="font-mono bg-white px-1.5 py-0.5 rounded border">rzp_live_...</code>) and <strong className="text-slate-900">Key Secret</strong> into the boxes below.</p>
+            <p><strong className="text-slate-900">Create {mode === 'live' ? 'Live' : 'Test'} API Keys:</strong> In Razorpay Dashboard, choose {mode === 'live' ? 'Live' : 'Test'} mode, then open <strong className="text-slate-900">Account &amp; Settings → API Keys → Generate Key</strong>. Copy the <strong className="text-slate-900">Key ID</strong> (<code className="font-mono bg-white px-1.5 py-0.5 rounded border">rzp_{mode}_...</code>) and Key Secret into the boxes below.</p>
           </div>
           <div className="flex items-start gap-3">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">3</span>
-            <p><strong className="text-slate-900">Add Webhook &amp; Choose Webhook Secret:</strong> Go to <strong className="text-slate-900">Account &amp; Settings → Webhooks → + Add New Webhook</strong>. Copy <strong className="text-slate-900">Your Shop Webhook URL</strong> below into Razorpay&apos;s <strong className="text-slate-900">Webhook URL</strong> box, type any secret password of your choice in Razorpay&apos;s <strong className="text-slate-900">Secret</strong> box (and enter that same password in <strong className="text-slate-900">Webhook Secret</strong> below), and tick <code className="font-mono bg-white px-1.5 py-0.5 rounded border">payment.captured</code> + <code className="font-mono bg-white px-1.5 py-0.5 rounded border">order.paid</code>.</p>
+            <p><strong className="text-slate-900">Add Webhook:</strong> Go to <strong className="text-slate-900">Account &amp; Settings → Webhooks → + Add New Webhook</strong>. Paste <strong className="text-slate-900">Your Shop Webhook URL</strong> below, copy the server-generated <strong className="text-slate-900">Webhook Secret</strong> into Razorpay&apos;s Secret box, and enable <code className="font-mono bg-white px-1.5 py-0.5 rounded border">payment.captured</code>, <code className="font-mono bg-white px-1.5 py-0.5 rounded border">payment.failed</code> and <code className="font-mono bg-white px-1.5 py-0.5 rounded border">order.paid</code>. Automatic webhook registration is unavailable through this direct merchant setup.</p>
           </div>
           <div className="flex items-start gap-3">
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">4</span>
@@ -339,10 +367,10 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
 
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block sm:col-span-2">
-            <span className="mb-1.5 block text-sm font-bold text-slate-800">Razorpay Live Key ID (<code className="font-mono">rzp_live_...</code>)</span>
+            <span className="mb-1.5 block text-sm font-bold text-slate-800">Razorpay {mode === 'live' ? 'Live' : 'Test'} Key ID (<code className="font-mono">rzp_{mode}_...</code>)</span>
             <input
               type="text"
-              placeholder="rzp_live_xxxxxxxxxxxxxx"
+              placeholder={`rzp_${mode}_xxxxxxxxxxxxxx`}
               value={keyId}
               onChange={e => setKeyId(e.target.value)}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
@@ -352,14 +380,14 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
           <label className="block">
             <span className="mb-1.5 flex items-center justify-between text-sm font-bold text-slate-800">
               <span>Razorpay Key Secret</span>
-              {liveInfo.has_key_secret && (
+              {modeInfo.has_key_secret && (
                 <span className="text-xs font-semibold text-emerald-700">Encrypted & saved</span>
               )}
             </span>
             <div className="relative">
               <input
                 type={showKeySecret ? 'text' : 'password'}
-                placeholder={liveInfo.has_key_secret ? '•••••••••••• (leave blank to keep)' : 'Paste Key Secret from Razorpay'}
+                placeholder={modeInfo.has_key_secret ? '•••••••••••• (leave blank to keep)' : 'Paste Key Secret from Razorpay'}
                 value={keySecret}
                 onChange={e => setKeySecret(e.target.value)}
                 autoComplete="new-password"
@@ -379,17 +407,17 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
 
           <label className="block">
             <span className="mb-1.5 flex items-center justify-between text-sm font-bold text-slate-800">
-              <span>Webhook Secret (Password You Create)</span>
-              {liveInfo.has_webhook_secret && (
+              <span>Server-Generated Webhook Secret</span>
+              {modeInfo.has_webhook_secret && (
                 <span className="text-xs font-semibold text-emerald-700">
-                  {liveInfo.webhook_status === 'verified' ? 'Verified' : 'Saved'}
+                  {modeInfo.webhook_status === 'verified' ? 'Verified' : 'Saved'}
                 </span>
               )}
             </span>
             <div className="relative">
               <input
                 type={showWebhookSecret ? 'text' : 'password'}
-                placeholder={liveInfo.has_webhook_secret ? '•••••••••••• (leave blank to keep)' : 'Same secret typed in Razorpay Webhook'}
+                placeholder={modeInfo.has_webhook_secret ? '•••••••••••• (hidden after saving)' : `Generated when ${mode === 'live' ? 'Live' : 'Test'} API keys are saved`}
                 value={webhookSecret}
                 onChange={e => setWebhookSecret(e.target.value)}
                 autoComplete="new-password"
@@ -403,6 +431,16 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
               >
                 {showWebhookSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
+              {webhookSecret && (
+                <button
+                  type="button"
+                  onClick={handleCopyWebhookSecret}
+                  className="absolute right-10 top-2.5 px-1.5 py-1 rounded-md text-slate-500 hover:text-blue-700"
+                  aria-label="Copy generated webhook secret"
+                >
+                  {copiedWebhookSecret ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                </button>
+              )}
             </div>
             <span className="block text-xs text-slate-500 mt-1">Any strong secret string — must match the Secret box inside Razorpay Webhook.</span>
           </label>
@@ -461,7 +499,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
             {saving ? 'Saving…' : 'Save Settings'}
           </button>
 
-          {(liveInfo.key_id || liveInfo.has_key_secret) && (
+          {(modeInfo.key_id || modeInfo.has_key_secret) && (
             <button
               type="button"
               disabled={disconnecting}

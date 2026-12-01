@@ -92,11 +92,16 @@ export default function SuperAdmin() {
   };
 
   const handlePlanChange = async (shopId, newPlan) => {
+    const reason = window.prompt('Enter the reason for this manual subscription override (at least 8 characters):');
+    if (!reason || reason.trim().length < 8) {
+      showToast('A reason of at least 8 characters is required.', 'error');
+      return;
+    }
     try {
       const res = await fetch(`/api/super-admin/shops/${shopId}/plan`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ plan: newPlan })
+        body: JSON.stringify({ plan: newPlan, reason: reason.trim() })
       });
       const json = await res.json();
       if (res.ok && json.success) {
@@ -184,6 +189,10 @@ export default function SuperAdmin() {
 
   const handleCreateShop = async (e) => {
     e.preventDefault();
+    if (data?.subscription_schema_ready === false) {
+      showToast('Apply the subscription database migrations before creating shops.', 'error');
+      return;
+    }
     setCreating(true);
     try {
       const res = await fetch('/api/super-admin/shops', {
@@ -263,7 +272,7 @@ export default function SuperAdmin() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button onClick={() => setShowCreateShopModal(true)} className="h-9 px-3 sm:px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm">
+            <button onClick={() => setShowCreateShopModal(true)} disabled={data?.subscription_schema_ready === false} title={data?.subscription_schema_ready === false ? 'Apply subscription database migrations before creating shops.' : undefined} className="h-9 px-3 sm:px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50">
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden xs:inline">Add</span> Shop
             </button>
@@ -294,6 +303,11 @@ export default function SuperAdmin() {
       <div className="max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6">
         {loadError && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 font-medium">{loadError}</div>
+        )}
+        {data?.subscription_schema_warning && (
+          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 font-medium">
+            {data.subscription_schema_warning}
+          </div>
         )}
 
         {/* ─── Metric Cards (2-col on mobile, 4-col on desktop) ─── */}
@@ -620,6 +634,8 @@ export default function SuperAdmin() {
                           <select
                             value={shop.plan}
                             onChange={(e) => handlePlanChange(shop.id, e.target.value)}
+                            disabled={data?.subscription_schema_ready === false}
+                            title={data?.subscription_schema_ready === false ? 'Apply subscription database migrations to enable plan changes.' : undefined}
                             className="w-full h-9 px-3 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:border-indigo-400 focus:outline-none"
                           >
                             <option value="Starter">Starter (₹99/mo)</option>
@@ -634,7 +650,7 @@ export default function SuperAdmin() {
                           <label className="block text-[11px] font-semibold text-slate-500 mb-1">Trial Extension</label>
                           <div className="flex gap-1.5">
                             {[3, 7, 14, 30].map(d => (
-                              <button key={d} onClick={() => handleExtendTrial(shop.id, d)} className="flex-1 h-9 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 transition">
+                              <button key={d} onClick={() => handleExtendTrial(shop.id, d)} disabled={data?.subscription_schema_ready === false} title={data?.subscription_schema_ready === false ? 'Apply subscription database migrations to enable trial changes.' : undefined} className="flex-1 h-9 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 transition disabled:cursor-not-allowed disabled:opacity-50">
                                 +{d}d
                               </button>
                             ))}

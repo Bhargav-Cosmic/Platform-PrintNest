@@ -16,6 +16,7 @@ export default function OrderTracker() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const [order, setOrder] = useState(null);
+  const [publicStatusOnly, setPublicStatusOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [accessState, setAccessState] = useState('ok'); // 'ok' | 'auth_required' | 'not_found' | 'unavailable'
   const [retryVersion, setRetryVersion] = useState(0);
@@ -115,11 +116,6 @@ export default function OrderTracker() {
 
     async function fetchOrder() {
       try {
-        if (!customerToken && !trackingToken) {
-          setAccessState('auth_required');
-          setLoading(false);
-          return;
-        }
         setLoading(prev => (!order ? true : prev));
         const headers = {};
         if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
@@ -128,8 +124,13 @@ export default function OrderTracker() {
         if (trackingToken) params.set('token', trackingToken);
         if (shopSlug) params.set('shopSlug', shopSlug);
         const queryStr = params.toString();
-        const trackUrl = `/api/orders/${encodeURIComponent(orderId)}/track${queryStr ? `?${queryStr}` : ''}`;
-        const res = await fetch(trackUrl, { headers, cache: 'no-store' });
+        const trackUrl = customerToken || trackingToken
+          ? `/api/orders/${encodeURIComponent(orderId)}/track${queryStr ? `?${queryStr}` : ''}`
+          : `/api/orders/${encodeURIComponent(orderId)}/public-status?shopSlug=${encodeURIComponent(shopSlug || '')}`;
+        let res = await fetch(trackUrl, { headers, cache: 'no-store' });
+        if ((res.status === 401 || res.status === 403) && (customerToken || trackingToken)) {
+          res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/public-status?shopSlug=${encodeURIComponent(shopSlug || '')}`, { cache: 'no-store' });
+        }
         if (res.status === 404) {
           setOrder(null);
           setAccessState('not_found');
@@ -148,6 +149,7 @@ export default function OrderTracker() {
         const data = await res.json();
         if (data.success && data.data) {
           setAccessState('ok');
+          setPublicStatusOnly(Boolean(data.data.public_status));
           setOrder(data.data);
           if (data.data.status === 'ready' || data.data.status === 'completed') {
             confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
@@ -181,9 +183,7 @@ export default function OrderTracker() {
       }
     });
 
-    const pollInterval = (customerToken || trackingToken)
-      ? setInterval(fetchOrder, 5000)
-      : null;
+    const pollInterval = setInterval(fetchOrder, 10000);
 
     return () => {
       if (pollInterval) clearInterval(pollInterval);
@@ -319,6 +319,9 @@ export default function OrderTracker() {
   };
 
   const currentIdx = getCurrentStepIndex();
+  const waitingForPrinter = order.print_agent_status === 'waiting_for_printer'
+    || order.print_agent?.status === 'waiting_for_printer';
+  const printerWaitReason = order.print_wait_reason || order.print_agent?.wait_reason;
 
   return (
     <div className="customer-page pn-canvas min-h-screen flex flex-col text-slate-900 pb-24">
@@ -345,7 +348,9 @@ export default function OrderTracker() {
             ) : order.status === 'printing' ? (
               <Printer className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : !isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' ? (
-              <Zap className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
+              waitingForPrinter
+                ? <AlertCircle className="w-9 h-9 text-amber-600 relative z-10" />
+                : <Zap className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : (
               <Clock className="w-9 h-9 text-amber-500 animate-pulse relative z-10" />
             )}
@@ -360,6 +365,8 @@ export default function OrderTracker() {
               ? 'Awaiting Online Payment'
               : isWaitingCash
               ? 'Awaiting Cash at Counter'
+              : waitingForPrinter
+              ? 'Waiting for a Printer'
               : 'In Print Queue'}
           </h2>
           <p className="text-xs text-slate-600 mt-1 font-medium">
@@ -368,11 +375,27 @@ export default function OrderTracker() {
               : order.status === 'printing'
               ? `Printing your document on ${order.shop_name} hardware right now.`
               : isAwaitingOnlinePay
-              ? `Complete online payment for ₹${order.pricing_breakdown?.total_amount} to start automatic printing.`
+              ? (publicStatusOnly ? 'Online payment is still awaiting confirmation.' : `Complete online payment for ₹${order.pricing_breakdown?.total_amount} to start automatic printing.`)
               : isWaitingCash
-              ? `Pay ₹${order.pricing_breakdown?.total_amount} at ${order.shop_name} desk to start automatic printing.`
+              ? (publicStatusOnly ? `Cash payment is pending at ${order.shop_name}.` : `Pay ₹${order.pricing_breakdown?.total_amount} at ${order.shop_name} desk to start automatic printing.`)
+              : waitingForPrinter
+              ? 'Your order is safe in the queue. The shop needs to select or free a compatible printer.'
               : 'Accepted and queued — sending straight to the desktop print agent.'}
           </p>
+
+          {waitingForPrinter && (
+            <div role="status" className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-left">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="text-xs font-extrabold text-amber-900">Waiting for a compatible printer</p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800">
+                    {printerWaitReason || 'The shop has no selected online device for this print service yet.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Animated Stepper Progress */}
           <div className="mt-7 pt-6 border-t border-slate-100 space-y-4 text-left">
@@ -399,7 +422,11 @@ export default function OrderTracker() {
                     <h4 className={`text-xs font-bold transition-colors ${isPast ? 'text-emerald-800' : isCurrent ? 'text-blue-700' : 'text-slate-500'}`}>
                       {st.label}
                     </h4>
-                    <p className="text-[11px] text-slate-600">{st.desc}</p>
+                    <p className="text-[11px] text-slate-600">
+                      {st.key === 'queued' && waitingForPrinter
+                        ? 'Waiting for the shop to enable a compatible printer'
+                        : st.desc}
+                    </p>
                   </div>
                 </div>
               );
@@ -408,7 +435,7 @@ export default function OrderTracker() {
         </div>
 
         {/* Payment Verification Pending Notice */}
-        {order.payment?.status === 'pending' && (
+        {!publicStatusOnly && order.payment?.status === 'pending' && (
           <div className="pn-sheet rounded-2xl p-5 bg-amber-50/80 border-amber-200 space-y-3">
             <div className="flex items-start gap-3">
               <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
@@ -442,7 +469,7 @@ export default function OrderTracker() {
         )}
 
         {/* Pay at Counter Notice */}
-        {order.payment?.status === 'pay_at_counter' && (
+        {!publicStatusOnly && order.payment?.status === 'pay_at_counter' && (
           <div className="pn-sheet rounded-2xl p-5 bg-blue-50/70 border-blue-200 space-y-3">
             <div className="flex items-start gap-3">
               <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
@@ -475,7 +502,16 @@ export default function OrderTracker() {
           </div>
         )}
 
-        {/* Order Details Card */}
+        {publicStatusOnly ? (
+          <div className="pn-sheet rounded-2xl p-5 space-y-3">
+            <h3 className="text-xs font-extrabold text-slate-900">Public order status</h3>
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600">Order ID</span>
+              <span className="font-mono font-bold text-slate-900">#{order.order_number || order.id}</span>
+            </div>
+            <p className="text-[11px] text-slate-500">For privacy, customer, document, payment amount, and receipt details are shown only to the signed-in owner.</p>
+          </div>
+        ) : (
         <div className="pn-sheet rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
             <h4 className="text-xs font-extrabold text-slate-900">Order Summary</h4>
@@ -547,6 +583,7 @@ export default function OrderTracker() {
             </div>
           </div>
         </div>
+        )}
 
         {/* Shop Info */}
         <div className="brand-card p-4 flex items-center justify-between bg-white">

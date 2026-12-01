@@ -13,7 +13,7 @@ export class SupabaseStorage extends IFileStorage {
   constructor(options = {}) {
     super();
     this.url = options.url || process.env.SUPABASE_URL;
-    this.key = options.key || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
+    this.key = options.key || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
     this.bucket = options.bucket || process.env.SUPABASE_STORAGE_BUCKET || 'printnest-print-files';
 
     const isPlaceholder = (val) => !val || val.includes('<I_WILL_ADD') || val.includes('[YOUR-');

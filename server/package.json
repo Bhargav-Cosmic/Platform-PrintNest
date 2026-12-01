@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
+    "migrate:schema": "node database/applyMigrations.js",
     "migrate:db": "node database/migrateJsonToPostgres.js"
   },
   "dependencies": {

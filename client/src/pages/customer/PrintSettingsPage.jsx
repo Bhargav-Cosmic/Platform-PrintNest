@@ -20,6 +20,7 @@ import {
 
 import {
   getNupGrid,
+  getRecommendedDuplexSide,
   resolvePagesPerSheet,
 } from '../../utils/printLayoutGeometry';
 
@@ -112,6 +113,14 @@ const OFFICE_DOCUMENT_EXTENSIONS = new Set([
   'ppt', 'pptx', 'pptm', 'pot', 'potx', 'pps', 'ppsx', 'odp',
 ]);
 
+const DOCUMENT_PICKER_EXTENSIONS = [
+  '.pdf', '.doc', '.docx', '.dot', '.dotx', '.docm', '.odt',
+  '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx', '.odp',
+  '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx', '.ods',
+  '.txt', '.rtf', '.csv', '.md', '.json', '.xml', '.log',
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp',
+];
+
 function supportsPageRange(file) {
   if (!file) return false;
   const name = String(file.originalName || file.name || '').toLowerCase();
@@ -127,9 +136,7 @@ function normalizePrintDocument(file) {
   const settings = { ...createDefaultSettings(), ...(file?.settings || {}) };
   if (settings.printType !== 'xerox') settings.sides = 'single';
   else if (['double', 'double_long', 'double_short'].includes(settings.sides)) {
-    settings.sides = settings.orientation === 'landscape' && Number(settings.pagesPerSheet || 1) > 1
-      ? 'double_short'
-      : 'double_long';
+    settings.sides = getRecommendedDuplexSide(settings.orientation, settings.pagesPerSheet);
   }
   if (!supportsPageRange(file)) {
     settings.pageRange = 'all';
@@ -146,9 +153,11 @@ export default function PrintSettingsPage() {
   const [shop, setShop] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeDocument, setActiveDocument] = useState(0);
-  const [previewSheet, setPreviewSheet] = useState(1);
   const [serverQuote, setServerQuote] = useState(null);
   const [showMoreSettings, setShowMoreSettings] = useState(false);
+  const addDocInputRef = useRef(null);
+  const [addingDoc, setAddingDoc] = useState(false);
+  const [addDocError, setAddDocError] = useState('');
 
   // Load uploaded files from router state first, then fallback to sessionStorage
   const [files, setFiles] = useState(() => {
@@ -185,15 +194,24 @@ export default function PrintSettingsPage() {
   // Fetch shop metadata
   useEffect(() => {
     let active = true;
+    setShop(null);
+    setServerQuote(null);
+    setAddDocError('');
     const fetchShop = async () => {
       try {
         const slug = shopSlug || 'smart-printing';
         const res = await fetch(`/api/shops/${slug}`);
         const data = await res.json();
-        if (active && data.success && data.data) {
+        if (!res.ok || !data.success || !data.data?.id) {
+          throw new Error(data.message || `Unable to load shop "${slug}".`);
+        }
+        if (active) {
           setShop(data.data);
         }
-      } catch (_) {}
+      } catch (error) {
+        console.error('Shop lookup error:', error);
+        if (active) setAddDocError(error.message || 'Unable to load shop details.');
+      }
     };
     fetchShop();
     return () => { active = false; };
@@ -209,9 +227,7 @@ export default function PrintSettingsPage() {
           [key]: value
         };
         if (settings.printType === 'xerox' && ['double', 'double_long', 'double_short'].includes(settings.sides)) {
-          settings.sides = settings.orientation === 'landscape' && Number(settings.pagesPerSheet || 1) > 1
-            ? 'double_short'
-            : 'double_long';
+          settings.sides = getRecommendedDuplexSide(settings.orientation, settings.pagesPerSheet);
         }
         return {
           ...f,
@@ -245,15 +261,13 @@ export default function PrintSettingsPage() {
 
   const currentFile = files[activeDocument] || files[0];
   const currentSettings = currentFile?.settings || {};
+  const activeShop = shop?.slug === (shopSlug || 'smart-printing') ? shop : null;
   const totalFilePages = Number(currentFile?.pages || 1);
   const isXerox = currentSettings.printType === 'xerox';
   const isColor = currentSettings.color === 'color';
   const isDuplex = isXerox && (currentSettings.sides === 'double' || currentSettings.sides === 'double_long' || currentSettings.sides === 'double_short');
   const canSelectPageRange = supportsPageRange(currentFile);
   const isLandscape = currentSettings.orientation === 'landscape';
-
-  const addDocInputRef = useRef(null);
-  const [addingDoc, setAddingDoc] = useState(false);
 
   const applySettingsToAll = () => {
     const current = files[activeDocument]?.settings;
@@ -271,13 +285,14 @@ export default function PrintSettingsPage() {
     });
   };
 
-  const handleAddFiles = async (e) => {
-    const selectedFiles = Array.from(e.target.files || []);
+  const uploadSelectedFiles = async (selectedFiles) => {
     if (!selectedFiles.length) return;
+    setAddDocError('');
     setAddingDoc(true);
     try {
+      if (!activeShop?.id) throw new Error('Shop details are still loading. Please try again shortly.');
       const formData = new FormData();
-      formData.append('shopId', shop?.id || shopSlug || 'shop_smart_print');
+      formData.append('shopId', activeShop.id);
       selectedFiles.forEach((f) => formData.append('documents', f));
 
       const res = await fetch('/api/orders/upload', {
@@ -285,7 +300,10 @@ export default function PrintSettingsPage() {
         body: formData
       });
       const data = await res.json();
-      if (data.success && data.files) {
+      if (!res.ok || !data.success || !Array.isArray(data.files)) {
+        throw new Error(data.message || `Unable to add documents (${res.status}).`);
+      }
+      if (data.files.length) {
         const newFiles = data.files.map((sf, i) => normalizePrintDocument({
           id: sf.storedName || `doc_${Date.now()}_${i}`,
           storedName: sf.storedName,
@@ -306,9 +324,41 @@ export default function PrintSettingsPage() {
       }
     } catch (err) {
       console.error('Add document error:', err);
+      setAddDocError(err.message || 'Unable to add the selected documents. Please try again.');
     } finally {
       setAddingDoc(false);
-      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleAddFiles = (e) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    e.target.value = '';
+    return uploadSelectedFiles(selectedFiles);
+  };
+
+  const handleChooseDocuments = async () => {
+    setAddDocError('');
+    if (typeof window.showOpenFilePicker !== 'function') {
+      addDocInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: true,
+        startIn: 'documents',
+        types: [{
+          description: 'Print documents and images',
+          accept: { 'application/octet-stream': DOCUMENT_PICKER_EXTENSIONS },
+        }],
+      });
+      const selectedFiles = await Promise.all(handles.map((handle) => handle.getFile()));
+      await uploadSelectedFiles(selectedFiles);
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        console.error('Document picker error:', err);
+        setAddDocError(err.message || 'Unable to open the document picker.');
+      }
     }
   };
 
@@ -319,6 +369,11 @@ export default function PrintSettingsPage() {
   const selectedPagesList = useMemo(() => {
     return Array.from(pageSelection.pages).sort((a, b) => a - b);
   }, [pageSelection]);
+  const pagesPerSheet = resolvePagesPerSheet(currentSettings);
+  const selectedSheetCount = Math.max(
+    1,
+    Math.ceil(selectedPagesList.length / (pagesPerSheet * (isDuplex ? 2 : 1)))
+  );
 
   // Current settings fingerprint for strict quote cache validation
   const currentFingerprint = useMemo(() => {
@@ -331,8 +386,8 @@ export default function PrintSettingsPage() {
 
   // Calculate pricing breakdown using shop-specific pricing
   const filePrices = useMemo(() => {
-    return files.map((file) => calculateFilePrice(file, file.settings, shop?.pricing));
-  }, [files, shop]);
+    return files.map((file) => calculateFilePrice(file, file.settings, activeShop?.pricing));
+  }, [files, activeShop?.pricing]);
 
   const currentPrice = filePrices[activeDocument] || filePrices[0] || {
     pricePerUnit: 2,
@@ -343,8 +398,8 @@ export default function PrintSettingsPage() {
   };
 
   const clientQuoteDetails = useMemo(() => {
-    return calculateOrderQuoteDetails(filePrices, shop?.pricing);
-  }, [filePrices, shop]);
+    return calculateOrderQuoteDetails(filePrices, activeShop?.pricing);
+  }, [filePrices, activeShop?.pricing]);
 
   const docSheets = currentPrice.billableSheets || 1;
 
@@ -365,7 +420,7 @@ export default function PrintSettingsPage() {
 
   // Debounced server quote
   useEffect(() => {
-    if (!files.length) return;
+    if (!files.length || !activeShop?.id) return;
     const currentFilesCount = files.length;
     const expectedFingerprint = currentFingerprint;
     const timer = setTimeout(async () => {
@@ -374,7 +429,7 @@ export default function PrintSettingsPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            shopId: shop?.id || shopSlug,
+            shopId: activeShop.id,
             shopSlug: shopSlug || 'smart-printing',
             files: files.map((f) => ({
               storedName: f.storedName,
@@ -393,9 +448,14 @@ export default function PrintSettingsPage() {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [files, shop, shopSlug, currentFingerprint]);
+  }, [files, activeShop, shopSlug, currentFingerprint]);
 
   const handleContinue = async () => {
+    if (!activeShop?.id) {
+      setAddDocError('Shop details are unavailable. Please reload this shop QR page before continuing.');
+      return;
+    }
+
     const invalid = filePrices.some((item) => item.errors?.length > 0 || item.count < 1);
     if (invalid) {
       window.alert('Please check page range or settings before continuing.');
@@ -407,7 +467,7 @@ export default function PrintSettingsPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          shopId: shop?.id || shopSlug,
+          shopId: activeShop.id,
           shopSlug: shopSlug || 'smart-printing',
           files: files.map((f) => ({
             storedName: f.storedName,
@@ -483,8 +543,8 @@ export default function PrintSettingsPage() {
   }
 
   // Maximum allowed copies from shop settings
-  const maxAllowedCopies = Number(shop?.settings?.max_copies) || 100;
-  const minAllowedCopies = Number(shop?.settings?.min_copies) || 1;
+  const maxAllowedCopies = Number(activeShop?.settings?.max_copies) || 100;
+  const minAllowedCopies = Number(activeShop?.settings?.min_copies) || 1;
 
   // N-up sheets calculation synchronized with PhysicalSheetPreview & pdfLayout.js
   const pps = resolvePagesPerSheet(currentSettings);
@@ -511,7 +571,7 @@ export default function PrintSettingsPage() {
 
             <button
               type="button"
-              onClick={() => addDocInputRef.current?.click()}
+              onClick={handleChooseDocuments}
               disabled={addingDoc}
               className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 transition text-xs font-bold shadow-2xs md:hidden"
             >
@@ -526,7 +586,7 @@ export default function PrintSettingsPage() {
           <div className="hidden md:flex items-center gap-2">
             <button
               type="button"
-              onClick={() => addDocInputRef.current?.click()}
+              onClick={handleChooseDocuments}
               disabled={addingDoc}
               className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 transition text-xs font-bold shadow-2xs"
             >
@@ -537,6 +597,12 @@ export default function PrintSettingsPage() {
             </span>
           </div>
         </div>
+
+        {addDocError && (
+          <p role="alert" className="px-3 text-xs font-semibold text-rose-700">
+            {addDocError}
+          </p>
+        )}
 
         {/* Hidden File Input for Add Doc */}
         <input
@@ -556,7 +622,6 @@ export default function PrintSettingsPage() {
               type="button"
               onClick={() => {
                 setActiveDocument(idx);
-                setPreviewSheet(1);
               }}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0 ${
                 idx === activeDocument
@@ -570,7 +635,7 @@ export default function PrintSettingsPage() {
           ))}
           <button
             type="button"
-            onClick={() => addDocInputRef.current?.click()}
+            onClick={handleChooseDocuments}
             disabled={addingDoc}
             className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-dashed border-slate-300 text-slate-500 hover:text-blue-600 hover:border-blue-400 transition shrink-0 flex items-center gap-1"
           >
@@ -616,7 +681,7 @@ export default function PrintSettingsPage() {
                     {getFileName(currentFile)}
                   </p>
                   <p className="text-xs text-slate-500 font-medium">
-                    {totalFilePages} page{totalFilePages !== 1 ? 's' : ''} · {currentSettings.paperSize || 'A4'} · {isColor ? 'Colour' : 'B&W'} · {isDuplex ? 'Double Sided' : 'Single Sided'}
+                    {selectedPagesList.length} of {totalFilePages} pages selected · {selectedSheetCount} physical sheet{selectedSheetCount !== 1 ? 's' : ''} · {currentSettings.paperSize || 'A4'}
                   </p>
                 </div>
               </div>
@@ -912,7 +977,10 @@ export default function PrintSettingsPage() {
                         const next = prev.map((f, i) => (
                           i !== activeDocument
                             ? f
-                            : { ...f, settings: { ...f.settings, pagesPerSheet: ppsVal, microXerox: 'normal' } }
+                            : normalizePrintDocument({
+                              ...f,
+                              settings: { ...f.settings, pagesPerSheet: ppsVal, microXerox: 'normal' }
+                            })
                         ));
                         try { sessionStorage.setItem('printnest_upload_files', JSON.stringify(next)); } catch (_) {}
                         return next;
@@ -948,7 +1016,7 @@ export default function PrintSettingsPage() {
               </button>
 
               {showMoreSettings && (
-                <div className="pt-2.5 border-t border-slate-100 space-y-2.5 mt-2 text-[11px]">
+                <div className="pt-2.5 border-t border-slate-100 space-y-2.5 mt-2 text-[10px]">
                   {/* Paper Size */}
                   <div>
                     <label className="block text-[10px] font-bold text-slate-700 mb-1">Paper Size</label>
@@ -964,8 +1032,8 @@ export default function PrintSettingsPage() {
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <strong className="block text-[11px]">{size}</strong>
-                          <small className="text-[10px] text-slate-500">
+                          <strong className="block text-[10px]">{size}</strong>
+                          <small className="text-[9px] text-slate-500">
                             {size === 'A4' ? '210×297mm' : size === 'A3' ? '297×420mm' : size === 'A5' ? '148×210mm' : size === 'Legal' ? '216×356mm' : '216×279mm'}
                           </small>
                         </button>
@@ -988,14 +1056,14 @@ export default function PrintSettingsPage() {
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <strong className="block text-[11px]">{opt.label}</strong>
-                          <small className="text-[10px] text-slate-500">{opt.desc}</small>
+                          <strong className="block text-[10px]">{opt.label}</strong>
+                          <small className="text-[9px] text-slate-500">{opt.desc}</small>
                         </button>
                       ))}
                     </div>
                     {currentSettings.scaling === 'custom' && (
                       <div className="mt-2 flex items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
-                        <label htmlFor="input-scale-percent" className="text-[11px] font-bold text-slate-700 whitespace-nowrap">
+                        <label htmlFor="input-scale-percent" className="text-[10px] font-bold text-slate-700 whitespace-nowrap">
                           Scale % (50–200):
                         </label>
                         <input
@@ -1175,10 +1243,10 @@ export default function PrintSettingsPage() {
           </div>
 
           <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
-          {files.length > 1 && activeDocument > 0 && <button type="button" onClick={() => { setActiveDocument((index) => index - 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="inline-flex h-10 min-w-[112px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"><ArrowLeft className="h-4 w-4" />Previous</button>}
+          {files.length > 1 && activeDocument > 0 && <button type="button" onClick={() => { setActiveDocument((index) => index - 1); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className="inline-flex h-10 min-w-[112px] items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"><ArrowLeft className="h-4 w-4" />Previous</button>}
           {files.length > 1 && activeDocument < files.length - 1 ? <button
             type="button"
-            onClick={() => { setActiveDocument((index) => index + 1); setPreviewSheet(1); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+            onClick={() => { setActiveDocument((index) => index + 1); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
             className="inline-flex h-10 min-w-[140px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
           >
             Next document <ArrowRight className="h-4 w-4" />

@@ -227,7 +227,12 @@ export const defaultStationeryProducts = [
   { id: "prod_2", name: "Reynolds Blue Ballpoint Pens (Pack of 5)", category: "Pens & Markers", price: 50, stock: 50, sku: "PEN-REY-BLU", enabled: true },
   { id: "prod_3", name: "Clear Document File Folder (A4 Clip)", category: "Folders", price: 25, stock: 75, sku: "FLD-A4-CLR", enabled: true },
   { id: "prod_4", name: "JK Copier 75GSM A4 Paper Ream (500 Sheets)", category: "Paper", price: 340, stock: 20, sku: "PPR-JK-75G", enabled: true },
-  { id: "prod_5", name: "SanDisk 32GB Ultra USB 3.0 Flash Drive", category: "Accessories", price: 380, stock: 12, sku: "USB-SD-32G", enabled: true }
+  { id: "prod_5", name: "SanDisk 32GB Ultra USB 3.0 Flash Drive", category: "Accessories", price: 380, stock: 12, sku: "USB-SD-32G", enabled: true },
+  { id: "prod_6", name: "A4 Spiral Binding Cover Pair (Clear + Matte)", category: "Files & Binders", price: 20, stock: 90, sku: "BND-COV-A4", enabled: true },
+  { id: "prod_7", name: "A4 Glossy Photo Paper 180GSM (Pack of 20)", category: "Paper", price: 140, stock: 25, sku: "PPR-GLS-20", enabled: true },
+  { id: "prod_8", name: "Transparent Sheet Protectors (Pack of 10)", category: "Folders", price: 35, stock: 60, sku: "FLD-PRO-10", enabled: true },
+  { id: "prod_9", name: "Faber-Castell Highlighter + Sticky Notes Combo", category: "Pens & Markers", price: 65, stock: 40, sku: "PEN-HLT-01", enabled: true },
+  { id: "prod_10", name: "Kraft Brown A4 Project Envelope (Pack of 5)", category: "Office Supplies", price: 45, stock: 50, sku: "ENV-A4-05", enabled: true }
 ];
 
 function readPersistedCustomers() {
@@ -375,17 +380,25 @@ class DataStore {
           const byShop = new Map();
           for (const p of prodRes.rows) {
             if (!byShop.has(p.shop_id)) byShop.set(p.shop_id, []);
+            const imgList = Array.isArray(p.images)
+              ? p.images.filter(u => typeof u === 'string' && u.trim())
+              : [];
+            const primaryImg = p.image_url || imgList[0] || '';
+            const normalizedImages = imgList.length > 0 ? imgList : (primaryImg ? [primaryImg] : []);
             byShop.get(p.shop_id).push({
               id: p.id,
               name: p.name,
               description: p.description || '',
               category: p.category || 'Stationery',
               price: Number(p.price || 0),
+              original_price: p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
               stock: Number(p.stock || 0),
+              sku: p.sku || '',
               available: p.is_available !== false,
               status: p.status || 'active',
               enabled: p.status !== 'disabled',
-              image: p.image_url || '',
+              image: primaryImg,
+              images: normalizedImages,
               created_at: toIso(p.created_at),
               updated_at: toIso(p.updated_at)
             });
@@ -456,15 +469,42 @@ class DataStore {
     if (!db || db.mode !== 'postgres') return;
     const syncPromise = (async () => {
       try {
+        if (!db.pool && db.supabaseClient) {
+          const { error } = await db.supabaseClient.from('shops').upsert({
+            id: shopData.id,
+            name: shopData.name,
+            slug: shopData.slug,
+            owner_name: shopData.owner_name || 'Owner',
+            email: shopData.email || null,
+            phone: shopData.phone || null,
+            whatsapp_number: shopData.whatsapp_number || null,
+            address: shopData.address || null,
+            city: shopData.city || null,
+            state: shopData.state || null,
+            pincode: shopData.pincode || null,
+            status: shopData.status || 'active',
+            pricing_version: Number(shopData.pricing_version || 1),
+            subscription_plan: shopData.subscription_plan || 'Growth',
+            subscription_status: shopData.subscription_status || 'trial',
+            trial_days_left: Number(shopData.trial_days_left || 30),
+            agent_token: shopData.agent_token || null,
+            agent_status: shopData.agent_status || {},
+            settings: shopData.settings || {},
+            pricing: shopData.pricing || {},
+            services: shopData.services || []
+          }, { onConflict: 'id' });
+          if (error) throw error;
+          return;
+        }
         await db.query(`
           INSERT INTO shops (
-            id, name, slug, owner_name, email, phone, address, city, state, pincode,
+            id, name, slug, owner_name, email, phone, whatsapp_number, address, city, state, pincode,
             status, pricing_version, subscription_plan, subscription_status, trial_days_left,
             agent_token, agent_status, settings, pricing, services, created_at, updated_at
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-            $11, $12, $13, $14, $15,
-            $16, $17, $18, $19, $20, NOW(), NOW()
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+            $12, $13, $14, $15, $16,
+            $17, $18, $19, $20, $21, NOW(), NOW()
           )
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
@@ -472,6 +512,7 @@ class DataStore {
             owner_name = EXCLUDED.owner_name,
             email = EXCLUDED.email,
             phone = EXCLUDED.phone,
+            whatsapp_number = EXCLUDED.whatsapp_number,
             address = EXCLUDED.address,
             city = EXCLUDED.city,
             state = EXCLUDED.state,
@@ -494,6 +535,7 @@ class DataStore {
           shopData.owner_name || 'Owner',
           shopData.email || null,
           shopData.phone || null,
+          shopData.whatsapp_number || null,
           shopData.address || null,
           shopData.city || null,
           shopData.state || null,
@@ -525,6 +567,21 @@ class DataStore {
     try {
       const shop = this.getShopById(id);
       if (!shop) return;
+      if (!db.pool && db.supabaseClient) {
+        const allowedUpdates = [
+          'name', 'slug', 'owner_name', 'email', 'phone', 'whatsapp_number', 'address',
+          'city', 'state', 'pincode', 'status', 'pricing_version', 'subscription_plan',
+          'subscription_status', 'trial_days_left', 'agent_token', 'agent_status', 'settings',
+          'pricing', 'services'
+        ];
+        const payload = Object.fromEntries(allowedUpdates
+          .filter(key => updates[key] !== undefined)
+          .map(key => [key, shop[key] ?? updates[key]]));
+        if (Object.keys(payload).length === 0) return;
+        const { error } = await db.supabaseClient.from('shops').update(payload).eq('id', id);
+        if (error) throw error;
+        return;
+      }
       await db.query(`
         UPDATE shops SET
           name = COALESCE($2, name),
@@ -532,20 +589,21 @@ class DataStore {
           owner_name = COALESCE($4, owner_name),
           email = COALESCE($5, email),
           phone = COALESCE($6, phone),
-          address = COALESCE($7, address),
-          city = COALESCE($8, city),
-          state = COALESCE($9, state),
-          pincode = COALESCE($10, pincode),
-          status = COALESCE($11, status),
-          pricing_version = COALESCE($12, pricing_version),
-          subscription_plan = COALESCE($13, subscription_plan),
-          subscription_status = COALESCE($14, subscription_status),
-          trial_days_left = COALESCE($15, trial_days_left),
-          agent_token = COALESCE($16, agent_token),
-          agent_status = COALESCE($17::jsonb, agent_status),
-          settings = COALESCE($18::jsonb, settings),
-          pricing = COALESCE($19::jsonb, pricing),
-          services = COALESCE($20::jsonb, services),
+          whatsapp_number = COALESCE($7, whatsapp_number),
+          address = COALESCE($8, address),
+          city = COALESCE($9, city),
+          state = COALESCE($10, state),
+          pincode = COALESCE($11, pincode),
+          status = COALESCE($12, status),
+          pricing_version = COALESCE($13, pricing_version),
+          subscription_plan = COALESCE($14, subscription_plan),
+          subscription_status = COALESCE($15, subscription_status),
+          trial_days_left = COALESCE($16, trial_days_left),
+          agent_token = COALESCE($17, agent_token),
+          agent_status = COALESCE($18::jsonb, agent_status),
+          settings = COALESCE($19::jsonb, settings),
+          pricing = COALESCE($20::jsonb, pricing),
+          services = COALESCE($21::jsonb, services),
           updated_at = NOW()
         WHERE id = $1;
       `, [
@@ -555,6 +613,7 @@ class DataStore {
         updates.owner_name || null,
         updates.email || null,
         updates.phone || null,
+        updates.whatsapp_number !== undefined ? updates.whatsapp_number : null,
         updates.address || null,
         updates.city || null,
         updates.state || null,
@@ -579,6 +638,11 @@ class DataStore {
     const db = getDb();
     if (!db || db.mode !== 'postgres') return;
     try {
+      if (!db.pool && db.supabaseClient) {
+        const { error } = await db.supabaseClient.from('shops').delete().eq('id', id);
+        if (error) throw error;
+        return;
+      }
       await db.query('DELETE FROM shops WHERE id = $1', [id]);
     } catch (err) {
       console.warn(`[Store] Failed to delete shop ${id} from PostgreSQL:`, err.message);
@@ -777,7 +841,7 @@ class DataStore {
     return this.shops;
   }
 
-  updateShop(id, updates) {
+  updateShop(id, updates, { skipDatabaseSync = false } = {}) {
     const idx = this.shops.findIndex(s => s.id === id);
     if (idx === -1) return null;
     const finalUpdates = { ...updates };
@@ -789,7 +853,7 @@ class DataStore {
       fs.writeFileSync(localAgentTokenPath, updates.agent_token, { encoding: 'utf8', mode: 0o600 });
     }
     this.persistShops();
-    this._syncShopUpdateToDb(id, finalUpdates);
+    if (!skipDatabaseSync) this._syncShopUpdateToDb(id, finalUpdates);
     return this.shops[idx];
   }
 
@@ -823,13 +887,22 @@ class DataStore {
     if (db?.mode === 'postgres') {
       let persisted;
       try {
-        persisted = await db.query('SELECT id FROM shops WHERE id = $1 LIMIT 1', [shopData.id]);
+        if (db.pool) {
+          persisted = await db.query('SELECT id FROM shops WHERE id = $1 LIMIT 1', [shopData.id]);
+          persisted = persisted.rows[0] || null;
+        } else if (db.supabaseClient) {
+          const result = await db.supabaseClient.from('shops').select('id').eq('id', shopData.id).maybeSingle();
+          if (result.error) throw result.error;
+          persisted = result.data;
+        } else {
+          throw new Error('No PostgreSQL pool or privileged Supabase client is configured.');
+        }
       } catch (error) {
         this.shops = this.shops.filter(shop => shop.id !== shopData.id);
         this.persistShops();
         throw new Error(`Shop registration could not be verified in the database: ${error.message}`);
       }
-      if (persisted.rows.length === 0) {
+      if (!persisted) {
         this.shops = this.shops.filter(shop => shop.id !== shopData.id);
         this.persistShops();
         throw new Error('Shop registration could not be saved to the database. Please retry after checking the database connection.');
@@ -1037,19 +1110,34 @@ class DataStore {
     const db = getDb();
     if (!db || db.mode !== 'postgres' || !shopId) return;
     try {
+      if (this._pendingShopSyncs.has(shopId)) {
+        await this._pendingShopSyncs.get(shopId);
+      }
       await db.query('DELETE FROM products WHERE shop_id = $1', [shopId]);
       for (const p of products) {
+        const imgs = Array.isArray(p.images)
+          ? p.images.filter(u => typeof u === 'string' && u.trim())
+          : (p.image ? [p.image] : []);
+        const primaryImage = p.image || imgs[0] || '';
+        const normalizedImgs = imgs.length > 0 ? imgs : (primaryImage ? [primaryImage] : []);
         await db.query(`
-          INSERT INTO products (id, shop_id, name, description, category, price, stock, is_available, status, image_url, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+          INSERT INTO products (id, shop_id, name, description, category, price, original_price, stock, sku, is_available, status, image_url, images, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name, description = EXCLUDED.description, category = EXCLUDED.category,
-            price = EXCLUDED.price, stock = EXCLUDED.stock, is_available = EXCLUDED.is_available,
-            status = EXCLUDED.status, image_url = EXCLUDED.image_url, updated_at = NOW();
+            price = EXCLUDED.price, original_price = EXCLUDED.original_price, stock = EXCLUDED.stock, sku = EXCLUDED.sku,
+            is_available = EXCLUDED.is_available, status = EXCLUDED.status, image_url = EXCLUDED.image_url,
+            images = EXCLUDED.images, updated_at = NOW();
         `, [
           p.id, shopId, p.name || 'Product', p.description || '', p.category || 'Stationery',
-          Number(p.price || 0), Number(p.stock || 0), p.available !== false,
-          p.status || (p.enabled === false ? 'disabled' : 'active'), p.image || ''
+          Number(p.price || 0),
+          p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
+          Number(p.stock || 0),
+          p.sku || null,
+          p.available !== false,
+          p.status || (p.enabled === false ? 'disabled' : 'active'),
+          primaryImage,
+          JSON.stringify(normalizedImgs)
         ]);
       }
     } catch (err) {

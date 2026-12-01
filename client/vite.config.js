@@ -6,11 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 const clientDir = path.dirname(fileURLToPath(import.meta.url));
 const resolveApiTarget = () => {
+  const configuredPort = Number(process.env.PRINTNEST_API_PORT);
+  if (Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535) {
+    return `http://127.0.0.1:${configuredPort}`;
+  }
   try {
     const port = fs.readFileSync(path.resolve(clientDir, '../server/.port'), 'utf8').trim();
-    if (port) return `http://localhost:${port}`;
-  } catch { /* The backend writes its selected port on startup. */ }
-  return 'http://localhost:5000';
+    if (/^\d+$/.test(port)) return `http://127.0.0.1:${port}`;
+  } catch { /* Use the default local API port when no override is available. */ }
+  return 'http://127.0.0.1:5000';
 };
 
 // https://vitejs.dev/config/
@@ -20,17 +24,17 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:5000',
         changeOrigin: true,
         router: resolveApiTarget
       },
       '/uploads': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:5000',
         changeOrigin: true,
         router: resolveApiTarget
       },
       '/socket.io': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:5000',
         ws: true,
         changeOrigin: true,
         router: resolveApiTarget,

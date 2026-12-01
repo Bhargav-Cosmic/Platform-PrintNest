@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { store, publicOrder, customerOrder } from '../../data/store.js';
 import { createAgentJobPayload } from '../fileAccess.js';
+import { dispatchMethodBJob } from '../printAgentMethod.js';
 import { orderRepository, activeDatabaseMode } from '../../repositories/index.js';
 import {
   defaultRazorpayProvider,
@@ -76,7 +77,7 @@ export async function dispatchPaidPrintOrder(order, io = null) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(order));
     io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(order));
     const payload = createAgentJobPayload(order);
-    io.to(`agent_${order.shop_id}`).emit('NEW_PRINT_JOB', payload);
+    dispatchMethodBJob(io, store.getShopById(order.shop_id), payload);
   } else if (io) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(order));
   }
@@ -104,6 +105,7 @@ export function createPaymentService({
 
       return {
         config: sanitizePaymentConfigForAdmin(cfg, baseUrl),
+        generated_webhook_secret: repo.consumeGeneratedWebhookSecret(shopId, cfg.active_mode === 'live' ? 'live' : 'test'),
         public_summary: getShopPublicPaymentSummary(shopId),
         partner_onboarding: getPartnerOnboardingStatus(),
         webhook_url: buildWebhookUrl(baseUrl, shopId),

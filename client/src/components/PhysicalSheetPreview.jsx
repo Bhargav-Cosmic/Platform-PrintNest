@@ -1,6 +1,7 @@
 import React from 'react';
 import DocumentCanvasPreview from './DocumentCanvasPreview';
 import { computeSheetLayoutSpec } from '../utils/printLayoutGeometry';
+import { RectangleHorizontal, RectangleVertical } from 'lucide-react';
 
 export default function PhysicalSheetPreview({
   sheetIndex = 1,
@@ -40,13 +41,13 @@ export default function PhysicalSheetPreview({
   let sheetPxH;
   if (isLandscape) {
     const maxW = isBoth
-      ? Math.max(150, Math.min(340, Math.floor((safeContainerW - 72) / 2)))
+      ? Math.max(180, Math.min(340, Math.floor((safeContainerW - 72) / 2)))
       : Math.max(240, Math.min(540, safeContainerW - 32));
     sheetPxW = Math.round(maxW * zoomLevel);
     sheetPxH = Math.round((maxW / layout.aspectRatio) * zoomLevel);
   } else {
     const maxW = isBoth
-      ? Math.max(135, Math.min(275, Math.floor((safeContainerW - 72) / 2)))
+      ? Math.max(180, Math.min(275, Math.floor((safeContainerW - 72) / 2)))
       : Math.max(220, Math.min(370, safeContainerW - 32));
     sheetPxW = Math.round(maxW * zoomLevel);
     sheetPxH = Math.round((maxW / layout.aspectRatio) * zoomLevel);
@@ -69,29 +70,28 @@ export default function PhysicalSheetPreview({
     return idx < selectedPages.length ? selectedPages[idx] : null;
   });
 
-  const sideLabel = side === 'back' ? 'Back Side' : side === 'front' ? 'Front Side' : `Sheet ${sheetIndex}`;
   const activePages = sheetPageNumbers.filter(Boolean);
+  const activePagesAreConsecutive = activePages.every((page, index) => (
+    index === 0 || page === activePages[index - 1] + 1
+  ));
+  const pageReference = activePages.length === 0
+    ? 'Blank'
+    : activePages.length === 1
+      ? `P.${activePages[0]}`
+      : activePagesAreConsecutive
+        ? `P.${activePages[0]}–${activePages[activePages.length - 1]}`
+        : `P.${activePages.join(', ')}`;
+  const sideTitle = side === 'back' ? 'Back' : side === 'front' ? 'Front' : `Sheet ${sheetIndex}`;
+  const scaleLabel = layout.scaling === 'custom'
+    ? `${layout.scalePercent}%`
+    : layout.scaling === 'actual'
+      ? '100%'
+      : layout.scaling === 'fill'
+        ? 'Fill'
+        : 'Fit';
 
   return (
-    <div className={`flex flex-col items-center shrink-0 ${className}`}>
-      {/* Clean Top Metadata Row (outside physical paper sheet so paper proportions stay 100% exact) */}
-      <div className="flex items-center justify-between gap-2 w-full mb-1.5 px-0.5 text-[10px]">
-        <span
-          className={`px-2 py-0.5 rounded-md font-extrabold uppercase tracking-wider ${
-            side === 'back'
-              ? 'bg-violet-100 text-violet-800 border border-violet-200'
-              : 'bg-blue-100 text-blue-800 border border-blue-200'
-          }`}
-        >
-          {sideLabel}
-        </span>
-        <span className="text-slate-600 font-mono font-semibold">
-          {layout.paperSize} · {isLandscape ? 'Landscape' : 'Portrait'} · {pps}-up ({layout.cols}×{layout.rows})
-          {side === 'back' ? (duplexBinding === 'short' ? ' · Short-edge' : ' · Long-edge') : ''}
-        </span>
-      </div>
-
-      {/* Physical Paper Sheet Container (Exact PDF sheetWidthPt : sheetHeightPt proportions) */}
+    <div className={`flex flex-col items-center shrink-0 ${className}`} style={{ width: `${sheetPxW}px` }}>
       <div
         draggable={false}
         onDragStart={(e) => e.preventDefault()}
@@ -106,6 +106,18 @@ export default function PhysicalSheetPreview({
           boxShadow: '0 10px 26px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.06)',
         }}
       >
+        <div className="pointer-events-none absolute inset-x-1 top-1 z-10 flex items-start justify-between gap-1">
+          <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-full border border-blue-200 bg-white/95 px-1.5 py-0.5 text-[8px] font-bold text-blue-800 shadow-sm sm:px-2 sm:text-[10px]">
+            {isLandscape
+              ? <RectangleHorizontal className="h-3 w-3 shrink-0" />
+              : <RectangleVertical className="h-3 w-3 shrink-0" />}
+            {layout.orientation}
+          </span>
+          <span className="shrink-0 rounded-full border border-slate-200 bg-white/95 px-1.5 py-0.5 text-[8px] font-bold text-slate-700 shadow-sm sm:px-2 sm:text-[10px]">
+            {isColor ? 'Color' : 'B&W'}
+          </span>
+        </div>
+
         {layout.slots.map((slot, cellIdx) => {
           const docPageNum = sheetPageNumbers[cellIdx];
           const slotLeftPx = slot.xPt * ptToPxScale;
@@ -174,24 +186,15 @@ export default function PhysicalSheetPreview({
             </div>
           );
         })}
-      </div>
 
-      {/* Subtle Bottom Caption */}
-      <div className="flex items-center justify-between gap-2 w-full mt-1.5 px-0.5 text-[10px] text-slate-500 font-mono">
-        <span>
-          {activePages.length > 0
-            ? (activePages.length === 1 ? `Page ${activePages[0]} (${pps} per sheet)` : `Pages ${activePages.join(', ')}`)
-            : 'Blank Back Side'}
-        </span>
-        <span>
-          {layout.scaling === 'custom'
-            ? `${layout.scalePercent}%`
-            : layout.scaling === 'actual'
-              ? '100%'
-              : layout.scaling === 'fill'
-                ? 'Fill'
-                : 'Fit'}
-        </span>
+        <div className="pointer-events-none absolute inset-x-1 bottom-1 z-10 flex items-center justify-between gap-1">
+          <span className="max-w-[75%] truncate rounded-full border border-blue-200 bg-white/95 px-1.5 py-0.5 text-[8px] font-extrabold text-blue-800 shadow-sm sm:px-2 sm:text-[10px]">
+            {sideTitle} ({pageReference})
+          </span>
+          <span className="shrink-0 rounded-full border border-slate-200 bg-white/95 px-1.5 py-0.5 text-[8px] font-bold text-slate-700 shadow-sm sm:px-2 sm:text-[10px]">
+            {scaleLabel}
+          </span>
+        </div>
       </div>
     </div>
   );

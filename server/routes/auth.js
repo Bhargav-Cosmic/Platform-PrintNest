@@ -231,11 +231,15 @@ router.post('/register', rateLimit({ windowMs: 15 * 60 * 1000, max: 8, keyPrefix
   const slugBase = shopName.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 35) || 'print-shop';
   let slug = slugBase;
   while (store.getShopBySlug(slug)) slug = `${slugBase}-${randomBytes(2).toString('hex')}`;
+  const trialStartedAt = new Date();
   const shop = structuredClone(baseShop);
   Object.assign(shop, {
     id, name: shopName, slug, owner_name: ownerName, email, phone,
     address: 'Add your shop address in settings', city: '', state: '', pincode: '',
     subscription_plan: 'Starter', subscription_status: 'trial', trial_days_left: 3,
+    trial_started_at: trialStartedAt.toISOString(),
+    trial_ends_at: new Date(trialStartedAt.getTime() + 72 * 60 * 60 * 1000).toISOString(),
+    created_at: trialStartedAt.toISOString(),
     agent_token: `pn_agent_${randomBytes(16).toString('hex')}`,
     status: 'active',
     agent_status: { ...(shop.agent_status || {}), connected: false, detected_printers: [], selected_printers: [] },

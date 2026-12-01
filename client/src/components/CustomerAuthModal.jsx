@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, Phone, Lock, Mail, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
+import { X, User, Phone, Lock, Mail, ArrowRight, CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 export default function CustomerAuthModal({ isOpen, onClose, onSuccess, initialMode = 'login' }) {
   const [mode, setMode] = useState(initialMode || 'login'); // 'login' or 'register'
@@ -8,6 +8,7 @@ export default function CustomerAuthModal({ isOpen, onClose, onSuccess, initialM
   const [phone, setPhone] = useState('');
   const [identifier, setIdentifier] = useState(''); // phone or email for login
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -227,14 +228,17 @@ export default function CustomerAuthModal({ isOpen, onClose, onSuccess, initialM
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={mode === 'register' ? 8 : 1}
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 bg-white border-2 border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
+                className="w-full pl-10 pr-11 py-2.5 bg-white border-2 border-slate-300 rounded-xl text-sm font-semibold text-slate-900 placeholder:text-slate-400 placeholder:font-normal focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100 transition"
               />
+              <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-blue-600" aria-label={showPassword ? 'Hide password' : 'Show password'}>
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
 
             {mode === 'register' && (

@@ -22,6 +22,7 @@ const ALLOWED_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'
 ]);
 const ACCEPTED_DOCUMENT_TYPES = '.pdf,.doc,.docx,.dot,.dotx,.docm,.odt,.ppt,.pptx,.pptm,.pot,.potx,.pps,.ppsx,.odp,.xls,.xlsx,.xlsm,.xlsb,.xlt,.xltx,.ods,.txt,.rtf,.csv,.md,.json,.xml,.log,.jpg,.jpeg,.png,.webp,.gif,.bmp';
+const FILE_PICKER_EXTENSIONS = Array.from(ALLOWED_EXTENSIONS, (extension) => `.${extension}`);
 
 function WhatsAppLogo({ className = 'w-5 h-5' }) {
   return (
@@ -63,15 +64,24 @@ export default function UploadPage() {
   }, [searchParams]);
 
   useEffect(() => {
+    setShop(null);
+    setErrorMessage('');
     fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
       .then(async (res) => {
         const ct = res.headers.get('content-type') || '';
-        return res.ok && ct.includes('application/json') ? res.json() : null;
+        if (!res.ok || !ct.includes('application/json')) {
+          throw new Error('Unable to load this shop. Please verify the shop QR code and try again.');
+        }
+        return res.json();
       })
       .then((data) => {
-        if (data?.success) setShop(data.data);
+        if (data?.success && data.data?.id) setShop(data.data);
+        else throw new Error(data?.message || 'Unable to load this shop.');
       })
-      .catch(console.error);
+      .catch((error) => {
+        console.error('Shop lookup error:', error);
+        setErrorMessage(error.message || 'Unable to load this shop.');
+      });
   }, [shopSlug]);
 
   useEffect(() => {
@@ -82,11 +92,12 @@ export default function UploadPage() {
     };
   }, []);
 
-  const cleanWhatsapp = String(shop?.whatsapp_number || '').replace(/[^0-9]/g, '');
+  const activeShop = shop?.slug === (shopSlug || 'smart-printing') ? shop : null;
+  const cleanWhatsapp = String(activeShop?.whatsapp_number || '').replace(/[^0-9]/g, '');
   const formattedWaPhone = cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp;
   const whatsappUrl = formattedWaPhone
     ? `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent(
-        `Hi ${shop?.name || 'Smart Printing'}, I am sending documents for printing.`
+        `Hi ${activeShop?.name || 'Smart Printing'}, I am sending documents for printing.`
       )}`
     : null;
 
@@ -164,10 +175,31 @@ export default function UploadPage() {
     processSelectedFiles(droppedFiles);
   };
 
-  const openFileDialog = (e) => {
+  const openFileDialog = async (e) => {
     e?.stopPropagation();
     if (isUploading) return;
-    fileInputRef.current?.click();
+    if (typeof window.showOpenFilePicker !== 'function') {
+      fileInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: true,
+        startIn: 'documents',
+        types: [{
+          description: 'Print documents and images',
+          accept: { 'application/octet-stream': FILE_PICKER_EXTENSIONS },
+        }],
+      });
+      const selectedFiles = await Promise.all(handles.map((handle) => handle.getFile()));
+      processSelectedFiles(selectedFiles);
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.error('Document picker error:', error);
+        setErrorMessage(error.message || 'Unable to open the document picker.');
+      }
+    }
   };
 
   const openCameraDialog = (e) => {
@@ -185,9 +217,9 @@ export default function UploadPage() {
   };
 
   const handleCopyPhone = async () => {
-    if (!shop?.phone) return;
+    if (!activeShop?.phone) return;
     try {
-      await navigator.clipboard.writeText(shop.phone);
+      await navigator.clipboard.writeText(activeShop.phone);
       setCopiedPhone(true);
       setTimeout(() => setCopiedPhone(false), 1800);
     } catch (_) {}
@@ -198,12 +230,16 @@ export default function UploadPage() {
       setErrorMessage('Please select at least one document to proceed.');
       return;
     }
+    if (!activeShop?.id) {
+      setErrorMessage('Shop details are unavailable. Please reload this shop QR page before uploading.');
+      return;
+    }
 
     setIsUploading(true);
     setErrorMessage('');
 
     const formData = new FormData();
-    formData.append('shopId', shop?.id || shopSlug || 'shop_smart_print');
+    formData.append('shopId', activeShop.id);
     files.forEach((f) => {
       if (f.fileInstance) {
         formData.append('documents', f.fileInstance);
@@ -340,13 +376,13 @@ export default function UploadPage() {
               </div>
             </div>
 
-            {shop?.availability && (!shop.availability.open || !shop.availability.accepting_orders) && (
+            {activeShop?.availability && (!activeShop.availability.open || !activeShop.availability.accepting_orders) && (
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-3">
                 <Clock className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
                 <div>
-                  <strong className="font-bold">{shop.availability.status_banner}</strong>
+                  <strong className="font-bold">{activeShop.availability.status_banner}</strong>
                   <p className="text-[11px] text-amber-800 mt-0.5">
-                    {shop.availability.hours_today ? `Today's hours: ${shop.availability.hours_today}. ` : ''}
+                    {activeShop.availability.hours_today ? `Today's hours: ${activeShop.availability.hours_today}. ` : ''}
                     You can prepare files and place orders now; printing begins as soon as the counter opens.
                   </p>
                 </div>
@@ -575,15 +611,15 @@ export default function UploadPage() {
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
                   Already have your PDFs, Word docs, or photos inside a WhatsApp chat? Forward them directly to{' '}
-                  <strong className="text-slate-800">{shop?.name || 'our shop'}</strong>.
+                  <strong className="text-slate-800">{activeShop?.name || 'our shop'}</strong>.
                 </p>
               </div>
             </div>
 
-            {shop?.phone && (
+            {activeShop?.phone && (
               <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                 <Phone className="w-4 h-4 text-emerald-600" />
-                <span className="text-sm font-black font-mono text-slate-900">{shop.phone}</span>
+                <span className="text-sm font-black font-mono text-slate-900">{activeShop.phone}</span>
                 <button
                   type="button"
                   onClick={handleCopyPhone}

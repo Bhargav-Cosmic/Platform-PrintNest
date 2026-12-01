@@ -3,11 +3,12 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Banknote, CreditCard, ArrowLeft, ArrowRight, ShieldCheck, RefreshCw,
   Receipt, AlertTriangle, FileText, ShoppingBag, Plus, Minus, Trash2,
-  Tag, CheckCircle2, X, ShoppingCart
+  Tag, CheckCircle2, X, ShoppingCart, Search
 } from 'lucide-react';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import CustomerOrderSteps from '../../components/CustomerOrderSteps';
+import ProductDetailGalleryModal from '../../components/ProductDetailGalleryModal';
 import { calculateFilePrice, createDefaultSettings, formatCurrency, getFileName } from '../../utils/order';
 
 function readableRange(settings) {
@@ -25,6 +26,9 @@ export default function BillPage() {
   const [shop, setShop] = useState(null);
   const [shopProducts, setShopProducts] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [showAllProducts, setShowAllProducts] = useState(false);
+  const [productSearch, setProductSearch] = useState('');
+  const [detailProduct, setDetailProduct] = useState(null);
   const [productCart, setProductCart] = useState(() => {
     try {
       const saved = sessionStorage.getItem(`printnest_bill_cart_${currentSlug}`);
@@ -155,10 +159,26 @@ export default function BillPage() {
   }, [shopProducts]);
 
   const visibleProducts = useMemo(() => {
-    const inStock = shopProducts.filter((p) => Number(p.stock ?? 1) > 0 && p.available !== false);
-    if (selectedCategory === 'All') return inStock;
-    return inStock.filter((p) => p.category?.trim() === selectedCategory);
-  }, [shopProducts, selectedCategory]);
+    let list = shopProducts.filter((p) => Number(p.stock ?? 1) > 0 && p.available !== false);
+    if (selectedCategory !== 'All') {
+      list = list.filter((p) => p.category?.trim() === selectedCategory);
+    }
+    if (showAllProducts && productSearch.trim()) {
+      const q = productSearch.trim().toLowerCase();
+      list = list.filter(
+        (p) =>
+          p.name?.toLowerCase().includes(q) ||
+          p.description?.toLowerCase().includes(q) ||
+          p.category?.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [shopProducts, selectedCategory, showAllProducts, productSearch]);
+
+  const initialShowcaseLimit = 9;
+  const displayedProducts = useMemo(() => {
+    return visibleProducts.slice(0, initialShowcaseLimit);
+  }, [visibleProducts]);
 
   const selectedProductItems = useMemo(() => {
     return Object.entries(productCart)
@@ -453,7 +473,7 @@ export default function BillPage() {
             </div>
           </section>
 
-          {/* 2. Add More Products (PrintOnlineQR 3-Column Image Grid Style) */}
+          {/* 2. Add More Products (Compact 3-Column x 3-Row Grid + Same-Page View All & Gallery) */}
           {shopProducts.length > 0 && (
             <section className="space-y-3 pt-1">
               <div className="flex items-center justify-between gap-2">
@@ -465,16 +485,48 @@ export default function BillPage() {
                     <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight">
                       Add more products
                     </h2>
-                    <p className="text-[11px] text-slate-500">Commonly bought together</p>
+                    <p className="text-[11px] text-slate-500">
+                      {showAllProducts ? `All shop items (${visibleProducts.length})` : 'Commonly bought together'}
+                    </p>
                   </div>
                 </div>
-                <Link
-                  to={`/shop/${currentSlug}/products`}
+                <button
+                  type="button"
+                  data-testid="bill-view-all-products"
+                  onClick={() => {
+                    setShowAllProducts(true);
+                    setSelectedCategory('All');
+                    setProductSearch('');
+                  }}
                   className="text-xs font-extrabold text-blue-600 hover:text-blue-700 hover:underline shrink-0"
                 >
                   View all →
-                </Link>
+                </button>
               </div>
+
+              {false && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search stationery, notebooks, binding, pens..."
+                    aria-label="Search shop products"
+                    className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                  {productSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setProductSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {productCategories.length > 2 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pn-no-scrollbar">
@@ -495,75 +547,98 @@ export default function BillPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                {visibleProducts.map((prod) => {
-                  const qty = productCart[prod.id] || 0;
-                  return (
-                    <div
-                      key={prod.id}
-                      data-testid={`bill-product-card-${prod.id}`}
-                      className={`rounded-2xl border p-2.5 flex flex-col justify-between transition ${
-                        qty > 0
-                          ? 'border-blue-500 bg-blue-50/35 ring-1 ring-blue-200'
-                          : 'border-slate-200 bg-white hover:border-slate-300 shadow-2xs'
-                      }`}
-                    >
-                      <div>
-                        <div className="w-full aspect-square rounded-xl bg-slate-50 border border-slate-200/80 overflow-hidden flex items-center justify-center mb-2">
-                          {prod.image ? (
-                            <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" />
-                          ) : (
-                            <ShoppingBag className="w-8 h-8 text-slate-300" />
-                          )}
+              {displayedProducts.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
+                  No products match your current filter.
+                </div>
+              ) : (
+                <div data-testid="bill-products-grid" className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3">
+                  {displayedProducts.map((prod) => {
+                    const qty = productCart[prod.id] || 0;
+                    const galleryCount = Array.isArray(prod.images) ? prod.images.length : (prod.image ? 1 : 0);
+                    return (
+                      <div
+                        key={prod.id}
+                        data-testid={`bill-product-card-${prod.id}`}
+                        className={`rounded-2xl border p-2 sm:p-2.5 flex flex-col justify-between transition min-w-0 ${
+                          qty > 0
+                            ? 'border-blue-500 bg-blue-50/35 ring-1 ring-blue-200'
+                            : 'border-slate-200 bg-white hover:border-slate-300 shadow-2xs'
+                        }`}
+                      >
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setDetailProduct(prod)}
+                            className="w-full aspect-square rounded-xl bg-slate-50 border border-slate-200/80 overflow-hidden flex items-center justify-center mb-1.5 relative group cursor-pointer"
+                            aria-label={`View details for ${prod.name}`}
+                          >
+                            {prod.image ? (
+                              <img src={prod.image} alt={prod.name} className="w-full h-full object-cover group-hover:scale-105 transition" />
+                            ) : (
+                              <ShoppingBag className="w-7 h-7 text-slate-300" />
+                            )}
+                            {galleryCount > 1 && (
+                              <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[9px] font-bold">
+                                {galleryCount} photos
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailProduct(prod)}
+                            className="text-left w-full"
+                          >
+                            <h3 className="text-[10.5px] sm:text-xs font-bold text-slate-900 line-clamp-2 leading-tight hover:text-blue-700" title={prod.name}>
+                              {prod.name}
+                            </h3>
+                          </button>
                         </div>
-                        <h3 className="text-[11px] sm:text-xs font-bold text-slate-900 line-clamp-2 leading-snug" title={prod.name}>
-                          {prod.name}
-                        </h3>
-                      </div>
 
-                      <div className="flex items-center justify-between gap-1.5 mt-2 pt-1">
-                        <strong className="text-xs sm:text-sm font-black font-mono text-slate-900 tabular-nums">
-                          ₹{Number(prod.price || 0)}
-                        </strong>
+                        <div className="flex items-center justify-between gap-1 mt-1.5 pt-1">
+                          <strong className="text-[11px] sm:text-sm font-black font-mono text-slate-900 tabular-nums truncate">
+                            ₹{Number(prod.price || 0)}
+                          </strong>
 
-                        {qty > 0 ? (
-                          <div className="flex items-center gap-0.5 bg-blue-50 border border-blue-200 rounded-lg p-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => updateProductQty(prod.id, -1)}
-                              aria-label={`Decrease ${prod.name}`}
-                              className="w-6 h-6 rounded-md bg-white text-slate-700 hover:bg-slate-100 flex items-center justify-center shadow-2xs"
-                            >
-                              {qty === 1 ? <Trash2 className="w-3 h-3 text-rose-500" /> : <Minus className="w-3 h-3" />}
-                            </button>
-                            <span className="w-5 text-center text-[11px] font-black font-mono text-blue-900 tabular-nums">
-                              {qty}
-                            </span>
+                          {qty > 0 ? (
+                            <div className="flex items-center gap-0.5 bg-blue-50 border border-blue-200 rounded-lg p-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => updateProductQty(prod.id, -1)}
+                                aria-label={`Decrease ${prod.name}`}
+                                className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-white text-slate-700 hover:bg-slate-100 flex items-center justify-center shadow-2xs"
+                              >
+                                {qty === 1 ? <Trash2 className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-rose-500" /> : <Minus className="w-2.5 h-2.5 sm:w-3 sm:h-3" />}
+                              </button>
+                              <span className="w-4 sm:w-5 text-center text-[10px] sm:text-[11px] font-black font-mono text-blue-900 tabular-nums">
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateProductQty(prod.id, 1)}
+                                disabled={qty >= Number(prod.stock ?? 99)}
+                                aria-label={`Increase ${prod.name}`}
+                                className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-blue-600 text-white hover:bg-blue-700 flex items-center justify-center disabled:opacity-40"
+                              >
+                                <Plus className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
                               onClick={() => updateProductQty(prod.id, 1)}
-                              disabled={qty >= Number(prod.stock ?? 99)}
-                              aria-label={`Increase ${prod.name}`}
-                              className="w-6 h-6 rounded-md bg-blue-600 text-white hover:bg-blue-700 flex items-center justify-center disabled:opacity-40"
+                              aria-label={`Add ${prod.name}`}
+                              className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-xs transition shrink-0"
                             >
-                              <Plus className="w-3 h-3" />
+                              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => updateProductQty(prod.id, 1)}
-                            aria-label={`Add ${prod.name}`}
-                            className="w-7 h-7 rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-xs transition shrink-0"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        )}
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {selectedProductItems.length > 0 && (
                 <div className="p-3 rounded-2xl bg-blue-50/50 border border-blue-200/80 space-y-1.5">
@@ -834,6 +909,94 @@ export default function BillPage() {
           </div>
         </article>
       </main>
+
+      <ProductDetailGalleryModal
+        product={detailProduct}
+        quantity={detailProduct ? (productCart[detailProduct.id] || 0) : 0}
+        onUpdateQty={updateProductQty}
+        onClose={() => setDetailProduct(null)}
+        primaryButtonLabel="Add to Bill"
+      />
+
+      {showAllProducts && (
+        <div className="fixed inset-0 z-[80] bg-slate-950/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-5" role="dialog" aria-modal="true" aria-label="All shop products">
+          <div className="w-full sm:max-w-4xl max-h-[92vh] sm:max-h-[82vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-black text-slate-900">All Shop Products</h2>
+                <p className="text-[11px] text-slate-500">{visibleProducts.length} active items · Your bill is kept in place</p>
+              </div>
+              <button type="button" onClick={() => setShowAllProducts(false)} className="w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 flex items-center justify-center" aria-label="Close product catalogue">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-b border-slate-100 space-y-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Search products"
+                  aria-label="Search all shop products"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <div className="flex gap-2 overflow-x-auto pn-no-scrollbar">
+                {productCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold border shrink-0 ${selectedCategory === cat ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200'}`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-y-auto p-3 sm:p-5">
+              {visibleProducts.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">No products match this view.</div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+                  {visibleProducts.map((prod) => {
+                    const qty = productCart[prod.id] || 0;
+                    const maxStock = Number.isFinite(Number(prod.stock)) ? Number(prod.stock) : 99;
+                    return (
+                      <div key={prod.id} className="rounded-2xl border border-slate-200 p-2.5 sm:p-3 flex flex-col min-h-[220px] bg-white">
+                        <button type="button" onClick={() => setDetailProduct(prod)} className="w-full aspect-square rounded-xl bg-slate-50 border border-slate-200 overflow-hidden flex items-center justify-center">
+                          {prod.image ? <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" /> : <ShoppingBag className="w-8 h-8 text-slate-300" />}
+                        </button>
+                        <h3 className="mt-2 text-xs sm:text-sm font-bold text-slate-900 line-clamp-2 min-h-[2.5em]">{prod.name}</h3>
+                        <div className="mt-auto pt-2 flex items-center justify-between gap-2">
+                          <strong className="text-sm font-black font-mono text-slate-900">{formatCurrency(Number(prod.price || 0))}</strong>
+                          {qty > 0 ? (
+                            <div className="flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 p-0.5">
+                              <button type="button" onClick={() => updateProductQty(prod.id, -1)} className="w-7 h-7 rounded-md bg-white flex items-center justify-center" aria-label={`Decrease ${prod.name}`}>{qty === 1 ? <Trash2 className="w-3 h-3 text-rose-500" /> : <Minus className="w-3 h-3" />}</button>
+                              <span className="w-5 text-center text-xs font-black text-blue-900">{qty}</span>
+                              <button type="button" onClick={() => updateProductQty(prod.id, 1)} disabled={qty >= maxStock} className="w-7 h-7 rounded-md bg-blue-600 text-white flex items-center justify-center disabled:opacity-40" aria-label={`Increase ${prod.name}`}><Plus className="w-3 h-3" /></button>
+                            </div>
+                          ) : (
+                            <button type="button" onClick={() => updateProductQty(prod.id, 1)} disabled={maxStock < 1} className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-40">Add</button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-600"><strong className="text-slate-900">{selectedProductItems.reduce((n, item) => n + item.quantity, 0)} items</strong><span className="mx-1">·</span>{formatCurrency(productSubtotal)}</div>
+              <button type="button" onClick={() => setShowAllProducts(false)} className="px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold">Continue to Order</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

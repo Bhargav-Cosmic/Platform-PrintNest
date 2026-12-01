@@ -16,6 +16,37 @@ dotenv.config();
 
 const { Pool } = pg;
 
+export function resolvePrivilegedSupabaseKey(env = process.env) {
+  const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '';
+  return String(key).trim();
+}
+
+function isLoopbackEndpoint(value) {
+  if (!value) return true;
+  try {
+    const hostname = new URL(value).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return ['localhost', '127.0.0.1', '::1'].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function assertNonProductionDatabaseTarget(env = process.env) {
+  const mode = String(env.DATABASE_MODE || 'local').toLowerCase().trim();
+  const nodeEnv = String(env.NODE_ENV || '').toLowerCase().trim();
+  if (!['postgres', 'supabase'].includes(mode) || nodeEnv === 'production') return;
+
+  const remoteDatabase = [env.DATABASE_URL, env.SUPABASE_DB_URL]
+    .some(value => value && !isLoopbackEndpoint(value));
+  const remoteSupabase = env.SUPABASE_URL && !isLoopbackEndpoint(env.SUPABASE_URL);
+  if ((remoteDatabase || remoteSupabase)
+      && env.PRINTNEST_ALLOW_REMOTE_DATABASE_IN_NONPRODUCTION !== 'true') {
+    throw new Error(
+      'Refusing a remote database endpoint outside production. Use DATABASE_MODE=local or a loopback PostgreSQL URL; remote non-production access requires PRINTNEST_ALLOW_REMOTE_DATABASE_IN_NONPRODUCTION=true.'
+    );
+  }
+}
+
 export class DatabaseClient {
   constructor() {
     this.pool = null;
@@ -26,8 +57,10 @@ export class DatabaseClient {
   _ensureInit() {
     this.mode = (process.env.DATABASE_MODE || 'local').toLowerCase().trim();
     this.supabaseUrl = process.env.SUPABASE_URL;
-    this.supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
+    this.supabaseKey = resolvePrivilegedSupabaseKey();
     this.databaseUrl = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL;
+
+    assertNonProductionDatabaseTarget(process.env);
 
     if (this.mode !== 'postgres' && this.mode !== 'supabase') {
       return;
@@ -61,10 +94,10 @@ export class DatabaseClient {
       const missing = [];
       if (!this.databaseUrl || isPlaceholder(this.databaseUrl)) missing.push('DATABASE_URL');
       if (!this.supabaseUrl || isPlaceholder(this.supabaseUrl)) missing.push('SUPABASE_URL');
-      if (!this.supabaseKey || isPlaceholder(this.supabaseKey)) missing.push('SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
+        if (!this.supabaseKey || isPlaceholder(this.supabaseKey)) missing.push('SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY (backend service key)');
 
       throw new Error(
-        `[Database Configuration Error] DATABASE_MODE='${this.mode}' requires either a valid DATABASE_URL or SUPABASE_URL + SUPABASE_SECRET_KEY in environment variables. Missing or placeholder values: ${missing.join(', ')}. For local testing without PostgreSQL, set DATABASE_MODE=local.`
+        `[Database Configuration Error] DATABASE_MODE='${this.mode}' requires either a valid DATABASE_URL or SUPABASE_URL + SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY in environment variables. A publishable or anon key cannot be used for backend database operations. Missing or placeholder values: ${missing.join(', ')}. For local testing without PostgreSQL, set DATABASE_MODE=local.`
       );
     }
   }

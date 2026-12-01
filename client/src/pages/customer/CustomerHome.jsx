@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+  import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
@@ -40,7 +40,7 @@ export default function CustomerHome() {
   });
 
   useEffect(() => {
-    const slug = shopSlug || 'smart-printing';
+    const slug = shopSlug;
     fetch(`/api/shops/${slug}`)
       .then(async (res) => {
         const ct = res.headers.get('content-type') || '';

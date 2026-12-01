@@ -10,6 +10,8 @@ import { createAgentJobPayload } from '../services/fileAccess.js';
 import { localFileStorage } from '../services/storage/localFileStorage.js';
 import { calculateOrderQuote } from './orders.js';
 import { persistOrder } from '../services/orderPersistence.js';
+import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
+import { dispatchMethodBJob } from '../services/printAgentMethod.js';
 
 const router = express.Router();
 
@@ -125,7 +127,7 @@ router.post('/jobs', upload.array('documents', 20), async (req, res) => {
  */
 router.post('/payment/cash', async (req, res) => {
   try { return await handleOrderSubmission(req, res, 'pay_at_counter'); }
-  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' }); }
+  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(Number.isInteger(error.statusCode) ? error.statusCode : 503).json({ success: false, code: error.code, message: error.message || 'Order could not be saved. Please retry.' }); }
 });
 
 /**
@@ -135,7 +137,7 @@ router.post('/payment/cash', async (req, res) => {
 router.post('/payment/confirm', async (req, res) => {
   // Safe payment transition: online payments without real gateway are marked pending verification
   try { return await handleOrderSubmission(req, res, 'pending'); }
-  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(503).json({ success: false, message: 'Order could not be saved. Please retry.' }); }
+  catch (error) { console.error('[Jobs] Order persistence failed:', error); return res.status(Number.isInteger(error.statusCode) ? error.statusCode : 503).json({ success: false, code: error.code, message: error.message || 'Order could not be saved. Please retry.' }); }
 });
 
 async function handleOrderSubmission(req, res, paymentStatus) {
@@ -152,7 +154,7 @@ async function handleOrderSubmission(req, res, paymentStatus) {
   let shop = store.getShopById(shopId) || store.getShopBySlug(shopSlug) || store.getShopById('shop_smart_print');
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
-  if (shop.status === 'suspended' || ((shop.trial_days_left <= 0) && (shop.subscription_status !== 'active'))) {
+  if (shop.status === 'suspended') {
     return res.status(403).json({
       success: false,
       message: 'This shop cannot accept orders because its subscription or free trial has expired.'
@@ -161,30 +163,53 @@ async function handleOrderSubmission(req, res, paymentStatus) {
 
   // Authoritative server-side price calculation
   const quote = calculateOrderQuote(shop, files);
+  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const quotaReservationIds = await reserveOrderQuota({
+    shop,
+    orderId,
+    quote,
+    files,
+    hasFiles: Array.isArray(files) && files.length > 0
+  });
+  let orderPersisted = false;
 
   // Promote files to processing bucket
-  const orderFiles = files.map((file, idx) => {
-    const storedName = path.basename(file.storedName || '');
-    let storageKey;
+  let orderFiles;
+  try {
+    orderFiles = files.map((file, idx) => {
+      const storedName = path.basename(file.storedName || '');
+      let storageKey;
+      try {
+        storageKey = localFileStorage.promoteUpload(storedName);
+      } catch {
+        storageKey = `processing/${storedName}`;
+      }
+      const fullPath = localFileStorage.getPath(storageKey);
+      const checksum = fs.existsSync(fullPath) ? localFileStorage.checksumFile(fullPath) : null;
+
+      return {
+        stored_name: storedName,
+        original_name: file.originalName || `Document-${idx + 1}`,
+        storage_key: storageKey,
+        checksum_sha256: checksum,
+        pages: file.pages || 1,
+        settings: file.settings || {}
+      };
+    });
+  } catch (error) {
     try {
-      storageKey = localFileStorage.promoteUpload(storedName);
-    } catch {
-      storageKey = `processing/${storedName}`;
+      await releaseOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+    } catch (releaseError) {
+      console.error('[Jobs] Failed to release quota reservations after file promotion failed:', {
+        shopId: shop.id,
+        orderId,
+        reservationIds: quotaReservationIds,
+        error: releaseError.message
+      });
     }
-    const fullPath = localFileStorage.getPath(storageKey);
-    const checksum = fs.existsSync(fullPath) ? localFileStorage.checksumFile(fullPath) : null;
+    throw error;
+  }
 
-    return {
-      stored_name: storedName,
-      original_name: file.originalName || `Document-${idx + 1}`,
-      storage_key: storageKey,
-      checksum_sha256: checksum,
-      pages: file.pages || 1,
-      settings: file.settings || {}
-    };
-  });
-
-  const orderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const orderNumber = `PN-${orderId.split('-')[1] || Math.floor(1000 + Math.random() * 9000)}`;
   const primarySettings = orderFiles[0]?.settings || {};
 
@@ -196,7 +221,10 @@ async function handleOrderSubmission(req, res, paymentStatus) {
     id: orderId,
     order_number: orderNumber,
     tracking_token: trackingTokenValue,
-    summary: { tracking_token: trackingTokenValue },
+    summary: {
+      tracking_token: trackingTokenValue,
+      subscription_quota_reservations: quotaReservationIds
+    },
     shop_id: shop.id,
     customer_name: customer_name || 'Walk-in Customer',
     customer_phone: customer_phone || '',
@@ -233,11 +261,39 @@ async function handleOrderSubmission(req, res, paymentStatus) {
       method: isCash ? 'cash' : 'upi',
       status: effectivePaymentStatus
     },
+    subscription_quota_reservations: quotaReservationIds,
     status: 'queued',
     created_at: new Date().toISOString()
   };
 
-  await persistOrder(newOrder);
+  try {
+    await persistOrder(newOrder);
+    orderPersisted = true;
+    try {
+      await commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+    } catch (error) {
+      console.error('[Jobs] Quota reservation remains held after order persistence:', {
+        shopId: shop.id,
+        orderId,
+        reservationIds: quotaReservationIds,
+        error: error.message
+      });
+    }
+  } catch (error) {
+    if (!orderPersisted) {
+      try {
+        await releaseOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
+      } catch (releaseError) {
+        console.error('[Jobs] Failed to release quota reservations after persistence failure:', {
+          shopId: shop.id,
+          orderId,
+          reservationIds: quotaReservationIds,
+          error: releaseError.message
+        });
+      }
+    }
+    throw error;
+  }
 
   // Broadcast WebSocket events to CORRECT rooms
   const io = req.app.get('io');
@@ -248,7 +304,7 @@ async function handleOrderSubmission(req, res, paymentStatus) {
     // 2. Dispatch to Desktop Print Agent room ONLY once payment is completed (paid)
     if (newOrder.payment.status === 'paid') {
       const payload = createAgentJobPayload(newOrder);
-      io.to(`agent_${shop.id}`).emit('NEW_PRINT_JOB', payload);
+      dispatchMethodBJob(io, shop, payload);
     }
   }
 
