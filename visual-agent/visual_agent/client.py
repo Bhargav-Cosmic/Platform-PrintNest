@@ -107,6 +107,7 @@ class VisualAgentRunner:
         self.active = False
         self._stop = threading.Event()
         self._job_lock = threading.Lock()
+        self._handled_jobs = set()
         self.sio = socketio.Client(reconnection=True, reconnection_delay=3, reconnection_delay_max=30)
         self._register_handlers()
 
@@ -216,6 +217,10 @@ class VisualAgentRunner:
         is_test = bool(job.get("is_test_print"))
         if not job_id:
             return
+        if not is_test and not job.get("retry_authorized"):
+            if job_id in self._handled_jobs:
+                return
+            self._handled_jobs.add(job_id)
         with self._job_lock:
             initial_printer = self.resolve_printer_for_file(job, (job.get("files") or [{}])[0])
             if not initial_printer:

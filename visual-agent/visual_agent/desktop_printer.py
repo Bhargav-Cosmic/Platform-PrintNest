@@ -78,13 +78,18 @@ def list_windows_printers():
             attrs = int(entry.get("Attributes") or 0)
             work_offline = bool(attrs & 0x00000400)  # PRINTER_ATTRIBUTE_WORK_OFFLINE
             is_error = bool(status_bits & (0x00000002 | 0x00000080 | 0x00000400))
+            is_virtual = any(
+                v in name.lower() for v in ("microsoft print to pdf", "xps document writer", "onenote", "fax")
+            )
+            is_xerox = (not is_virtual) and any(
+                k in name.lower() for k in ("xerox", "kyocera", "ricoh", "konica", "toshiba", "sharp", "workcentre", "versalink", "altalink", "ir-adv", "bizhub")
+            )
             printers.append({
                 "name": name,
                 "is_default": name.lower() == default_name.lower(),
                 "is_online": not work_offline and not is_error,
-                "classification": "virtual" if any(
-                    v in name.lower() for v in ("microsoft print to pdf", "xps document writer", "onenote", "fax")
-                ) else "physical",
+                "classification": "virtual" if is_virtual else "physical",
+                "device_type": "xerox" if is_xerox else "printer",
             })
         return printers
     except Exception:
@@ -159,63 +164,92 @@ def _select_combobox_option(combo, targets):
 
 
 def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.0, on_step=None):
+    import tempfile
     from pywinauto import Application, Desktop
     from pywinauto.keyboard import send_keys
 
     file_uri = Path(file_path).resolve().as_uri()
+    filename = Path(file_path).name.lower()
+    edge_profile = tempfile.mkdtemp(prefix="printnest_edge_")
     proc = subprocess.Popen(
-        [exe_path, "--new-window", "--disable-extensions", file_uri],
+        [
+            exe_path,
+            f"--user-data-dir={edge_profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+            "--disable-extensions",
+            file_uri,
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     if on_step:
         on_step("reader_launched", f"Opened {Path(file_path).name} in Microsoft Edge")
 
-    app = None
     main_win = None
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            app = Application(backend="uia").connect(process=proc.pid, timeout=1.0)
+            app = Application(backend="uia").connect(process=proc.pid, timeout=0.5)
             wins = [w for w in app.windows() if w.is_visible()]
             if wins:
                 main_win = wins[0]
                 break
         except Exception:
             pass
-        time.sleep(0.3)
-
-    if main_win is None:
-        # Edge may hand off to an existing Edge browser process; locate by filename in window title
-        filename = Path(file_path).name.lower()
         for win in Desktop(backend="uia").windows():
-            title = (win.window_text() or "").lower()
-            if "edge" in title and (filename in title or ".pdf" in title):
-                main_win = win
-                break
+            try:
+                title = (win.window_text() or "").lower()
+                if "edge" in title and filename in title and win.is_visible():
+                    main_win = win
+                    break
+            except Exception:
+                continue
+        if main_win is not None:
+            break
+        time.sleep(0.3)
 
     if main_win is None:
         raise RuntimeError("Microsoft Edge window did not appear in time.")
 
     try:
+        try:
+            main_win.restore()
+        except Exception:
+            pass
         main_win.set_focus()
-        time.sleep(0.6)
+        time.sleep(1.5)
         send_keys("^p")
         if on_step:
             on_step("ctrl_p_sent", "Pressed Ctrl+P to open Print dialog")
 
-        # Locate Print button inside Edge's print preview UI
-        print_btn = _find_first_control(
-            main_win, control_type="Button", name_substrings=("print",), timeout=10.0
-        )
-        if print_btn is None:
-            # Check Desktop windows in case Print dialog opened as a child/popup
+        def _find_print_button(wait_sec):
+            btn = _find_first_control(
+                main_win, control_type="Button", name_substrings=("print",), timeout=wait_sec
+            )
+            if btn is not None:
+                return btn, main_win
             for win in Desktop(backend="uia").windows():
-                if "print" in (win.window_text() or "").lower():
-                    print_btn = _find_first_control(win, control_type="Button", name_substrings=("print",), timeout=2.0)
-                    if print_btn is not None:
-                        main_win = win
-                        break
+                try:
+                    if "print" in (win.window_text() or "").lower():
+                        btn = _find_first_control(win, control_type="Button", name_substrings=("print",), timeout=1.5)
+                        if btn is not None:
+                            return btn, win
+                except Exception:
+                    continue
+            return None, main_win
+
+        # Locate Print button; if PDF was still loading or focus was missed, click & retry Ctrl+P once
+        print_btn, main_win = _find_print_button(5.0)
+        if print_btn is None:
+            try:
+                main_win.click_input()
+            except Exception:
+                main_win.set_focus()
+            time.sleep(1.0)
+            send_keys("^p")
+            print_btn, main_win = _find_print_button(10.0)
 
         if print_btn is None:
             raise RuntimeError("Edge Print dialog did not open after Ctrl+P.")
@@ -287,6 +321,7 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
             proc.terminate()
         except Exception:
             pass
+        shutil.rmtree(edge_profile, ignore_errors=True)
 
 
 def _print_via_sumatra(file_path, exe_path, settings: PrintJobSettings, timeout=45.0, on_step=None):
@@ -360,6 +395,7 @@ def _print_via_sumatra(file_path, exe_path, settings: PrintJobSettings, timeout=
             proc.terminate()
         except Exception:
             pass
+        shutil.rmtree(edge_profile, ignore_errors=True)
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
