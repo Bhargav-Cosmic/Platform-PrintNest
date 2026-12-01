@@ -12,12 +12,13 @@ import { downloadDocument, ensurePrintablePdf, printPdfWithSettings } from './sr
 import { mergeFilePrintSettings, selectPrinterForJob } from './src/jobScheduler.js';
 import { ensureSumatraProvisioned } from './src/sumatraProvisioner.js';
 import { AgentUpdater } from './src/updater.js';
+import { assertExecutionModeMatch, interactivePreflightFailures, normalizeExecutionMode } from './src/executionPolicy.js';
 
 const packagedHome = process.env.PRINTNEST_AGENT_HOME || '';
 const __dirname = path.resolve(packagedHome || path.dirname(path.resolve(process.argv[1] || '.')));
 dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') });
 
-const AGENT_VERSION = '1.2.0';
+const AGENT_VERSION = '1.3.0';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -26,6 +27,7 @@ let config = {
   silentPrint: true,
   autoPrint: true,
   autoDeleteAfterPrint: true,
+  execution_mode: 'normal',
   sumatraPath: path.join(__dirname, 'tools', 'SumatraPDF', 'SumatraPDF.exe')
 };
 
@@ -67,9 +69,11 @@ if (process.argv[2] === '--migrate-config') {
 if (config.version !== AGENT_VERSION || config.uiPort !== undefined) {
   config.version = AGENT_VERSION;
   delete config.uiPort;
+  if (!['normal', 'interactive'].includes(config.execution_mode)) config.execution_mode = 'normal';
   saveConfig();
 } else {
   config.version = AGENT_VERSION;
+  if (!['normal', 'interactive'].includes(config.execution_mode)) config.execution_mode = 'normal';
 }
 
 // Installer/runtime smoke check: validates the bundled app, config, and dependencies without pairing or printing.
@@ -498,6 +502,159 @@ let shopName = '';
 let sumatraHealth = null;
 let lastDiagnostics = null;
 let currentExecutingJob = null;
+let activePrintJobs = 0;
+let pendingExecutionMode = null;
+let agentMutexHold = null;
+
+const nativePrinterPath = path.join(__dirname, 'bin', 'PrintNestPrinter.exe');
+
+function runNativeHelper(args, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(nativePrinterPath)) {
+      reject(Object.assign(new Error('PrintNest Windows helper is missing.'), { code: 'NATIVE_HELPER_MISSING' }));
+      return;
+    }
+    const child = spawn(nativePrinterPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      reject(Object.assign(new Error('PrintNest Windows helper timed out.'), { code: 'NATIVE_HELPER_TIMEOUT' }));
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      const line = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) || stderr.trim().split(/\r?\n/).filter(Boolean).at(-1);
+      let result;
+      try { result = JSON.parse(line || '{}'); } catch {}
+      if (code === 0 && result?.ok) resolve(result);
+      else reject(Object.assign(new Error(result?.error || stderr.trim() || `PrintNest Windows helper exited with code ${code}.`), { code: result?.code || code || 'NATIVE_HELPER_FAILED', result }));
+    });
+  });
+}
+
+async function queryAgentCapabilities() {
+  let desktopUnlocked = false;
+  if (process.platform === 'win32') {
+    try {
+      const result = await runNativeHelper(['--capabilities'], 4000);
+      desktopUnlocked = result.desktop_unlocked === true;
+    } catch { desktopUnlocked = false; }
+  }
+  const sumatraHealthy = sumatraHealth?.status === 'PASS';
+  return {
+    normal: true,
+    interactive: Boolean(sumatraHealthy && desktopUnlocked),
+    sumatra_healthy: sumatraHealthy,
+    desktop_unlocked: desktopUnlocked,
+    printer_supports: cachedPrinters.map(printer => ({
+      name: printer.name,
+      color: capabilityState(printer, 'color', printer.supports_color),
+      duplex: capabilityState(printer, 'duplex', printer.can_duplex),
+      tray: capabilityState(printer, 'tray', Array.isArray(printer.trays) ? 'supported' : 'unknown'),
+      paperSize: capabilityState(printer, 'paperSize', Array.isArray(printer.paper_sizes) ? 'supported' : 'unknown')
+    }))
+  };
+}
+
+function capabilityState(printer, name, fallback) {
+  const value = printer?.capabilities?.[name] ?? fallback;
+  if (value === true || value === 'supported') return 'supported';
+  if (value === false || value === 'unsupported') return 'unsupported';
+  return 'unknown';
+}
+
+async function acquireNamedMutex(name, timeoutMs = 120000) {
+  if (process.platform !== 'win32') return async () => {};
+  if (!fs.existsSync(nativePrinterPath)) throw Object.assign(new Error('The Windows mutex helper is missing.'), { code: 'MUTEX_HELPER_MISSING' });
+  const child = spawn(nativePrinterPath, ['--hold-mutex', '--mutex-name', name, '--timeout', String(Math.max(5, Math.ceil(timeoutMs / 1000)))], {
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  let stdout = '';
+  let stderr = '';
+  let settled = false;
+  let closeResolve;
+  const closed = new Promise(resolve => { closeResolve = resolve; });
+  child.once('close', (code, signal) => closeResolve({ code, signal }));
+  const control = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { child.kill(); } catch {}
+        reject(Object.assign(new Error(`Timed out acquiring ${name}.`), { code: 'MUTEX_TIMEOUT' }));
+      }
+    }, timeoutMs + 5000);
+    const inspect = chunk => {
+      stdout += chunk;
+      const line = stdout.split(/\r?\n/).find(value => value.trim().startsWith('{'));
+      if (!line || settled) return;
+      try {
+        const data = JSON.parse(line);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          if (data.ok && data.acquired) resolve(data);
+          else reject(Object.assign(new Error(data.error || `Could not acquire ${name}.`), { code: data.code || 'MUTEX_FAILED' }));
+        }
+      } catch {}
+    };
+    child.stdout.setEncoding('utf8').on('data', inspect);
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', code => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(Object.assign(new Error(stderr.trim() || `Mutex helper exited with code ${code}.`), { code: 'MUTEX_HELPER_EXITED' }));
+    });
+  });
+  if (!control.acquired) throw Object.assign(new Error(`Could not acquire ${name}.`), { code: 'MUTEX_FAILED' });
+  return async () => {
+    if (!child.killed && child.exitCode === null) child.stdin.end();
+    await closed;
+  };
+}
+
+async function applyExecutionMode(mode) {
+  if (!['normal', 'interactive'].includes(mode)) return false;
+  config.execution_mode = mode;
+  pendingExecutionMode = null;
+  saveConfig();
+  const capabilities = await queryAgentCapabilities();
+  socket?.emit('agent:mode_updated', { execution_mode: mode, capabilities });
+  writeRuntimeStatus({ executionMode: mode });
+  emitAgentLog('SUCCESS', `Print execution mode set to ${mode}.`, { source: 'mode' });
+  return true;
+}
+
+async function requestExecutionMode(mode) {
+  if (!['normal', 'interactive'].includes(mode)) return false;
+  if (activePrintJobs > 0) {
+    pendingExecutionMode = mode;
+    emitAgentLog('INFO', `Mode change to ${mode} queued until ${activePrintJobs} active job(s) finish.`, { source: 'mode' });
+    socket?.emit('agent:mode_switch_pending', { execution_mode: mode, active_jobs: activePrintJobs });
+    return true;
+  }
+  return applyExecutionMode(mode);
+}
+
+async function acquirePrintnestMutex(name, timeoutMs) {
+  try {
+    return await acquireNamedMutex(name, timeoutMs);
+  } catch (error) {
+    if (packagedHome) throw error;
+    emitAgentLog('WARNING', `Development mode is running without the ${name} mutex (${error.message}). Build the updated helper to test cross-process exclusion.`, { source: 'mutex' });
+    return async () => {};
+  }
+}
 
 let lastDiscoveryAt = 0;
 let discoveryInFlight = null;
@@ -768,9 +925,12 @@ function setupSocket() {
     }
 
     if (shopToken) {
+      const capabilities = await queryAgentCapabilities();
       socket.emit('agent:register', {
         token: shopToken,
         version: config.version,
+        execution_mode: config.execution_mode,
+        capabilities,
         device_name: os.hostname(),
         printers: cachedPrinters,
         sumatra_health: sumatraHealth,
@@ -787,6 +947,11 @@ function setupSocket() {
     selectedPrinterNames = Array.isArray(data.selected_printers) ? data.selected_printers : [];
     deviceTypeOverrides = data.device_types || {};
     deviceConfigs = data.device_configs || {};
+    const serverMode = normalizeExecutionMode(data.execution_mode);
+    if (serverMode) {
+      config.execution_mode = serverMode;
+      saveConfig();
+    }
     cachedPrinters = applyDeviceTypeOverrides(cachedPrinters);
     writeRuntimeStatus({
       paired: true,
@@ -794,6 +959,9 @@ function setupSocket() {
       shopName,
       lastError: null,
       printerCount: cachedPrinters.length
+    });
+    void queryAgentCapabilities().then(capabilities => {
+      socket?.emit('agent:mode_updated', { execution_mode: config.execution_mode, capabilities });
     });
     emitAgentLog('SUCCESS', `Authenticated for shop "${shopName}" (${selectedPrinterNames.length} active printer(s)).`, { source: 'socket' });
 
@@ -803,6 +971,7 @@ function setupSocket() {
       socket.emit('agent:heartbeat', {
         version: config.version,
         printers: cachedPrinters,
+        capabilities: await queryAgentCapabilities(),
         sumatra_health: sumatraHealth,
         update_status: updater.state,
         current_job: currentExecutingJob
@@ -832,8 +1001,17 @@ function setupSocket() {
 
   socket.on('agent:error', (data) => {
     const errMsg = data?.message || 'Agent authentication failed';
-    writeRuntimeStatus({ connected: false, lastError: errMsg });
-    emitAgentLog('ERROR', `Authentication Error: ${errMsg}`, { source: 'socket' });
+    writeRuntimeStatus({ connected: false, lastError: errMsg, lastErrorCode: data?.code || null, requiredAgentVersion: data?.required_version || null });
+    emitAgentLog('ERROR', `Authentication Error: ${errMsg}`, { source: 'socket', error_code: data?.code || null });
+  });
+
+  socket.on('agent:set_execution_mode', (data = {}) => {
+    const nextMode = normalizeExecutionMode(data.execution_mode);
+    if (!nextMode) {
+      socket.emit('agent:mode_updated', { execution_mode: config.execution_mode, error_code: 'INVALID_EXECUTION_MODE' });
+      return;
+    }
+    void requestExecutionMode(nextMode);
   });
 
   socket.on('connect_error', (err) => {
@@ -951,16 +1129,42 @@ function setupSocket() {
   });
 }
 
+if (process.platform === 'win32') {
+  try {
+    agentMutexHold = await acquirePrintnestMutex('Global\\PrintNest_Agent', 5000);
+  } catch (error) {
+    console.error(`[Agent] Another PrintNest agent is already active or single-instance protection failed: ${error.message}`);
+    if (packagedHome) process.exit(1);
+  }
+  process.once('exit', () => {
+    try { agentMutexHold?.(); } catch {}
+  });
+}
+
 setupSocket();
 
 async function drainJobQueue() {
+  if (pendingExecutionMode) return;
   const pendingJobs = jobQueue.getAllJobs().filter(item => item.status === 'pending');
   if (pendingJobs.length === 0) return;
   await refreshPrinterInventory(false);
   for (const job of pendingJobs) {
+    if (pendingExecutionMode) return;
     const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
     if (!choice.printer) {
+      const previous = jobQueue.getJob?.(job.job_id) || job;
       jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: choice.reason });
+      // Keep the server/customer tracker in sync while this job waits for a
+      // compatible selected device. Report only when the reason changes to
+      // avoid emitting a status update on every heartbeat.
+      if (socket?.connected && previous.wait_reason !== choice.reason) {
+        socket.emit('agent:job_update', {
+          job_id: job.job_id,
+          status: 'waiting_for_printer',
+          wait_reason: choice.reason,
+          requested_device: (job.print_config?.print_type === 'xerox' || job.print_config?.service_type === 'xerox') ? 'Xerox machine' : 'printer'
+        });
+      }
       if (!choice.waiting) failQueuedJob(job, choice.reason);
       continue;
     }
@@ -968,9 +1172,15 @@ async function drainJobQueue() {
     if (!jobQueue.claim(job.job_id)) continue;
     jobQueue.updateStatus(job.job_id, 'processing', { printer_name: printer.name, wait_reason: null });
     busyPrinters.add(printer.name);
+    activePrintJobs += 1;
     void processPrintJob(job, printer).finally(() => {
       busyPrinters.delete(printer.name);
-      void drainJobQueue();
+      activePrintJobs = Math.max(0, activePrintJobs - 1);
+      if (activePrintJobs === 0 && pendingExecutionMode) {
+        void applyExecutionMode(pendingExecutionMode).finally(() => drainJobQueue());
+      } else {
+        void drainJobQueue();
+      }
     });
   }
 }
@@ -995,9 +1205,28 @@ async function processPrintJob(job, selectedPrinter) {
     : (job.file_url ? [{ url: job.file_url, original_name: job.file_name }] : []);
   let processStarted = false;
   let submitted = false;
+  let releasePrintMutex = async () => {};
   currentExecutingJob = { job_id: job.job_id, printer_name: selectedPrinter.name, started_at: new Date().toISOString() };
 
   try {
+    const requestedMode = assertExecutionModeMatch(job.execution_mode || config.execution_mode || 'normal', config.execution_mode || 'normal');
+    if (requestedMode === 'interactive') {
+      const capabilities = await queryAgentCapabilities();
+      const expectedSumatra = String(config.sumatraVersion || '3.6.1');
+      const reasons = interactivePreflightFailures({
+        desktopUnlocked: capabilities.desktop_unlocked,
+        sumatraHealthy: capabilities.sumatra_healthy,
+        sumatraVersion: sumatraHealth?.version,
+        requiredSumatraVersion: expectedSumatra
+      });
+      if (reasons.length) {
+        throw Object.assign(new Error(reasons.join(' ')), {
+          code: 'INTERACTIVE_PRECHECK_FAILED',
+          error_code: 'INTERACTIVE_PRECHECK_FAILED',
+          submitted: false
+        });
+      }
+    }
     if (jobFiles.length === 0) {
       throw new Error('This order does not include any printable document file.');
     }
@@ -1076,20 +1305,35 @@ async function processPrintJob(job, selectedPrinter) {
     socket?.emit('agent:job_update', { job_id: job.job_id, status: 'printing', printer_name: currentPrinter.name, is_test: job.is_test });
 
     let lastSpoolResult = null;
-    for (const item of validatedFiles) {
-      const printConfig = mergeFilePrintSettings(jobConfig, item.settings);
-      printConfig.printer_name = currentPrinter.name;
-      lastSpoolResult = await printPdfWithSettings(item.printablePath, printConfig, {
-        sumatraPath: config.sumatraPath,
-        printerCapabilities: currentPrinter,
-        printers: cachedPrinters,
-        tempDirectory: cacheDir,
-        timeout: config.printTimeoutMs || 120000,
-        onSubmitted: () => {
-          processStarted = true;
-          jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: currentPrinter.name });
-        }
-      });
+    releasePrintMutex = await acquirePrintnestMutex('Global\\PrintNest_JobExec', config.printMutexTimeoutMs || 120000);
+    try {
+      for (const item of validatedFiles) {
+        const printConfig = mergeFilePrintSettings(jobConfig, item.settings);
+        printConfig.printer_name = currentPrinter.name;
+        lastSpoolResult = await printPdfWithSettings(item.printablePath, printConfig, {
+          sumatraPath: config.sumatraPath,
+          printerCapabilities: currentPrinter,
+          printers: cachedPrinters,
+          tempDirectory: cacheDir,
+          interactiveUi: requestedMode === 'interactive',
+          nativePrinterPath,
+          uiAutomationTimeoutMs: config.uiAutomationTimeoutMs || 30000,
+          timeout: config.printTimeoutMs || 120000,
+          onProgress: progress => socket?.emit('agent:job_update', {
+            job_id: job.job_id,
+            status: 'printing',
+            printer_name: currentPrinter.name,
+            progress
+          }),
+          onSubmitted: () => {
+            processStarted = true;
+            jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: currentPrinter.name });
+          }
+        });
+      }
+    } finally {
+      await releasePrintMutex();
+      releasePrintMutex = async () => {};
     }
 
     const spoolConfirmed = lastSpoolResult?.spoolerCompletion === 'confirmed';
@@ -1099,13 +1343,21 @@ async function processPrintJob(job, selectedPrinter) {
       ? 'Windows Spooler confirmed print completion'
       : (lastSpoolResult?.spoolerCompletion === 'spooling' ? 'Windows Spooler actively spooling job' : 'Submitted to Windows Print Spooler');
 
-    emitAgentLog('SUCCESS', `${completionBasis} on ${currentPrinter.name}.`, { job_id: job.job_id, printer_name: currentPrinter.name });
+    if (lastSpoolResult?.settingsFallback || (lastSpoolResult?.warnings || []).length) {
+      emitAgentLog('WARNING', `Print submitted with driver setting fallback: ${(lastSpoolResult.warnings || []).join('; ') || 'one or more requested settings used driver defaults.'}`, {
+        job_id: job.job_id, printer_name: currentPrinter.name, settings_fallback: true
+      });
+    }
+    emitAgentLog('SUCCESS', `${completionBasis} on ${currentPrinter.name}${requestedMode === 'interactive' ? ' through the Automated Print Agent dialog' : ''}.`, { job_id: job.job_id, printer_name: currentPrinter.name });
     jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: currentPrinter.name, completion_basis: completionBasis });
     submitted = true;
     socket?.emit('agent:job_update', {
       job_id: job.job_id,
       status: nextServerStatus,
       spooler_completion: lastSpoolResult?.spoolerCompletion || 'not_observable',
+      spooler_job_id: lastSpoolResult?.spoolerJobId || null,
+      settings_fallback: Boolean(lastSpoolResult?.settingsFallback || (lastSpoolResult?.warnings || []).length),
+      warnings: lastSpoolResult?.warnings || [],
       printer_name: currentPrinter.name,
       is_test: job.is_test
     });
@@ -1116,6 +1368,7 @@ async function processPrintJob(job, selectedPrinter) {
     emitAgentLog('ERROR', `Print job ${localState}: ${err.message}`, { job_id: job.job_id, printer_name: selectedPrinter.name });
     jobQueue.updateStatus(job.job_id, localState, {
       error_message: err.message,
+      error_code: err.error_code || err.code || null,
       printer_name: selectedPrinter.name,
       stdout: err.stdout || '',
       stderr: err.stderr || '',
@@ -1126,11 +1379,13 @@ async function processPrintJob(job, selectedPrinter) {
       job_id: job.job_id,
       status: serverState,
       error_message: err.message,
+      error_code: err.error_code || err.code || null,
       printer_name: selectedPrinter.name,
       retry_confirmation_required: uncertain,
       is_test: job.is_test
     });
   } finally {
+    try { await releasePrintMutex(); } catch {}
     currentExecutingJob = null;
     if (config.autoDeleteAfterPrint || !submitted) {
       for (const name of fs.readdirSync(cacheDir).filter(name => name.startsWith(`${safeJobId}_`) && (name.endsWith('.pdf') || name.endsWith('.tmp')))) {

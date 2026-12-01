@@ -13,9 +13,24 @@ $installDir = Join-Path $env:TEMP ("PrintNestAgent-InstallTest-" + [Guid]::NewGu
 $testServerUrl = 'http://127.0.0.1:1'
 $installerProcess = $null
 $agentStarted = $false
+$credentialTestMarkerCreated = $false
+$credentialExisted = Test-Path -LiteralPath $credentialPath
+$credentialHashBefore = if ($credentialExisted) { (Get-FileHash -LiteralPath $credentialPath -Algorithm SHA256).Hash } else { $null }
+
+function Invoke-CapturedProcess {
+    param([string]$FilePath, [string[]]$Arguments)
+    $probeId = [Guid]::NewGuid().ToString('N')
+    $stdoutPath = Join-Path $env:TEMP "printnest-probe-$probeId.stdout"
+    $stderrPath = Join-Path $env:TEMP "printnest-probe-$probeId.stderr"
+    try {
+        $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        return ((Get-Content -LiteralPath $stdoutPath -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)).Trim()
+    } finally {
+        Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+    }
+}
 
 if (Test-Path -LiteralPath $uninstallKey) { throw 'An existing PrintNest Agent installation was found. Run this validation only on a clean Windows test account.' }
-if (Test-Path -LiteralPath $credentialPath) { throw 'A PrintNest DPAPI credential exists for this Windows user; refusing an uninstall test that would remove it.' }
 if (Get-Process -Name 'PrintNestRuntime' -ErrorAction SilentlyContinue) { throw 'A PrintNest runtime is already running; refusing to interfere with it.' }
 
 try {
@@ -24,10 +39,18 @@ try {
     $installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList $arguments -Wait -PassThru
     if ($installerProcess.ExitCode -ne 0) { throw "Installer exited with code $($installerProcess.ExitCode)." }
 
-    $requiredFiles = @('PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'LaunchPrintNest.vbs', 'config.json', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'tools/SumatraPDF/SumatraPDF.exe', 'tools/SumatraPDF-source-3.6.1.zip', 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
+    $requiredFiles = @('PrintNestRuntime.exe', 'PrintNestAgent.mjs', 'LaunchPrintNest.vbs', 'config.json', 'Node-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'bin/PrintNestPrinter.exe', 'tools/SumatraPDF/SumatraPDF.exe', 'tools/SumatraPDF-source-3.6.1.zip', 'tools/SumatraPDF-COPYING.txt', 'tools/SumatraPDF-COPYING.BSD.txt')
     foreach ($name in $requiredFiles) {
         if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed file is missing: $name" }
     }
+    $automationProbe = Invoke-CapturedProcess (Join-Path $installDir 'bin/PrintNestPrinter.exe') @('--automate-print-dialog', '--pid', '0', '--printer', '__printnest_capability_probe__')
+    if ($automationProbe -notmatch '"code":"INVALID_ARGUMENTS"') { throw "Installed UI Automation helper is missing the interactive dialog command: $automationProbe" }
+    $helperSelfTest = (& (Join-Path $installDir 'bin/PrintNestPrinter.exe') '--self-test' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $helperSelfTest -notmatch '"named-mutex"') { throw "Installed helper lacks required mutex/spooler features: $helperSelfTest" }
+    $capabilityProbe = (& (Join-Path $installDir 'bin/PrintNestPrinter.exe') '--capabilities' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $capabilityProbe -notmatch '"desktop_unlocked":(true|false)') { throw "Installed helper capability check failed: $capabilityProbe" }
+    $spoolerProbe = Invoke-CapturedProcess (Join-Path $installDir 'bin/PrintNestPrinter.exe') @('--poll-job', '--printer', '__printnest_probe__', '--job-id', '0')
+    if ($spoolerProbe -notmatch '"code":"INVALID_ARGUMENTS"') { throw "Installed helper is missing spooler polling: $spoolerProbe" }
     if (Get-ChildItem -LiteralPath $installDir -Recurse -File -Filter '*.js' | Select-Object -First 1) {
         throw 'Loose JavaScript source files are present in the installation.'
     }
@@ -73,16 +96,31 @@ try {
     $agentStarted = $false
     $uninstaller = Join-Path $installDir 'unins000.exe'
     if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller executable is missing.' }
+    if (-not $credentialExisted) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $credentialPath) -Force | Out-Null
+        [IO.File]::WriteAllText($credentialPath, 'PrintNest installer uninstall preservation test marker')
+        $credentialTestMarkerCreated = $true
+    }
     $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
     if ($uninstallProcess.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstallProcess.ExitCode)." }
     if (Test-Path -LiteralPath $installDir) { throw 'Uninstall left the installation directory behind.' }
     if (Test-Path -LiteralPath $uninstallKey) { throw 'Uninstall registration was not removed.' }
     $runKey = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
     if ($runKey -and $runKey.PSObject.Properties.Name -contains 'PrintNest Agent') { throw 'Automatic startup registration was not removed.' }
-    if (Test-Path -LiteralPath $credentialPath) { throw 'Uninstall left an agent DPAPI credential behind.' }
-    Write-Host 'Uninstall and cleanup checks passed.'
+    if ($credentialExisted) {
+        if (-not (Test-Path -LiteralPath $credentialPath) -or (Get-FileHash -LiteralPath $credentialPath -Algorithm SHA256).Hash -ne $credentialHashBefore) {
+            throw 'Uninstall changed or removed the existing per-user credential.'
+        }
+    } elseif (-not (Test-Path -LiteralPath $credentialPath) -or (Get-Content -LiteralPath $credentialPath -Raw) -ne 'PrintNest installer uninstall preservation test marker') {
+        throw 'Uninstall failed to preserve the per-user credential test marker.'
+    }
+    Write-Host 'Uninstall, startup cleanup, and DPAPI credential preservation checks passed.'
 } finally {
     if ($agentStarted) { Stop-Process -Name 'PrintNestRuntime' -Force -ErrorAction SilentlyContinue }
+    if ($credentialTestMarkerCreated -and (Test-Path -LiteralPath $credentialPath)) {
+        Remove-Item -LiteralPath $credentialPath -Force
+        Remove-Item -LiteralPath (Split-Path -Parent $credentialPath) -Force -ErrorAction SilentlyContinue
+    }
     if ((Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath (Join-Path $installDir 'unins000.exe'))) {
         Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -ErrorAction SilentlyContinue | Out-Null
     }

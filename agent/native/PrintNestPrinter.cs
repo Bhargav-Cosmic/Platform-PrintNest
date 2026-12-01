@@ -9,6 +9,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Diagnostics;
+using System.Windows.Automation;
 using Windows.Data.Pdf;
 using Windows.Foundation;
 using Windows.Storage;
@@ -53,6 +55,9 @@ namespace PrintNestNative
             IntPtr pDevModeInput,
             int fMode);
 
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool EnumJobs(IntPtr hPrinter, uint firstJob, uint noJobs, uint level, IntPtr jobs, uint bufferSize, out uint bytesNeeded, out uint jobsReturned);
+
         [DllImport("kernel32.dll")]
         public static extern IntPtr GlobalLock(IntPtr hMem);
 
@@ -61,6 +66,18 @@ namespace PrintNestNative
 
         [DllImport("kernel32.dll")]
         public static extern IntPtr GlobalFree(IntPtr hMem);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint desiredAccess);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool CloseDesktop(IntPtr desktop);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public struct DEVMODEW
@@ -117,9 +134,14 @@ namespace PrintNestNative
         public string Orientation = "portrait";
         public string Tray = "default";
         public string Scale = "fit";
+        public string MutexName = "";
+        public string Document = "";
+        public int JobId;
         public double ScalePercent = 100.0;
         public bool Collate = true;
         public int Dpi = 300;
+        public int TargetProcessId;
+        public int TimeoutSeconds = 30;
     }
 
     internal static class JsonHelper
@@ -164,11 +186,31 @@ namespace PrintNestNative
                 {
                     return RunListPrinters();
                 }
+                if (opts.Command == "capabilities")
+                {
+                    return RunCapabilities();
+                }
+                if (opts.Command == "poll-job")
+                {
+                    return RunPollJob(opts);
+                }
+                if (opts.Command == "find-job")
+                {
+                    return RunFindJob(opts);
+                }
+                if (opts.Command == "hold-mutex")
+                {
+                    return RunHoldMutex(opts);
+                }
+                if (opts.Command == "automate-print-dialog")
+                {
+                    return RunAutomatePrintDialog(opts);
+                }
                 if (opts.Command == "print")
                 {
                     return RunPrint(opts);
                 }
-                Console.Error.WriteLine("{\"ok\":false,\"error\":\"Usage: PrintNestPrinter.exe --self-test | --list-printers | --print --printer NAME --file PDF [options]\"}");
+                Console.Error.WriteLine("{\"ok\":false,\"error\":\"Usage: PrintNestPrinter.exe --self-test | --list-printers | --capabilities | --poll-job --printer NAME --job-id ID | --find-job --printer NAME --document NAME | --hold-mutex [options] | --automate-print-dialog --pid PID --printer NAME | --print --printer NAME --file PDF [options]\"}");
                 return 2;
             }
             catch (Exception ex)
@@ -193,7 +235,26 @@ namespace PrintNestNative
                 {
                     case "--self-test": opts.Command = "self-test"; break;
                     case "--list-printers": opts.Command = "list-printers"; break;
+                    case "--capabilities": opts.Command = "capabilities"; break;
+                    case "--poll-job": opts.Command = "poll-job"; break;
+                    case "--find-job": opts.Command = "find-job"; break;
+                    case "--hold-mutex": opts.Command = "hold-mutex"; break;
                     case "--print": opts.Command = "print"; break;
+                    case "--automate-print-dialog": opts.Command = "automate-print-dialog"; break;
+                    case "--pid":
+                        int pid;
+                        if (int.TryParse(NextArg(args, ref i), out pid)) opts.TargetProcessId = pid;
+                        break;
+                    case "--timeout":
+                        int timeout;
+                        if (int.TryParse(NextArg(args, ref i), out timeout)) opts.TimeoutSeconds = Math.Max(5, Math.Min(300, timeout));
+                        break;
+                    case "--mutex-name": opts.MutexName = NextArg(args, ref i); break;
+                    case "--document": opts.Document = NextArg(args, ref i); break;
+                    case "--job-id":
+                        int jobId;
+                        if (int.TryParse(NextArg(args, ref i), out jobId)) opts.JobId = jobId;
+                        break;
                     case "--printer": opts.Printer = NextArg(args, ref i); break;
                     case "--file": opts.File = NextArg(args, ref i); break;
                     case "--output-file": opts.OutputFile = NextArg(args, ref i); break;
@@ -236,8 +297,153 @@ namespace PrintNestNative
             {
                 winrtPdf = false;
             }
-            Console.WriteLine("{\"ok\":" + (winrtPdf ? "true" : "false") + ",\"winrt_pdf\":" + (winrtPdf ? "true" : "false") + ",\"printers_count\":" + count + "}");
+            Console.WriteLine("{\"ok\":" + (winrtPdf ? "true" : "false") + ",\"winrt_pdf\":" + (winrtPdf ? "true" : "false") + ",\"printers_count\":" + count + ",\"features\":[\"ui-automation\",\"desktop-capability\",\"named-mutex\"]}");
             return winrtPdf ? 0 : 1;
+        }
+
+        private static int RunCapabilities()
+        {
+            IntPtr desktop = NativeWin32.OpenInputDesktop(0, false, 0x0001);
+            bool unlocked = desktop != IntPtr.Zero;
+            if (unlocked) NativeWin32.CloseDesktop(desktop);
+            Console.WriteLine("{\"ok\":true,\"desktop_unlocked\":" + (unlocked ? "true" : "false") + "}");
+            return 0;
+        }
+
+        private static int RunHoldMutex(PrintOptions opts)
+        {
+            string name = string.IsNullOrWhiteSpace(opts.MutexName) ? @"Global\PrintNest_JobExec" : opts.MutexName;
+            bool created;
+            using (var mutex = new Mutex(false, name, out created))
+            {
+                bool acquired = false;
+                try
+                {
+                    try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(Math.Max(1, Math.Min(300, opts.TimeoutSeconds)))); }
+                    catch (AbandonedMutexException) { acquired = true; }
+                    if (!acquired)
+                    {
+                        Console.WriteLine("{\"ok\":false,\"acquired\":false,\"code\":\"MUTEX_TIMEOUT\"}");
+                        return 10;
+                    }
+                    Console.WriteLine("{\"ok\":true,\"acquired\":true}");
+                    Console.Out.Flush();
+                    Console.ReadLine();
+                    return 0;
+                }
+                finally
+                {
+                    if (acquired) mutex.ReleaseMutex();
+                }
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct JOB_INFO_1
+        {
+            [StructLayout(LayoutKind.Sequential)]
+            public struct SYSTEMTIME
+            {
+                public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds;
+            }
+
+            public int JobId;
+            public IntPtr PrinterName;
+            public IntPtr MachineName;
+            public IntPtr UserName;
+            public IntPtr Document;
+            public IntPtr DataType;
+            public IntPtr StatusText;
+            public uint Status;
+            public uint Priority;
+            public uint Position;
+            public uint TotalPages;
+            public uint PagesPrinted;
+            public SYSTEMTIME Submitted;
+        }
+
+        private sealed class SpoolJob
+        {
+            public int Id;
+            public string Document;
+            public uint Status;
+        }
+
+        private static List<SpoolJob> ReadSpoolJobs(string printerName)
+        {
+            IntPtr handle;
+            if (!NativeWin32.OpenPrinter(printerName, out handle, IntPtr.Zero))
+                throw new InvalidOperationException("Windows could not open printer queue " + printerName + ".");
+            try
+            {
+                uint needed, returned;
+                NativeWin32.EnumJobs(handle, 0, 256, 1, IntPtr.Zero, 0, out needed, out returned);
+                if (needed == 0) return new List<SpoolJob>();
+                IntPtr buffer = Marshal.AllocHGlobal((int)needed);
+                try
+                {
+                    if (!NativeWin32.EnumJobs(handle, 0, 256, 1, buffer, needed, out needed, out returned))
+                        throw new InvalidOperationException("Could not enumerate Windows printer queue jobs.");
+                    var jobs = new List<SpoolJob>();
+                    int size = Marshal.SizeOf(typeof(JOB_INFO_1));
+                    for (int index = 0; index < returned; index++)
+                    {
+                        var item = (JOB_INFO_1)Marshal.PtrToStructure(IntPtr.Add(buffer, index * size), typeof(JOB_INFO_1));
+                        jobs.Add(new SpoolJob {
+                            Id = item.JobId,
+                            Document = item.Document == IntPtr.Zero ? "" : Marshal.PtrToStringUni(item.Document),
+                            Status = item.Status
+                        });
+                    }
+                    return jobs;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { NativeWin32.ClosePrinter(handle); }
+        }
+
+        private static string SpoolState(uint status)
+        {
+            const uint error = 0x00000002 | 0x00000020 | 0x00000040 | 0x00000200 | 0x00000400;
+            if ((status & 0x00000080) != 0 || (status & 0x00001000) != 0) return "printed";
+            if ((status & 0x00000100) != 0 || (status & 0x00000004) != 0) return "deleted";
+            if ((status & error) != 0) return "error";
+            if ((status & (0x00000008 | 0x00000010)) != 0) return "spooling";
+            return "queued";
+        }
+
+        private static int RunPollJob(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer) || opts.JobId <= 0)
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--printer and a positive --job-id are required.\"}");
+                return 2;
+            }
+            var job = ReadSpoolJobs(opts.Printer).FirstOrDefault(item => item.Id == opts.JobId);
+            if (job == null)
+            {
+                Console.WriteLine("{\"ok\":true,\"job_id\":" + opts.JobId + ",\"state\":\"not_found\"}");
+                return 0;
+            }
+            Console.WriteLine("{\"ok\":true,\"job_id\":" + job.Id + ",\"state\":" + JsonHelper.Esc(SpoolState(job.Status)) + ",\"raw_status\":" + job.Status + ",\"document\":" + JsonHelper.Esc(job.Document) + "}");
+            return 0;
+        }
+
+        private static int RunFindJob(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.Document))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--printer and --document are required.\"}");
+                return 2;
+            }
+            var job = ReadSpoolJobs(opts.Printer)
+                .Where(item => string.Equals(item.Document, opts.Document, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(item => item.Id)
+                .FirstOrDefault();
+            Console.WriteLine(job == null
+                ? "{\"ok\":true,\"job_id\":null,\"state\":\"not_found\"}"
+                : "{\"ok\":true,\"job_id\":" + job.Id + ",\"state\":" + JsonHelper.Esc(SpoolState(job.Status)) + "}");
+            return 0;
         }
 
         private static int RunListPrinters()
@@ -277,6 +483,130 @@ namespace PrintNestNative
             }
             Console.WriteLine("{\"ok\":true,\"printers\":[" + string.Join(",", entries) + "]}");
             return 0;
+        }
+
+        private static int RunAutomatePrintDialog(PrintOptions opts)
+        {
+            if (opts.TargetProcessId <= 0 || string.IsNullOrWhiteSpace(opts.Printer))
+                return UiAutomationFailure("INVALID_ARGUMENTS", "A Sumatra process ID and selected printer are required.", 2);
+
+            IntPtr desktop = NativeWin32.OpenInputDesktop(0, false, 0x0001);
+            if (desktop == IntPtr.Zero)
+                return UiAutomationFailure("NO_INTERACTIVE_DESKTOP", "Unlock and sign in to the Windows desktop to use Automated Print Agent.", 3);
+            NativeWin32.CloseDesktop(desktop);
+
+            Process target;
+            try { target = Process.GetProcessById(opts.TargetProcessId); }
+            catch { return UiAutomationFailure("TARGET_PROCESS_MISSING", "The Sumatra print process is no longer running.", 4); }
+            if (!string.Equals(target.ProcessName, "SumatraPDF", StringComparison.OrdinalIgnoreCase))
+                return UiAutomationFailure("UNEXPECTED_TARGET_PROCESS", "The print dialog process is not SumatraPDF.", 5);
+
+            bool installed = false;
+            foreach (string installedPrinter in PrinterSettings.InstalledPrinters)
+            {
+                if (string.Equals(installedPrinter, opts.Printer, StringComparison.OrdinalIgnoreCase))
+                {
+                    installed = true;
+                    break;
+                }
+            }
+            if (!installed)
+                return UiAutomationFailure("PRINTER_NOT_INSTALLED", "The selected printer is no longer installed on this PC.", 6);
+
+            string[] printNames = { "print", "druck", "imprimir", "imprimer", "stampa", "печать", "印刷", "打印", "인쇄", "afdrukken", "skriv ut", "tisk" };
+            string[] cancelNames = { "cancel", "abbrechen", "cancelar", "annuler", "anuluj", "отмена", "取消", "취소", "annuleren", "avbryt", "zrušit" };
+            var processCondition = new PropertyCondition(AutomationElement.ProcessIdProperty, opts.TargetProcessId);
+            var buttonCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(Math.Max(5, Math.Min(300, opts.TimeoutSeconds)));
+
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    AutomationElementCollection windows = AutomationElement.RootElement.FindAll(TreeScope.Children, processCondition);
+                    foreach (AutomationElement window in windows)
+                    {
+                        AutomationElementCollection buttons = window.FindAll(TreeScope.Descendants, buttonCondition);
+                        AutomationElement printButton = null;
+                        bool hasCancel = false;
+                        var dialogText = new StringBuilder(window.Current.Name ?? string.Empty);
+                        foreach (AutomationElement button in buttons)
+                        {
+                            string name = (button.Current.Name ?? string.Empty).Replace("&", string.Empty).Trim();
+                            dialogText.Append(' ').Append(name);
+                            if (printNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
+                                printButton = button;
+                            if (cancelNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
+                                hasCancel = true;
+                        }
+                        AutomationElementCollection allControls = window.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                        foreach (AutomationElement control in allControls)
+                        {
+                            try
+                            {
+                                dialogText.Append(' ').Append(control.Current.Name ?? string.Empty);
+                                object valuePattern;
+                                if (control.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern))
+                                    dialogText.Append(' ').Append(((ValuePattern)valuePattern).Current.Value ?? string.Empty);
+                            }
+                            catch (ElementNotAvailableException) { }
+                            catch (InvalidOperationException) { }
+                        }
+
+                        bool targetQueueVisible = dialogText.ToString().IndexOf(opts.Printer, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (printButton == null || !hasCancel || !targetQueueVisible) continue;
+                        Console.WriteLine("{\"step\":\"dialog_opened\",\"ok\":true}");
+                        Console.Out.Flush();
+                        if (!printButton.Current.IsEnabled)
+                            return UiAutomationFailure("PRINT_BUTTON_DISABLED", "The Sumatra Print control is disabled. No print was submitted.", 7);
+
+                        NativeWin32.SetForegroundWindow(new IntPtr(window.Current.NativeWindowHandle));
+                        object pattern;
+                        if (!printButton.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+                            return UiAutomationFailure("PRINT_BUTTON_NOT_INVOKABLE", "Sumatra did not expose a safe Print action. No print was submitted.", 8);
+
+                        ((InvokePattern)pattern).Invoke();
+                        Console.WriteLine("{\"step\":\"print_clicked\",\"ok\":true}");
+                        Console.WriteLine("{\"ok\":true,\"clicked_print\":true,\"code\":\"PRINT_BUTTON_INVOKED\"}");
+                        return 0;
+                    }
+                }
+                catch (ElementNotAvailableException) { }
+                catch (InvalidOperationException) { }
+                catch (System.Runtime.InteropServices.COMException) { }
+
+                try
+                {
+                    target.Refresh();
+                    if (target.HasExited) break;
+                }
+                catch { break; }
+                Thread.Sleep(250);
+            }
+
+            CloseTargetWindows(opts.TargetProcessId);
+            return UiAutomationFailure("PRINT_DIALOG_NOT_VERIFIED", "The Sumatra Print dialog or selected printer could not be verified. No print control was activated.", 9);
+        }
+
+        private static void CloseTargetWindows(int processId)
+        {
+            try
+            {
+                var condition = new PropertyCondition(AutomationElement.ProcessIdProperty, processId);
+                var windows = AutomationElement.RootElement.FindAll(TreeScope.Children, condition);
+                foreach (AutomationElement window in windows)
+                {
+                    int handle = window.Current.NativeWindowHandle;
+                    if (handle != 0) NativeWin32.SendMessage(new IntPtr(handle), 0x0010, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            catch { /* Node parent also terminates its Sumatra child on failure. */ }
+        }
+
+        private static int UiAutomationFailure(string code, string message, int exitCode)
+        {
+            Console.Error.WriteLine("{\"ok\":false,\"clicked_print\":false,\"code\":" + JsonHelper.Esc(code) + ",\"error\":" + JsonHelper.Esc(message) + "}");
+            return exitCode;
         }
 
         private static string NormalizePaperToken(string raw)
@@ -321,12 +651,22 @@ namespace PrintNestNative
             ps.Collate = opts.Collate;
             if (ps.CanDuplex)
             {
-                ps.Duplex = targetDuplex == NativeWin32.DMDUP_HORIZONTAL ? Duplex.Horizontal
-                          : (targetDuplex == NativeWin32.DMDUP_VERTICAL ? Duplex.Vertical : Duplex.Simplex);
+                try
+                {
+                    ps.Duplex = targetDuplex == NativeWin32.DMDUP_HORIZONTAL ? Duplex.Horizontal
+                              : (targetDuplex == NativeWin32.DMDUP_VERTICAL ? Duplex.Vertical : Duplex.Simplex);
+                }
+                catch (Exception ex)
+                {
+                    ps.Duplex = Duplex.Simplex;
+                    targetDuplex = NativeWin32.DMDUP_SIMPLEX;
+                    warnings.Add("Requested duplex mode was rejected by the driver; used simplex. " + ex.Message);
+                }
             }
             else if (targetDuplex != NativeWin32.DMDUP_SIMPLEX)
             {
-                throw new InvalidOperationException("Selected printer \"" + opts.Printer + "\" does not support duplex printing.");
+                warnings.Add("Requested duplex setting was not supported by the driver; using its simplex default.");
+                targetDuplex = NativeWin32.DMDUP_SIMPLEX;
             }
 
             ps.DefaultPageSettings.Color = wantColor;
@@ -374,11 +714,12 @@ namespace PrintNestNative
                 }
                 if (matchedTray != null)
                 {
-                    ps.DefaultPageSettings.PaperSource = matchedTray;
+                    try { ps.DefaultPageSettings.PaperSource = matchedTray; }
+                    catch (Exception ex) { warnings.Add("Requested paper tray was rejected by the driver; used its default tray. " + ex.Message); matchedTray = null; }
                 }
                 else
                 {
-                    warnings.Add("Requested tray \"" + trayQ + "\" not found on driver; using printer default tray.");
+                    warnings.Add("Requested paper tray \"" + trayQ + "\" was not supported by the driver; using its default tray.");
                 }
             }
 
@@ -426,13 +767,15 @@ namespace PrintNestNative
 
                     if (NativeWin32.OpenPrinter(opts.Printer, out hPrinter, IntPtr.Zero))
                     {
-                        NativeWin32.DocumentProperties(
+                        int driverApplyResult = NativeWin32.DocumentProperties(
                             IntPtr.Zero,
                             hPrinter,
                             opts.Printer,
                             pDevMode,
                             pDevMode,
                             NativeWin32.DM_IN_BUFFER | NativeWin32.DM_OUT_BUFFER);
+                        if (driverApplyResult < 0)
+                            warnings.Add("Windows printer driver rejected one or more requested DEVMODE settings; its defaults may be used.");
                     }
                 }
                 finally
@@ -441,6 +784,10 @@ namespace PrintNestNative
                 }
                 ps.SetHdevmode(hDevMode);
                 ps.DefaultPageSettings.SetHdevmode(hDevMode);
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -525,13 +872,14 @@ namespace PrintNestNative
             int loopCount = (opts.Copies <= maxDriverCopies) ? 1 : opts.Copies;
             bool forceGrayscalePixels = opts.Color != "color" && opts.Color != "colour";
             List<string> allWarnings = new List<string>();
+            var submittedSpoolJobIds = new List<int>();
 
             for (int loopIdx = 0; loopIdx < loopCount; loopIdx++)
             {
                 uint currentIndex = 0;
                 var printDoc = new PrintDocument();
                 printDoc.PrintController = new StandardPrintController();
-                printDoc.DocumentName = Path.GetFileNameWithoutExtension(fullPath);
+                printDoc.DocumentName = Path.GetFileNameWithoutExtension(fullPath) + " [PrintNest " + (loopIdx + 1) + "]";
                 printDoc.PrinterSettings = new PrinterSettings { PrinterName = opts.Printer };
 
                 List<string> iterWarnings;
@@ -672,6 +1020,8 @@ namespace PrintNestNative
                 };
 
                 printDoc.Print();
+                int? spoolJobId = FindSpoolerJobId(opts.Printer, printDoc.DocumentName, 5000);
+                if (spoolJobId.HasValue) submittedSpoolJobIds.Add(spoolJobId.Value);
                 printDoc.Dispose();
             }
 
@@ -684,9 +1034,30 @@ namespace PrintNestNative
                 + ",\"sides\":" + JsonHelper.Esc(opts.Sides)
                 + ",\"orientation\":" + JsonHelper.Esc(opts.Orientation)
                 + ",\"scale\":" + JsonHelper.Esc(opts.Scale)
+                + ",\"spooler_job_ids\":[" + string.Join(",", submittedSpoolJobIds) + "]"
+                + ",\"settings_fallback\":" + (allWarnings.Count > 0 ? "true" : "false")
                 + ",\"warnings\":[" + string.Join(",", allWarnings.Select(JsonHelper.Esc)) + "]"
                 + "}");
             return 0;
+        }
+
+        private static int? FindSpoolerJobId(string printerName, string documentName, int timeoutMs)
+        {
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    var job = ReadSpoolJobs(printerName)
+                        .Where(item => string.Equals(item.Document, documentName, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(item => item.Id)
+                        .FirstOrDefault();
+                    if (job != null) return job.Id;
+                }
+                catch { return null; }
+                Thread.Sleep(200);
+            }
+            return null;
         }
     }
 }

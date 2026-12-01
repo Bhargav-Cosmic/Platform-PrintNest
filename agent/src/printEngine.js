@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import http from 'http';
 import https from 'https';
 import { spawn, execFile } from 'child_process';
@@ -9,6 +10,7 @@ import { PDFDocument } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
 import { preparePrintPdf } from './pdfLayout.js';
 import { isLocalOfficeExtension, convertOfficeFileLocally } from './localOfficeConverter.js';
+import { readSpoolerState } from './spoolerStatus.js';
 
 export class PrintDownloadError extends Error {
   constructor(message, { statusCode = null, url = '', code = 'DOWNLOAD_FAILED', cause = null } = {}) {
@@ -258,6 +260,218 @@ const SUMATRA_EXIT_MESSAGES = {
   6: 'Printing is disabled by Windows policy.'
 };
 
+function runPrinterHelperJson(helperPath, args, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    if (!helperPath || !fs.existsSync(helperPath)) {
+      reject(new PrintExecutionError('The Windows printer helper is unavailable for spooler verification.', { code: 'SPOOLER_HELPER_MISSING', submitted: true }));
+      return;
+    }
+    execFile(helperPath, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      const line = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || String(stderr || '').trim().split(/\r?\n/).filter(Boolean).at(-1);
+      let payload;
+      try { payload = JSON.parse(line || '{}'); } catch {}
+      if (!error && payload?.ok) resolve(payload);
+      else reject(new PrintExecutionError(payload?.error || String(stderr || '').trim() || error?.message || 'Windows spooler query failed.', {
+        code: payload?.code || 'SPOOLER_QUERY_FAILED', stdout: String(stdout || ''), stderr: String(stderr || ''), submitted: true
+      }));
+    });
+  });
+}
+
+async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 120000, onProgress = null } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let jobId = null;
+  while (Date.now() < deadline && jobId === null) {
+    try {
+      const found = await runPrinterHelperJson(helperPath, ['--find-job', '--printer', printerName, '--document', documentName]);
+      if (Number.isInteger(Number(found.job_id)) && Number(found.job_id) > 0) jobId = Number(found.job_id);
+    } catch (error) {
+      if (error.code === 'SPOOLER_QUERY_FAILED') break;
+    }
+    if (jobId === null) await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  if (jobId === null) return { status: 'submitted', spoolerCompletion: 'not_observable', jobId: null };
+
+  let observed = null;
+  while (Date.now() < deadline) {
+    const result = await runPrinterHelperJson(helperPath, ['--poll-job', '--printer', printerName, '--job-id', String(jobId)]);
+    observed = readSpoolerState(result);
+    onProgress?.({ step: 'spooler_status', state: observed, spooler_job_id: jobId });
+    if (observed === 'printed') return { status: 'ready', spoolerCompletion: 'confirmed', jobId };
+    if (observed === 'error' || observed === 'deleted') {
+      return { status: 'failed', spoolerCompletion: 'failed', jobId, error: `Windows Spooler reported ${observed} for job ${jobId} on "${printerName}".` };
+    }
+    if (observed === 'not_found') return { status: 'submitted', spoolerCompletion: 'not_observable', jobId };
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: observed };
+}
+
+async function observeSpoolerJobId(helperPath, printerName, jobId, { timeoutMs = 120000, onProgress = null } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastState = null;
+  while (Date.now() < deadline) {
+    const result = await runPrinterHelperJson(helperPath, ['--poll-job', '--printer', printerName, '--job-id', String(jobId)]);
+    lastState = readSpoolerState(result);
+    onProgress?.({ step: 'spooler_status', state: lastState, spooler_job_id: jobId });
+    if (lastState === 'printed') return { status: 'ready', spoolerCompletion: 'confirmed', jobId };
+    if (lastState === 'error' || lastState === 'deleted') {
+      return { status: 'failed', spoolerCompletion: 'failed', jobId, error: `Windows Spooler reported ${lastState} for job ${jobId} on "${printerName}".` };
+    }
+    if (lastState === 'not_found') return { status: 'submitted', spoolerCompletion: 'not_observable', jobId };
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: lastState };
+}
+
+function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolvedExecutable, options = {}) {
+  if (process.platform !== 'win32') {
+    return Promise.reject(new PrintExecutionError('Interactive print automation is available only on Windows.', { code: 'INTERACTIVE_WINDOWS_REQUIRED' }));
+  }
+  const uiAutomationExe = resolveNativePrinterExecutable(options.nativePrinterPath, fs.existsSync);
+  if (!uiAutomationExe) {
+    return Promise.reject(new PrintExecutionError('The Windows UI Automation component is missing. Reinstall or rebuild the latest PrintNest Agent.', { code: 'INTERACTIVE_COMPONENT_MISSING' }));
+  }
+
+  const appDataDir = path.join(options.tempDirectory || os.tmpdir(), `printnest-sumatra-ui-${randomUUID()}`);
+  fs.mkdirSync(appDataDir, { recursive: true });
+  const args = [
+    '-appdata', appDataDir,
+    '-new-window',
+    ...mapping.cliArgs,
+    '-print-dialog',
+    '-exit-when-done',
+    filePath
+  ];
+  const timeout = Number(options.timeout) > 0 ? Number(options.timeout) : 120000;
+  const uiAutomationTimeout = Number(options.uiAutomationTimeoutMs) > 0 ? Number(options.uiAutomationTimeoutMs) : 30000;
+
+  return new Promise((resolve, reject) => {
+    let sumatra;
+    let automation;
+    let settled = false;
+    let clickedPrint = false;
+    let sumatraExit = null;
+    let automationExit = null;
+    let automationOut = '';
+    let automationErr = '';
+    let sumatraOut = '';
+    let sumatraErr = '';
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { fs.rmSync(appDataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); } catch (_) {}
+      if (error) reject(error); else resolve(result);
+    };
+    const maybeFinish = () => {
+      if (automationExit === null) return;
+      if (automationExit.code !== 0) {
+        const uncertain = clickedPrint || (sumatraExit?.code === 0);
+        finish(new PrintExecutionError(
+          automationErr.trim() || `Windows UI Automation could not confirm and submit the Sumatra Print dialog (exit ${automationExit.code ?? automationExit.signal ?? 'unknown'}).`,
+          { code: 'UI_AUTOMATION_FAILED', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: uncertain }
+        ));
+        try { sumatra?.kill(); } catch (_) {}
+        return;
+      }
+      try {
+        const report = JSON.parse(automationOut.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}');
+        clickedPrint = report.clicked_print === true;
+      } catch (_) {}
+      if (!clickedPrint) {
+        finish(new PrintExecutionError('The PrintNest automation could not verify the Sumatra Print button. No print was submitted.', {
+          code: 'PRINT_BUTTON_NOT_VERIFIED', stdout: automationOut, stderr: automationErr, submitted: false
+        }));
+        try { sumatra?.kill(); } catch (_) {}
+        return;
+      }
+      if (sumatraExit) {
+        if (sumatraExit.code !== 0) {
+          finish(new PrintExecutionError(SUMATRA_EXIT_MESSAGES[sumatraExit.code] || `SumatraPDF exited with code ${sumatraExit.code ?? sumatraExit.signal ?? 'unknown'} after the print dialog was submitted.`, {
+            code: sumatraExit.code ?? sumatraExit.signal ?? 'SUMATRA_EXIT', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: true
+          }));
+          return;
+        }
+        clearTimeout(timer);
+        options.onSubmitted?.({ printer: printerName, processStarted: true, interactiveUi: true });
+        void (async () => {
+          const spool = await observeExactSpoolerJob(uiAutomationExe, printerName, path.basename(filePath), {
+            timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
+            onProgress: options.onProgress
+          });
+          if (spool.status === 'failed') {
+            finish(new PrintExecutionError(spool.error, { code: 'SPOOLER_FAILED', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: true }));
+            return;
+          }
+          finish(null, {
+            success: true,
+            status: spool.status,
+            spoolerCompletion: spool.spoolerCompletion,
+            spoolerJobId: spool.jobId || null,
+            exitCode: sumatraExit.code,
+            stdout: `${automationOut}${sumatraOut}`,
+            stderr: `${automationErr}${sumatraErr}`,
+            warnings: mapping.warnings,
+            printer: printerName,
+            executionMode: 'interactive'
+          });
+        })().catch(error => finish(error));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      try { automation?.kill(); } catch (_) {}
+      try { sumatra?.kill(); } catch (_) {}
+      finish(new PrintExecutionError(`Interactive Print dialog did not complete within ${timeout} ms. Check that this Windows user session is unlocked and visible.`, {
+        code: 'UI_AUTOMATION_TIMEOUT', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: clickedPrint
+      }));
+    }, timeout);
+
+    try {
+      sumatra = spawn(resolvedExecutable, args, { windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'] });
+      sumatra.stdout?.setEncoding?.('utf8');
+      sumatra.stderr?.setEncoding?.('utf8');
+      sumatra.stdout?.on('data', chunk => { sumatraOut += chunk; });
+      sumatra.stderr?.on('data', chunk => { sumatraErr += chunk; });
+      sumatra.once('error', error => finish(new PrintExecutionError(`Could not open SumatraPDF for interactive printing: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error })));
+      sumatra.once('close', (code, signal) => {
+        sumatraExit = { code, signal };
+        maybeFinish();
+      });
+
+      automation = spawn(uiAutomationExe, [
+        '--automate-print-dialog', '--pid', String(sumatra.pid), '--printer', printerName,
+        '--timeout', String(Math.max(5, Math.ceil(uiAutomationTimeout / 1000)))
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      automation.stdout?.setEncoding?.('utf8');
+      automation.stderr?.setEncoding?.('utf8');
+      automation.stdout?.on('data', chunk => {
+        automationOut += chunk;
+        if (automationOut.length > 8192) automationOut = automationOut.slice(-8192);
+        for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+          try {
+            const record = JSON.parse(line);
+            if (record.step) options.onProgress?.({ step: record.step, ok: record.ok === true });
+          } catch {}
+        }
+      });
+      automation.stderr?.on('data', chunk => {
+        automationErr += chunk;
+        if (automationErr.length > 8192) automationErr = automationErr.slice(-8192);
+      });
+      automation.once('error', error => finish(new PrintExecutionError(`Windows UI Automation could not start: ${error.message}`, { code: error.code || 'UI_AUTOMATION_START_FAILED', submitted: false, cause: error })));
+      automation.once('close', (code, signal) => {
+        automationExit = { code, signal };
+        try { clickedPrint = JSON.parse(automationOut.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}').clicked_print === true; } catch (_) {}
+        maybeFinish();
+      });
+    } catch (error) {
+      finish(new PrintExecutionError(`Could not start interactive printing: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
+    }
+  });
+}
+
 export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   const {
     sumatraPath = 'SumatraPDF.exe',
@@ -305,6 +519,16 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     catch (error) {
       throw new PrintExecutionError(error.message, { code: 'SUMATRA_NOT_FOUND', submitted: false, cause: error });
     }
+  }
+  if (options.interactiveUi === true) {
+    if (nativePrinterExe) {
+      // Interactive mode uses Sumatra's documented print dialog. Keep the
+      // native silent path isolated so the selected mode is never ignored.
+      try { resolvedExecutable = resolveExecutable(sumatraPath, pathExists); }
+      catch (error) { throw new PrintExecutionError(error.message, { code: 'SUMATRA_NOT_FOUND', submitted: false, cause: error }); }
+      return executeInteractiveSumatraPrint(filePath, mapping, printerName, resolvedExecutable, options);
+    }
+    return executeInteractiveSumatraPrint(filePath, mapping, printerName, resolvedExecutable, options);
   }
   const args = nativePrinterExe
     ? [...mapping.nativeArgs, '--file', filePath, ...(options.outputFile ? ['--output-file', options.outputFile] : [])]
@@ -369,47 +593,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       cmds.push(`Set-PrintConfiguration -PrinterName $p -PaperSize '${saved.origPaper}' | Out-Null`);
     }
     if (cmds.length > 2) await runPsConfig(cmds.join('; '));
-  };
-
-  const observeSpoolerAfterSumatra = async (saved) => {
-    if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || printerCapabilities?.is_virtual) {
-      return { status: 'submitted', spoolerCompletion: 'not_observable', error: null };
-    }
-    const escaped = printerName.replace(/'/g, "''");
-    const priorIds = new Set(Array.isArray(saved?.existingJobs) ? saved.existingJobs.map(Number) : []);
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const res = await runPsConfig([
-        "$ErrorActionPreference = 'SilentlyContinue'",
-        `$p = '${escaped}'`,
-        '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
-        '$jobs = @(Get-PrintJob -PrinterName $p | Select-Object ID, JobStatus, DocumentName)',
-        '@{ workOffline = [bool]$wmi.WorkOffline; errState = [int]$wmi.DetectedErrorState; jobs = $jobs } | ConvertTo-Json -Depth 4 -Compress'
-      ].join('; '));
-      let snap = null;
-      try { snap = res.stdout ? JSON.parse(res.stdout) : null; } catch {}
-      if (snap?.workOffline) {
-        return {
-          status: 'failed',
-          spoolerCompletion: 'failed',
-          error: `Printer "${printerName}" is set to "Use Printer Offline" or disconnected in Windows. Connect/turn on the printer to complete printing.`
-        };
-      }
-      const activeJobs = Array.isArray(snap?.jobs) ? snap.jobs : [];
-      const newJobs = activeJobs.filter(j => !priorIds.has(Number(j?.ID)));
-      const errored = newJobs.find(j => /error|paperout|offline|blocked|userintervention/i.test(String(j?.JobStatus || '')));
-      if (errored) {
-        return {
-          status: 'failed',
-          spoolerCompletion: 'failed',
-          error: `Windows Spooler reported "${errored.JobStatus}" on "${printerName}". Check paper/ink/cable and retry.`
-        };
-      }
-      if (newJobs.length === 0) {
-        return { status: 'ready', spoolerCompletion: 'confirmed', error: null };
-      }
-      await new Promise(r => setTimeout(r, 300));
-    }
-    return { status: 'submitted', spoolerCompletion: 'spooling', error: null };
   };
 
   return new Promise((resolve, reject) => {
@@ -478,7 +661,36 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       child.once('close', (code, signal) => {
         if (code === 0) {
           void (async () => {
-            const spool = await observeSpoolerAfterSumatra(savedDriverConfig);
+            let nativeResponse = {};
+            if (nativePrinterExe) {
+              try { nativeResponse = JSON.parse(stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}'); } catch {}
+            }
+            let spool;
+            if (printerCapabilities?.is_virtual) {
+              spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
+            } else if (nativePrinterExe) {
+              const spoolJobIds = Array.isArray(nativeResponse.spooler_job_ids) ? nativeResponse.spooler_job_ids.map(Number).filter(id => Number.isInteger(id) && id > 0) : [];
+              if (!spoolJobIds.length) {
+                spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
+              } else {
+                spool = { status: 'ready', spoolerCompletion: 'confirmed', error: null, jobId: null };
+                for (const jobId of spoolJobIds) {
+                  const observed = await observeSpoolerJobId(nativePrinterExe, printerName, jobId, {
+                    timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
+                    onProgress: options.onProgress
+                  });
+                  spool = observed;
+                  if (spool.status === 'failed' || spool.spoolerCompletion !== 'confirmed') break;
+                }
+              }
+            } else if (process.platform !== 'win32' || spawnProcess !== spawn) {
+              spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
+            } else {
+              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(filePath), {
+                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
+                onProgress: options.onProgress
+              });
+            }
             if (spool.status === 'failed') {
               void finish(reject, new PrintExecutionError(spool.error, {
                 code: 'SPOOLER_FAILED', stdout, stderr, submitted: true
@@ -489,11 +701,13 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
               success: true,
               status: spool.status,
               spoolerCompletion: spool.spoolerCompletion,
+              spoolerJobId: spool.jobId || null,
               exitCode: code,
               signal: signal || null,
               stdout,
               stderr,
-              warnings: mapping.warnings,
+              warnings: [...mapping.warnings, ...(Array.isArray(nativeResponse.warnings) ? nativeResponse.warnings : []), ...(spool.warnings || [])],
+              settingsFallback: nativeResponse.settings_fallback === true,
               printer: printerName
             });
           })();

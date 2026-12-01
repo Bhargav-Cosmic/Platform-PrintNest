@@ -150,7 +150,8 @@ var
 begin
   if CurUninstallStep = usPostUninstall then begin
     CredentialPath := ExpandConstant('{userappdata}\PrintNest\agent-token.dpapi');
-    if FileExists(CredentialPath) then DeleteFile(CredentialPath);
-    RemoveDir(ExpandConstant('{userappdata}\PrintNest'));
+    { Keep the per-user DPAPI credential so reinstalling this agent does not
+      require pairing again. The user can revoke pairing from the shop admin. }
+    if FileExists(CredentialPath) then Log('Preserving DPAPI agent credential for reinstall/re-pairing.');
   end;
 end;

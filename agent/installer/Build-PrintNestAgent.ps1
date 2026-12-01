@@ -33,8 +33,9 @@ if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'This installer target is W
 
 $parsedServerUrl = $null
 if (-not [Uri]::TryCreate($ServerUrl, [UriKind]::Absolute, [ref]$parsedServerUrl) -or
-    ($parsedServerUrl.Scheme -notin @('https', 'http'))) {
-    throw 'ServerUrl must be a valid absolute HTTP or HTTPS URL.'
+    $parsedServerUrl.Scheme -ne 'https' -or
+    $parsedServerUrl.IsLoopback) {
+    throw 'Release ServerUrl must be an absolute HTTPS URL for a non-local host.'
 }
 
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $AgentRoot 'release' }
@@ -83,6 +84,8 @@ $config = [ordered]@{
     silentPrint = $true
     autoPrint = $true
     autoDeleteAfterPrint = $true
+    execution_mode = 'normal'
+    sumatraVersion = $SumatraVersion
     sumatraPath = 'tools/SumatraPDF/SumatraPDF.exe'
 }
 $configPath = Join-Path $StageRoot 'config.json'
@@ -116,29 +119,48 @@ try {
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LaunchPrintNest.vbs') -Destination $StageRoot
 
-# Compile or stage the lightweight Win32 Per-Job DEVMODE Printer Helper (PrintNestPrinter.exe)
+# Build the .NET Framework printer helper from its project. Keep the historical
+# framework csc invocation as a fallback for older Windows build machines.
 $nativeSource = Join-Path $AgentRoot 'native/PrintNestPrinter.cs'
+$nativeProject = Join-Path $AgentRoot 'native/PrintNestPrinter.csproj'
 $nativeBinDir = Join-Path $AgentRoot 'bin'
 $nativeBinary = Join-Path $nativeBinDir 'PrintNestPrinter.exe'
 $cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if ((Test-Path -LiteralPath $nativeSource) -and (Test-Path -LiteralPath $cscPath)) {
-    New-Item -ItemType Directory -Path $nativeBinDir -Force | Out-Null
+if (-not (Test-Path -LiteralPath $nativeSource)) { throw 'PrintNestPrinter.cs is missing.' }
+New-Item -ItemType Directory -Path $nativeBinDir -Force | Out-Null
+$dotnet = Get-Command 'dotnet.exe' -ErrorAction SilentlyContinue
+$nativeBuildSucceeded = $false
+if ((Test-Path -LiteralPath $nativeProject) -and $dotnet) {
+    Write-Host 'Building PrintNestPrinter.csproj with dotnet...'
+    & $dotnet.Source build $nativeProject --configuration Release --output $nativeBinDir --verbosity minimal
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $nativeBinary -PathType Leaf)) {
+        $nativeBuildSucceeded = $true
+    } else {
+        Write-Warning 'dotnet build failed; trying the legacy .NET Framework csc fallback.'
+    }
+}
+if (-not $nativeBuildSucceeded -and (Test-Path -LiteralPath $cscPath)) {
     $fwDir = Split-Path -Parent $cscPath
     $wmDir = Join-Path $env:WINDIR 'System32\WinMetadata'
     $sysRun = Get-ChildItem (Join-Path $env:WINDIR 'Microsoft.NET') -Filter 'System.Runtime.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-    if ($sysRun -and (Test-Path -LiteralPath (Join-Path $wmDir 'Windows.Data.winmd'))) {
-        & $cscPath /nologo /target:exe /optimize+ /platform:anycpu `
-            "/out:$nativeBinary" `
-            "/reference:$fwDir\System.Drawing.dll" `
-            "/reference:$fwDir\System.Runtime.WindowsRuntime.dll" `
-            "/reference:$sysRun" `
-            "/reference:$wmDir\Windows.Foundation.winmd" `
-            "/reference:$wmDir\Windows.Storage.winmd" `
-            "/reference:$wmDir\Windows.Data.winmd" `
-            $nativeSource
-        if ($LASTEXITCODE -ne 0) { throw 'Compilation of PrintNestPrinter.cs failed.' }
+    if (-not $sysRun -or -not (Test-Path -LiteralPath (Join-Path $wmDir 'Windows.Data.winmd'))) {
+        throw 'Required .NET Framework or Windows Runtime metadata references were not found for the legacy compiler.'
     }
+    & $cscPath /nologo /target:exe /optimize+ /platform:anycpu `
+        "/out:$nativeBinary" `
+        "/reference:$fwDir\System.Drawing.dll" `
+        "/reference:$fwDir\UIAutomationClient.dll" `
+        "/reference:$fwDir\UIAutomationTypes.dll" `
+        "/reference:$fwDir\System.Runtime.WindowsRuntime.dll" `
+        "/reference:$sysRun" `
+        "/reference:$wmDir\Windows.Foundation.winmd" `
+        "/reference:$wmDir\Windows.Storage.winmd" `
+        "/reference:$wmDir\Windows.Data.winmd" `
+        $nativeSource
+    if ($LASTEXITCODE -ne 0) { throw 'Compilation of PrintNestPrinter.cs failed with both configured build paths.' }
+    $nativeBuildSucceeded = $true
 }
+if (-not $nativeBuildSucceeded) { throw 'Neither dotnet build nor the legacy csc fallback could build PrintNestPrinter.' }
 if (Test-Path -LiteralPath $nativeBinary -PathType Leaf) {
     $stageBinDir = Join-Path $StageRoot 'bin'
     New-Item -ItemType Directory -Path $stageBinDir -Force | Out-Null
@@ -146,6 +168,27 @@ if (Test-Path -LiteralPath $nativeBinary -PathType Leaf) {
     $nativeCheck = (& (Join-Path $stageBinDir 'PrintNestPrinter.exe') '--self-test' 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $nativeCheck -notmatch '"ok":true') {
         throw "PrintNestPrinter.exe self-test failed: $nativeCheck"
+    }
+    if ($nativeCheck -notmatch '"named-mutex"') { throw 'The compiled printer helper is missing named-mutex support.' }
+    $automationProbeOut = Join-Path $StageRoot 'automation-probe.stdout'
+    $automationProbeErr = Join-Path $StageRoot 'automation-probe.stderr'
+    $automationProbeProcess = Start-Process -FilePath (Join-Path $stageBinDir 'PrintNestPrinter.exe') -ArgumentList @('--automate-print-dialog', '--pid', '0', '--printer', '__printnest_capability_probe__') -WorkingDirectory $StageRoot -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $automationProbeOut -RedirectStandardError $automationProbeErr
+    $automationProbe = ((Get-Content -LiteralPath $automationProbeOut -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $automationProbeErr -Raw -ErrorAction SilentlyContinue)).Trim()
+    Remove-Item -LiteralPath $automationProbeOut, $automationProbeErr -Force -ErrorAction SilentlyContinue
+    if ($automationProbe -notmatch '"code":"INVALID_ARGUMENTS"') {
+        throw "Staged PrintNestPrinter.exe does not include the UI Automation command. Rebuild it from agent/native/PrintNestPrinter.cs. Output: $automationProbe"
+    }
+    $capabilityProbe = (& (Join-Path $stageBinDir 'PrintNestPrinter.exe') '--capabilities' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $capabilityProbe -notmatch '"desktop_unlocked":(true|false)') {
+        throw "Staged PrintNestPrinter.exe does not include desktop capability reporting. Output: $capabilityProbe"
+    }
+    $spoolerProbeOut = Join-Path $StageRoot 'spooler-probe.stdout'
+    $spoolerProbeErr = Join-Path $StageRoot 'spooler-probe.stderr'
+    $spoolerProbeProcess = Start-Process -FilePath (Join-Path $stageBinDir 'PrintNestPrinter.exe') -ArgumentList @('--poll-job', '--printer', '__printnest_probe__', '--job-id', '0') -WorkingDirectory $StageRoot -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $spoolerProbeOut -RedirectStandardError $spoolerProbeErr
+    $spoolerProbe = ((Get-Content -LiteralPath $spoolerProbeOut -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $spoolerProbeErr -Raw -ErrorAction SilentlyContinue)).Trim()
+    Remove-Item -LiteralPath $spoolerProbeOut, $spoolerProbeErr -Force -ErrorAction SilentlyContinue
+    if ($spoolerProbe -notmatch '"code":"INVALID_ARGUMENTS"') {
+        throw "Staged PrintNestPrinter.exe does not include spooler polling. Output: $spoolerProbe"
     }
 }
 

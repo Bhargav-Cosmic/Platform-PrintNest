@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <!-- This is a child-process protocol helper. Keep a console subsystem so
+         Node can consume its structured stdout/stderr messages. -->
+    <OutputType>Exe</OutputType>
+    <AssemblyName>PrintNestPrinter</AssemblyName>
+    <RootNamespace>PrintNestNative</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <WindowsMetadataPath Condition="'$(WindowsMetadataPath)' == ''">$(WINDIR)\System32\WinMetadata</WindowsMetadataPath>
+    <FrameworkCompilerPath Condition="'$(FrameworkCompilerPath)' == ''">$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</FrameworkCompilerPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
+    <Reference Include="System.Runtime.WindowsRuntime">
+      <HintPath>$(FrameworkCompilerPath)\System.Runtime.WindowsRuntime.dll</HintPath>
+    </Reference>
+    <Reference Include="System.Runtime">
+      <HintPath>$(FrameworkCompilerPath)\System.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="Windows.Foundation">
+      <HintPath>$(WindowsMetadataPath)\Windows.Foundation.winmd</HintPath>
+      <IsWinMDFile>true</IsWinMDFile>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Storage">
+      <HintPath>$(WindowsMetadataPath)\Windows.Storage.winmd</HintPath>
+      <IsWinMDFile>true</IsWinMDFile>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Data">
+      <HintPath>$(WindowsMetadataPath)\Windows.Data.winmd</HintPath>
+      <IsWinMDFile>true</IsWinMDFile>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
