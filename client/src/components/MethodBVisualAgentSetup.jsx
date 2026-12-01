@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
   Copy,
   KeyRound,
   Play,
@@ -21,28 +22,48 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
   const [statusData, setStatusData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [pairing, setPairing] = useState(null);
-  const [selectedPrinter, setSelectedPrinter] = useState('');
+  const [selectedPrinters, setSelectedPrinters] = useState([]);
+  const [defaultPrinter, setDefaultPrinter] = useState('');
+  const [deviceConfigs, setDeviceConfigs] = useState({});
   const [readerPreference, setReaderPreference] = useState('auto');
   const [saving, setSaving] = useState(false);
   const [activating, setActivating] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [testingPrinter, setTestingPrinter] = useState('');
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  const syncDeviceState = useCallback((data) => {
+    if (!data) return;
+    const detected = Array.isArray(data.detected_printers) ? data.detected_printers : [];
+    const nextSelected = Array.isArray(data.selected_printers) && data.selected_printers.length > 0
+      ? data.selected_printers
+      : (data.default_printer ? [data.default_printer] : []);
+    const nextDefault = data.default_printer || nextSelected[0] || detected[0]?.name || '';
+    const nextConfigs = { ...(data.device_configs || {}) };
+    for (const p of detected) {
+      if (!nextConfigs[p.name]) {
+        nextConfigs[p.name] = { device_type: p.device_type === 'xerox' ? 'xerox' : 'printer' };
+      }
+    }
+    setSelectedPrinters(nextSelected);
+    setDefaultPrinter(nextDefault);
+    setDeviceConfigs(nextConfigs);
+    setReaderPreference(data.reader_preference || 'auto');
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     try {
       const data = await safeJsonFetch('/api/admin/visual-agent/status', { headers: authHeaders });
       if (data.success) {
         setStatusData(data.data);
-        setSelectedPrinter(data.data.default_printer || data.data.detected_printers?.[0]?.name || '');
-        setReaderPreference(data.data.reader_preference || 'auto');
+        syncDeviceState(data.data);
       }
     } catch (err) {
       setError(err.message || 'Could not load Method B status.');
     } finally {
       setLoading(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, syncDeviceState]);
 
   useEffect(() => {
     fetchStatus();
@@ -51,11 +72,15 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
   useEffect(() => {
     if (!socket) return;
     const onVisualStatus = (next) => {
-      setStatusData((prev) => (prev ? { ...prev, ...next } : prev));
+      setStatusData((prev) => {
+        const merged = prev ? { ...prev, ...next } : next;
+        syncDeviceState(merged);
+        return merged;
+      });
     };
     const onTestUpdate = (testUpdate) => {
       setStatusData((prev) => (prev ? { ...prev, last_test_print: testUpdate } : prev));
-      setTesting(false);
+      setTestingPrinter('');
       if (testUpdate.status === 'ready') {
         setSuccessMsg(`Method B test print completed on "${testUpdate.printer_name}".`);
       } else if (testUpdate.status === 'failed') {
@@ -68,7 +93,7 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
       socket.off('VISUAL_AGENT_STATUS_CHANGED', onVisualStatus);
       socket.off('VISUAL_AGENT_TEST_PRINT_UPDATE', onTestUpdate);
     };
-  }, [socket]);
+  }, [socket, syncDeviceState]);
 
   const handleActivateMethod = async (method) => {
     setActivating(true);
@@ -116,7 +141,13 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
     }
   };
 
-  const handleSaveConfig = async () => {
+  const saveDeviceSelection = async ({
+    nextSelected = selectedPrinters,
+    nextDefault = defaultPrinter,
+    nextConfigs = deviceConfigs,
+    nextReader = readerPreference,
+    msg = 'Method B device & reader settings saved.'
+  } = {}) => {
     setSaving(true);
     setError('');
     setSuccessMsg('');
@@ -125,13 +156,14 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          default_printer: selectedPrinter,
-          selected_printers: selectedPrinter ? [selectedPrinter] : [],
-          reader_preference: readerPreference
+          default_printer: nextDefault || nextSelected[0] || '',
+          selected_printers: nextSelected,
+          device_configs: nextConfigs,
+          reader_preference: nextReader
         })
       });
       if (!res.success) throw new Error(res.message || 'Failed to save Method B settings.');
-      setSuccessMsg('Method B printer & reader settings saved.');
+      setSuccessMsg(msg);
       fetchStatus();
     } catch (err) {
       setError(err.message);
@@ -140,21 +172,70 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
     }
   };
 
-  const handleTestPrint = async () => {
-    setTesting(true);
+  const toggleDeviceActive = (printerName) => {
+    const isSelected = selectedPrinters.includes(printerName);
+    const nextSelected = isSelected
+      ? selectedPrinters.filter((p) => p !== printerName)
+      : [...selectedPrinters, printerName];
+    const nextDefault = isSelected
+      ? (defaultPrinter === printerName ? (nextSelected[0] || '') : defaultPrinter)
+      : (defaultPrinter || printerName);
+    setSelectedPrinters(nextSelected);
+    setDefaultPrinter(nextDefault);
+    saveDeviceSelection({
+      nextSelected,
+      nextDefault,
+      msg: isSelected
+        ? `Deactivated "${printerName}" in Method B.`
+        : `Activated "${printerName}" for Method B jobs.`
+    });
+  };
+
+  const handleRoleChange = (printerName, role) => {
+    const nextConfigs = {
+      ...deviceConfigs,
+      [printerName]: { ...(deviceConfigs[printerName] || {}), device_type: role }
+    };
+    setDeviceConfigs(nextConfigs);
+    saveDeviceSelection({
+      nextConfigs,
+      msg: `Set "${printerName}" role to ${role === 'xerox' ? 'High-Speed Xerox (B&W)' : 'General Printer (Color / Standard)'}.`
+    });
+  };
+
+  const handleSetDefault = (printerName) => {
+    const nextSelected = selectedPrinters.includes(printerName)
+      ? selectedPrinters
+      : [printerName, ...selectedPrinters];
+    setSelectedPrinters(nextSelected);
+    setDefaultPrinter(printerName);
+    saveDeviceSelection({
+      nextSelected,
+      nextDefault: printerName,
+      msg: `Default Method B device set to "${printerName}".`
+    });
+  };
+
+  const handleTestPrint = async (printerName) => {
+    const target = printerName || defaultPrinter || selectedPrinters[0];
+    if (!target) {
+      setError('Select at least one printer or Xerox device first.');
+      return;
+    }
+    setTestingPrinter(target);
     setError('');
     setSuccessMsg('');
     try {
       const res = await safeJsonFetch('/api/admin/visual-agent/test-print', {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ printer_name: selectedPrinter })
+        body: JSON.stringify({ printer_name: target })
       });
       if (!res.success) throw new Error(res.message || 'Failed to dispatch Method B test print.');
-      setSuccessMsg(`Test print dispatched to Method B agent for "${selectedPrinter}". Watch the desktop reader open & press Ctrl+P.`);
+      setSuccessMsg(`Test print dispatched to Method B agent for "${target}".`);
     } catch (err) {
       setError(err.message);
-      setTesting(false);
+      setTestingPrinter('');
     }
   };
 
@@ -186,7 +267,9 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
 
   const isMethodBActive = statusData?.print_agent_method === 'method_b';
   const isConnected = Boolean(statusData?.connected);
-  const serverUrl = statusData?.agent_server_url || window.location.origin;
+  const detectedPrinters = Array.isArray(statusData?.detected_printers) ? statusData.detected_printers : [];
+  const activePrinterCount = selectedPrinters.filter((name) => (deviceConfigs[name]?.device_type || 'printer') !== 'xerox').length;
+  const activeXeroxCount = selectedPrinters.filter((name) => deviceConfigs[name]?.device_type === 'xerox').length;
 
   return (
     <div className="space-y-5">
@@ -274,7 +357,7 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
             <span className="block text-slate-500 text-[11px]">Windows Desktop</span>
             <strong className={statusData?.desktop_unlocked ? 'text-emerald-700' : 'text-amber-700'}>
@@ -284,23 +367,29 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
             <span className="block text-slate-500 text-[11px]">Detected Readers</span>
             <strong className="text-slate-800">
-              {statusData?.available_readers?.length ? statusData.available_readers.join(', ') : 'Connect agent to detect'}
+              {statusData?.available_readers?.length ? statusData.available_readers.join(', ') : 'Connect agent'}
+            </strong>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+            <span className="block text-slate-500 text-[11px]">Active Devices</span>
+            <strong className="text-slate-800">
+              {activePrinterCount} Printer · {activeXeroxCount} Xerox
             </strong>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
             <span className="block text-slate-500 text-[11px]">Last Test Print</span>
             <strong className="text-slate-800">
-              {statusData?.last_test_print ? `${statusData.last_test_print.status} (${statusData.last_test_print.printer_name})` : 'None yet'}
+              {statusData?.last_test_print ? `${statusData.last_test_print.status}` : 'None yet'}
             </strong>
           </div>
         </div>
 
-        {/* Step 1: Generate Method B Pairing Code & Run Command */}
+        {/* Step 1: Connect with Pairing Code Only */}
         <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-indigo-600" />
-              <span className="text-sm font-extrabold text-slate-900">1. Pair Method B Desktop Agent</span>
+              <span className="text-sm font-extrabold text-slate-900">1. Connect Method B Agent</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -308,7 +397,7 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
                 onClick={handleGenerateCode}
                 className="px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700"
               >
-                Generate Method B Code
+                Generate Pairing Code
               </button>
               {statusData?.installed && (
                 <button
@@ -323,96 +412,150 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           </div>
 
           {pairing && (
-            <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-indigo-900">Method B Pairing Code (expires in 10 min):</span>
-                <span className="text-xl font-black tracking-widest text-indigo-700 font-mono">{pairing.code}</span>
+            <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-xs font-bold text-indigo-900">Pairing Code</span>
+                <span className="text-2xl font-black tracking-widest text-indigo-700 font-mono">{pairing.code}</span>
               </div>
-              <div className="rounded-lg bg-slate-900 text-slate-100 p-2.5 font-mono text-[11px] flex items-center justify-between gap-2">
-                <code className="overflow-x-auto">
-                  python -m visual_agent --server {pairing.agent_server_url || serverUrl} --pair {pairing.code}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText(`python -m visual_agent --server ${pairing.agent_server_url || serverUrl} --pair ${pairing.code}`)}
-                  className="shrink-0 px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-bold inline-flex items-center gap-1"
-                >
-                  <Copy className="w-3 h-3" /> Copy
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(pairing.code)}
+                className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy Code
+              </button>
             </div>
           )}
-
-          <p className="text-[11px] text-slate-500">
-            Easy setup: double-click <code className="bg-slate-100 px-1 rounded">Start-MethodB-Agent.bat</code> (or run <code className="bg-slate-100 px-1 rounded">python -m visual_agent</code> inside <code className="bg-slate-100 px-1 rounded">visual-agent/</code>) and paste the Server URL and 6-digit code in the setup window.
-          </p>
         </div>
 
-        {/* Step 2: Select Printer & Reader */}
-        <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+        {/* Step 2: Detect & Select Printer + Xerox Devices */}
+        <div className="rounded-2xl border border-slate-200 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <Printer className="w-4 h-4 text-indigo-600" />
+                <span className="text-sm font-extrabold text-slate-900">2. Select Printer &amp; Xerox Devices</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Activate both a General Printer (for Color/Standard jobs) and a High-Speed Xerox (for B&amp;W Xerox jobs).
+              </p>
+            </div>
             <div className="flex items-center gap-2">
-              <Printer className="w-4 h-4 text-indigo-600" />
-              <span className="text-sm font-extrabold text-slate-900">2. Target Printer &amp; File Reader</span>
-            </div>
-            <button
-              type="button"
-              onClick={fetchStatus}
-              className="text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Target Windows Printer</label>
-              <select
-                value={selectedPrinter}
-                onChange={(e) => setSelectedPrinter(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white"
-              >
-                <option value="">Select printer...</option>
-                {(statusData?.detected_printers || []).map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name} {p.is_online ? '(Online)' : '(Offline)'}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Desktop File Reader</label>
               <select
                 value={readerPreference}
-                onChange={(e) => setReaderPreference(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setReaderPreference(val);
+                  saveDeviceSelection({ nextReader: val, msg: `Reader preference updated to ${val}.` });
+                }}
+                className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs font-semibold bg-white"
               >
-                <option value="auto">Auto (Microsoft Edge / SumatraPDF)</option>
-                <option value="edge">Microsoft Edge (Ctrl+P UI)</option>
-                <option value="sumatra">SumatraPDF (Ctrl+P UI)</option>
+                <option value="auto">Reader: Auto (Edge / Sumatra)</option>
+                <option value="edge">Reader: Microsoft Edge</option>
+                <option value="sumatra">Reader: SumatraPDF</option>
               </select>
+              <button
+                type="button"
+                onClick={fetchStatus}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleSaveConfig}
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
-            >
-              {saving ? 'Saving...' : 'Save Method B Settings'}
-            </button>
-            <button
-              type="button"
-              disabled={testing || !isConnected || !selectedPrinter}
-              onClick={handleTestPrint}
-              className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1.5"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {testing ? 'Running UI Test Print...' : 'Send Method B Test Print'}
-            </button>
-          </div>
+          {detectedPrinters.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
+              Connect the Method B agent on your Windows PC to automatically detect connected Printers and Xerox machines.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {detectedPrinters.map((printer) => {
+                const isSelected = selectedPrinters.includes(printer.name);
+                const isDefault = defaultPrinter === printer.name;
+                const role = deviceConfigs[printer.name]?.device_type || (printer.device_type === 'xerox' ? 'xerox' : 'printer');
+                const isVirtual = printer.classification === 'virtual';
+
+                return (
+                  <div
+                    key={printer.name}
+                    className={`rounded-2xl border-2 p-3.5 transition space-y-2.5 ${
+                      isSelected ? 'border-indigo-600 bg-indigo-50/30' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-900 truncate" title={printer.name}>
+                          {printer.name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${printer.is_online ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                            {printer.is_online ? 'Online' : 'Offline'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
+                            {isVirtual ? 'Virtual' : 'Physical'}
+                          </span>
+                          {isDefault && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                              Default
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => toggleDeviceActive(printer.name)}
+                        className={`shrink-0 px-2.5 py-1 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isSelected && <Check className="w-3 h-3" />}
+                        {isSelected ? 'Active' : 'Select'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <select
+                        value={role}
+                        disabled={saving}
+                        onChange={(e) => handleRoleChange(printer.name, e.target.value)}
+                        className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] font-semibold bg-white"
+                      >
+                        <option value="printer">General Printer (Color / Standard)</option>
+                        <option value="xerox">High-Speed Xerox (B&amp;W)</option>
+                      </select>
+
+                      <div className="flex items-center gap-1.5">
+                        {!isDefault && isSelected && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleSetDefault(printer.name)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                          >
+                            Set Default
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!isConnected || testingPrinter === printer.name}
+                          onClick={() => handleTestPrint(printer.name)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          <Play className="w-3 h-3" />
+                          {testingPrinter === printer.name ? 'Printing...' : 'Test'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
     </div>

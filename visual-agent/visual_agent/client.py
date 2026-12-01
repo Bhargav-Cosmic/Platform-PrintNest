@@ -101,6 +101,8 @@ class VisualAgentRunner:
         self.shop_id = shop_id
         self.state_path = state_path
         self.default_printer = ""
+        self.selected_printers = []
+        self.device_configs = {}
         self.reader_preference = "auto"
         self.active = False
         self._stop = threading.Event()
@@ -117,16 +119,22 @@ class VisualAgentRunner:
         def on_auth(data):
             self.active = bool(data.get("active"))
             self.default_printer = data.get("default_printer") or self.default_printer
+            self.selected_printers = list(data.get("selected_printers") or self.selected_printers)
+            self.device_configs = dict(data.get("device_configs") or self.device_configs)
             self.reader_preference = data.get("reader_preference") or self.reader_preference
             print(
                 f"[Method B] Authenticated for shop {data.get('shop_name')} "
-                f"(active={self.active}, printer={self.default_printer or 'auto'})"
+                f"(active={self.active}, selected={self.selected_printers}, default={self.default_printer or 'auto'})"
             )
 
         @self.sio.on("visual_agent:config_updated")
         def on_config(data):
             if data.get("default_printer"):
                 self.default_printer = data["default_printer"]
+            if "selected_printers" in data and isinstance(data["selected_printers"], list):
+                self.selected_printers = list(data["selected_printers"])
+            if "device_configs" in data and isinstance(data["device_configs"], dict):
+                self.device_configs = dict(data["device_configs"])
             if data.get("reader_preference"):
                 self.reader_preference = data["reader_preference"]
 
@@ -173,28 +181,57 @@ class VisualAgentRunner:
             "is_test": is_test,
         })
 
+    def resolve_printer_for_file(self, job, file_info=None):
+        if job.get("target_printer"):
+            return job["target_printer"]
+        raw = (file_info or {}).get("settings") or {}
+        wants_xerox = any(
+            str(v).lower() == "xerox"
+            for v in (raw.get("print_type"), raw.get("service_type"), raw.get("device_type"), job.get("print_type"))
+        )
+        pool = list(self.selected_printers) if self.selected_printers else ([self.default_printer] if self.default_printer else [])
+        if pool:
+            if wants_xerox:
+                xerox_match = next(
+                    (p for p in pool if (self.device_configs.get(p) or {}).get("device_type") == "xerox"),
+                    None,
+                )
+                if xerox_match:
+                    return xerox_match
+            else:
+                if self.default_printer in pool and (self.device_configs.get(self.default_printer) or {}).get("device_type") != "xerox":
+                    return self.default_printer
+                printer_match = next(
+                    (p for p in pool if (self.device_configs.get(p) or {}).get("device_type") != "xerox"),
+                    None,
+                )
+                if printer_match:
+                    return printer_match
+            return self.default_printer or pool[0]
+        printers = list_windows_printers()
+        return printers[0]["name"] if printers else ""
+
     def _handle_job(self, job):
         job_id = job.get("job_id") or job.get("order_id") or ""
         is_test = bool(job.get("is_test_print"))
         if not job_id:
             return
         with self._job_lock:
-            printer_name = job.get("target_printer") or self.default_printer
-            if not printer_name:
-                printers = list_windows_printers()
-                if printers:
-                    printer_name = printers[0]["name"]
-            if not printer_name:
+            initial_printer = self.resolve_printer_for_file(job, (job.get("files") or [{}])[0])
+            if not initial_printer:
                 self._emit_status(job_id, "failed", error_message="No Windows printer available.", is_test=is_test)
                 return
 
-            self._emit_status(job_id, "downloading", printer_name=printer_name, is_test=is_test)
+            self._emit_status(job_id, "downloading", printer_name=initial_printer, is_test=is_test)
             try:
                 with tempfile.TemporaryDirectory(prefix="printnest_vagent_") as tmpdir:
                     files = job.get("files") or []
                     if not files:
                         raise ValueError("No files in print job payload.")
+                    last_printer = initial_printer
                     for file_info in files:
+                        printer_name = self.resolve_printer_for_file(job, file_info) or initial_printer
+                        last_printer = printer_name
                         url = file_info.get("url") or file_info.get("download_url")
                         if not url:
                             raise ValueError("Missing file download URL.")
@@ -224,11 +261,11 @@ class VisualAgentRunner:
                             reader_preference=job.get("reader_preference") or self.reader_preference,
                         )
                 final_status = "ready"
-                self._emit_status(job_id, final_status, printer_name=printer_name, is_test=is_test)
-                print(f"[Method B] Job {job_id} printed via UI automation on {printer_name}")
+                self._emit_status(job_id, final_status, printer_name=last_printer, is_test=is_test)
+                print(f"[Method B] Job {job_id} printed via UI automation on {last_printer}")
             except Exception as exc:
                 print(f"[Method B] Job {job_id} failed: {exc}")
-                self._emit_status(job_id, "failed", printer_name=printer_name, error_message=str(exc), is_test=is_test)
+                self._emit_status(job_id, "failed", printer_name=initial_printer, error_message=str(exc), is_test=is_test)
 
     def run_forever(self):
         self.sio.connect(self.server_url, transports=["websocket", "polling"])

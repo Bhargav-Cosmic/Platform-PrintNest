@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from visual_agent.client import load_saved_state, pair_visual_agent, save_state
+from visual_agent.client import VisualAgentRunner, load_saved_state, pair_visual_agent, save_state
 from visual_agent.desktop_printer import PrintJobSettings, choose_reader, prepare_printable_file
 
 
@@ -56,6 +56,23 @@ class DesktopPrinterTests(unittest.TestCase):
             png.write_bytes(b"\x89PNG\r\n\x1a\n")
             self.assertEqual(prepare_printable_file(pdf), (pdf, None))
             self.assertEqual(prepare_printable_file(png), (png, "edge"))
+
+    def test_resolve_printer_routes_xerox_and_general_printer(self):
+        runner = VisualAgentRunner("http://localhost:5000", "pn_vagent_test")
+        runner.selected_printers = ["EPSON L3150 Series", "Xerox WorkCentre 5855"]
+        runner.default_printer = "EPSON L3150 Series"
+        runner.device_configs = {
+            "EPSON L3150 Series": {"device_type": "printer"},
+            "Xerox WorkCentre 5855": {"device_type": "xerox"},
+        }
+        self.assertEqual(
+            runner.resolve_printer_for_file({}, {"settings": {"print_type": "xerox", "color": "bw"}}),
+            "Xerox WorkCentre 5855",
+        )
+        self.assertEqual(
+            runner.resolve_printer_for_file({}, {"settings": {"print_type": "printer", "color": "color"}}),
+            "EPSON L3150 Series",
+        )
 
 
 if __name__ == "__main__":
