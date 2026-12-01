@@ -21,6 +21,7 @@ const ALLOWED_EXTENSIONS = new Set([
   'txt', 'rtf', 'csv', 'md', 'json', 'xml', 'log',
   'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'
 ]);
+const ACCEPTED_DOCUMENT_TYPES = '.pdf,.doc,.docx,.dot,.dotx,.docm,.odt,.ppt,.pptx,.pptm,.pot,.potx,.pps,.ppsx,.odp,.xls,.xlsx,.xlsm,.xlsb,.xlt,.xltx,.ods,.txt,.rtf,.csv,.md,.json,.xml,.log,.jpg,.jpeg,.png,.webp,.gif,.bmp';
 
 function WhatsAppLogo({ className = 'w-5 h-5' }) {
   return (
@@ -81,7 +82,7 @@ export default function UploadPage() {
     };
   }, []);
 
-  const cleanWhatsapp = (shop?.phone || '').replace(/[^0-9]/g, '');
+  const cleanWhatsapp = String(shop?.whatsapp_number || '').replace(/[^0-9]/g, '');
   const formattedWaPhone = cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp;
   const whatsappUrl = formattedWaPhone
     ? `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent(
@@ -433,6 +434,7 @@ export default function UploadPage() {
               ref={fileInputRef}
               type="file"
               multiple
+              accept={ACCEPTED_DOCUMENT_TYPES}
               disabled={isUploading}
               onChange={handleFileChange}
               onClick={(e) => e.stopPropagation()}

@@ -11,7 +11,7 @@ export default function HorizontalDocumentPreview({
 }) {
   const [viewMode, setViewMode] = useState('both'); // 'front' | 'back' | 'both'
   const [currentSheet, setCurrentSheet] = useState(1);
-  const [zoomLevel, setZoomLevel] = useState(1.0);
+  const [zoomLevel, setZoomLevel] = useState(0.75);
   const [isDragging, setIsDragging] = useState(false);
   const [containerWidth, setContainerWidth] = useState(800);
 
@@ -221,7 +221,7 @@ export default function HorizontalDocumentPreview({
   // Zoom handlers
   const handleZoomIn = () => setZoomLevel((z) => Math.min(1.6, +(z + 0.15).toFixed(2)));
   const handleZoomOut = () => setZoomLevel((z) => Math.max(0.65, +(z - 0.15).toFixed(2)));
-  const handleFitPage = () => setZoomLevel(1.0);
+  const handleFitPage = () => setZoomLevel(0.75);
   const handleFitWidth = () => setZoomLevel(1.25);
 
   const prevSheet = () => scrollToSheet(currentSheet - 1);
@@ -231,7 +231,7 @@ export default function HorizontalDocumentPreview({
   const effectiveViewMode = !isDuplex ? 'single' : viewMode;
 
   return (
-    <div className={`w-full overflow-hidden rounded-3xl border border-blue-200/90 bg-gradient-to-br from-white via-blue-50 to-indigo-50 p-3 shadow-md shadow-blue-900/5 space-y-3.5 sm:p-5 sm:space-y-4 ${className}`}>
+    <div className={`w-full overflow-hidden rounded-2xl border border-slate-200 bg-white p-3 shadow-sm space-y-3 sm:p-4 sm:space-y-3.5 ${className}`}>
       {/* Top Header Controls: Title Badge, Hand Swipe Notice, and Front/Back/Both Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -301,7 +301,7 @@ export default function HorizontalDocumentPreview({
         onPointerCancel={handlePointerUp}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        className={`w-full overflow-x-auto py-5 px-3 sm:px-6 flex items-center ${totalSheets === 1 && zoomLevel <= 1 ? 'justify-center' : 'justify-start'} rounded-3xl bg-gradient-to-b from-slate-100 to-slate-200/90 border border-white/80 shadow-inner scrollbar-thin select-none touch-pan-x transition-colors ${
+        className={`w-full overflow-x-auto py-5 px-3 sm:px-6 flex items-center ${totalSheets === 1 && zoomLevel <= 1 ? 'justify-center' : 'justify-start'} rounded-2xl bg-slate-50 border border-slate-200 scrollbar-thin select-none touch-pan-x transition-colors ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{

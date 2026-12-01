@@ -3,6 +3,7 @@ import { store } from '../data/store.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { getShopPublicPaymentSummary } from '../services/payments/paymentRepository.js';
 import { getPublicShopCoupons } from '../services/coupons.js';
+import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
 
 const router = express.Router();
 
@@ -10,9 +11,11 @@ const router = express.Router();
  * Public Endpoint: Used by customers scanning the QR code at the shop.
  * E.g., /api/shops/smart-printing
  */
-router.get('/:slug', (req, res) => {
+router.get('/:slug', async (req, res) => {
   const { slug } = req.params;
-  const shop = store.getShopBySlug(slug);
+  const shop = activeDatabaseMode === 'local'
+    ? store.getShopBySlug(slug)
+    : await shopRepository.getBySlug(slug);
 
   if (!shop) {
     return res.status(404).json({
@@ -31,6 +34,7 @@ router.get('/:slug', (req, res) => {
     address: shop.address,
     city: shop.city,
     phone: shop.phone,
+    whatsapp_number: shop.whatsapp_number || shop.settings?.whatsapp_number || null,
     email: shop.email || null,
     logo: shop.logo || shop.logo_url || null,
     tagline: shop.tagline || shop.settings?.tagline || null,

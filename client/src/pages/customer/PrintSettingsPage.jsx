@@ -3,7 +3,7 @@ import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import HorizontalDocumentPreview from '../../components/HorizontalDocumentPreview';
 import CustomerOrderSteps from '../../components/CustomerOrderSteps';
-import { FileText, Printer, Palette, Copy as CopyIcon, BookOpen, Ruler, LayoutGrid, Zap, ArrowLeft, ArrowRight } from 'lucide-react';
+import { FileText, Files, Pencil, RectangleHorizontal, RectangleVertical, Settings2, Printer, Palette, Copy as CopyIcon, BookOpen, Ruler, LayoutGrid, Zap, ArrowLeft, ArrowRight } from 'lucide-react';
 import {
   calculateFilePrice,
   calculateOrderTotal,
@@ -14,7 +14,6 @@ import {
   createDefaultSettings,
   SUPPORTED_PAPER_SIZES,
   PAGES_PER_SHEET,
-  SIDES_OPTIONS,
   SCALING_OPTIONS,
   MARGINS_OPTIONS
 } from '../../utils/order';
@@ -107,6 +106,38 @@ function OptionBtn({ selected, onClick, disabled, children, id, indicator = 'rad
   );
 }
 
+const OFFICE_DOCUMENT_EXTENSIONS = new Set([
+  'doc', 'docx', 'docm', 'dot', 'dotx', 'odt',
+  'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods',
+  'ppt', 'pptx', 'pptm', 'pot', 'potx', 'pps', 'ppsx', 'odp',
+]);
+
+function supportsPageRange(file) {
+  if (!file) return false;
+  const name = String(file.originalName || file.name || '').toLowerCase();
+  const extension = name.includes('.') ? name.split('.').pop() : '';
+  const mime = String(file.mimeType || file.mimetype || '').toLowerCase();
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|bmp|webp|tiff?)$/i.test(name)) return false;
+  if (mime === 'application/pdf' || extension === 'pdf') return Number(file.pages || 1) > 1;
+  if (OFFICE_DOCUMENT_EXTENSIONS.has(extension)) return true;
+  return Number(file.pages || 1) > 1;
+}
+
+function normalizePrintDocument(file) {
+  const settings = { ...createDefaultSettings(), ...(file?.settings || {}) };
+  if (settings.printType !== 'xerox') settings.sides = 'single';
+  else if (['double', 'double_long', 'double_short'].includes(settings.sides)) {
+    settings.sides = settings.orientation === 'landscape' && Number(settings.pagesPerSheet || 1) > 1
+      ? 'double_short'
+      : 'double_long';
+  }
+  if (!supportsPageRange(file)) {
+    settings.pageRange = 'all';
+    settings.pageRangeInput = '';
+  }
+  return { ...file, settings };
+}
+
 export default function PrintSettingsPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -121,10 +152,7 @@ export default function PrintSettingsPage() {
 
   // Load uploaded files from router state first, then fallback to sessionStorage
   const [files, setFiles] = useState(() => {
-    const normalizeFiles = (items) => items.map((file) => ({
-      ...file,
-      settings: { ...createDefaultSettings(), ...(file?.settings || {}) }
-    }));
+    const normalizeFiles = (items) => items.map(normalizePrintDocument);
     if (location.state?.files && Array.isArray(location.state.files) && location.state.files.length > 0) {
       const normalizedFiles = normalizeFiles(location.state.files);
       try {
@@ -176,12 +204,18 @@ export default function PrintSettingsPage() {
     setFiles((prev) => {
       const next = prev.map((f, i) => {
         if (i !== index) return f;
+        const settings = {
+          ...f.settings,
+          [key]: value
+        };
+        if (settings.printType === 'xerox' && ['double', 'double_long', 'double_short'].includes(settings.sides)) {
+          settings.sides = settings.orientation === 'landscape' && Number(settings.pagesPerSheet || 1) > 1
+            ? 'double_short'
+            : 'double_long';
+        }
         return {
           ...f,
-          settings: {
-            ...f.settings,
-            [key]: value
-          }
+          settings
         };
       });
       try {
@@ -199,8 +233,8 @@ export default function PrintSettingsPage() {
         const settings =
           value === 'xerox'
             ? { ...file.settings, printType: 'xerox', color: 'bw', microXerox: 'normal' }
-            : { ...file.settings, printType: 'print', color: file.settings.color || 'bw' };
-        return { ...file, settings };
+            : { ...file.settings, printType: 'print', color: file.settings.color || 'bw', sides: 'single' };
+        return normalizePrintDocument({ ...file, settings });
       });
       try {
         sessionStorage.setItem('printnest_upload_files', JSON.stringify(next));
@@ -214,7 +248,8 @@ export default function PrintSettingsPage() {
   const totalFilePages = Number(currentFile?.pages || 1);
   const isXerox = currentSettings.printType === 'xerox';
   const isColor = currentSettings.color === 'color';
-  const isDuplex = currentSettings.sides === 'double' || currentSettings.sides === 'double_long' || currentSettings.sides === 'double_short';
+  const isDuplex = isXerox && (currentSettings.sides === 'double' || currentSettings.sides === 'double_long' || currentSettings.sides === 'double_short');
+  const canSelectPageRange = supportsPageRange(currentFile);
   const isLandscape = currentSettings.orientation === 'landscape';
 
   const addDocInputRef = useRef(null);
@@ -225,7 +260,7 @@ export default function PrintSettingsPage() {
     if (!current) return;
     setServerQuote(null);
     setFiles((prev) => {
-      const next = prev.map((f) => ({
+      const next = prev.map((f) => normalizePrintDocument({
         ...f,
         settings: { ...f.settings, ...current }
       }));
@@ -251,7 +286,7 @@ export default function PrintSettingsPage() {
       });
       const data = await res.json();
       if (data.success && data.files) {
-        const newFiles = data.files.map((sf, i) => ({
+        const newFiles = data.files.map((sf, i) => normalizePrintDocument({
           id: sf.storedName || `doc_${Date.now()}_${i}`,
           storedName: sf.storedName,
           originalName: sf.originalName || selectedFiles[i]?.name,
@@ -731,28 +766,28 @@ export default function PrintSettingsPage() {
 
             {/* 4. PRINT SIDES */}
             <SettingsSection icon={<FileText className="w-4 h-4 text-slate-500" />} title="Print Sides" id="section-sides">
-              <div className="ps-option-grid">
+              <div className={`ps-option-grid${isXerox ? '' : ' single-col'}`}>
                 <OptionBtn
                   id="opt-sides-single"
                   indicator="radio"
                   selected={!isDuplex}
                   onClick={() => updateFileSetting(activeDocument, 'sides', 'single')}
                 >
-                  <span className="ps-opt-icon text-xs font-bold text-slate-500">📄</span>
+                  <span className="ps-opt-icon"><FileText className="w-4 h-4" /></span>
                   <strong>Single Side</strong>
                   <small>One-side only</small>
                 </OptionBtn>
 
-                <OptionBtn
+                {isXerox && <OptionBtn
                   id="opt-sides-double"
                   indicator="radio"
                   selected={isDuplex}
                   onClick={() => updateFileSetting(activeDocument, 'sides', currentSettings.sides === 'double_short' ? 'double_short' : 'double_long')}
                 >
-                  <span className="ps-opt-icon text-xs font-bold text-slate-500">📑</span>
+                  <span className="ps-opt-icon"><Files className="w-4 h-4" /></span>
                   <strong>Double Side</strong>
                   <small>Both sides</small>
-                </OptionBtn>
+                </OptionBtn>}
               </div>
               {isDuplex && (
                 <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -787,6 +822,7 @@ export default function PrintSettingsPage() {
             </SettingsSection>
 
             {/* 5. PAGE RANGE */}
+            {canSelectPageRange && <>
             <SettingsSection icon={<BookOpen className="w-4 h-4 text-blue-500" />} title="Page Range" id="section-pages">
               <div className="ps-option-grid">
                 <OptionBtn
@@ -795,7 +831,7 @@ export default function PrintSettingsPage() {
                   selected={currentSettings.pageRange === 'all' || !currentSettings.pageRange}
                   onClick={() => updateFileSetting(activeDocument, 'pageRange', 'all')}
                 >
-                  <span className="ps-opt-icon">📑</span>
+                  <span className="ps-opt-icon"><Files className="w-4 h-4" /></span>
                   <strong>All Pages</strong>
                   <small>{totalFilePages} page{totalFilePages !== 1 ? 's' : ''}</small>
                 </OptionBtn>
@@ -806,7 +842,7 @@ export default function PrintSettingsPage() {
                   selected={currentSettings.pageRange === 'custom'}
                   onClick={() => updateFileSetting(activeDocument, 'pageRange', 'custom')}
                 >
-                  <span className="ps-opt-icon">✏️</span>
+                  <span className="ps-opt-icon"><Pencil className="w-4 h-4" /></span>
                   <strong>Custom Range</strong>
                   <small>e.g. 1-3, 5</small>
                 </OptionBtn>
@@ -834,6 +870,7 @@ export default function PrintSettingsPage() {
                 </div>
               )}
             </SettingsSection>
+            </>}
 
             {/* 6. ORIENTATION */}
             <SettingsSection icon={<Ruler className="w-4 h-4 text-indigo-500" />} title="Orientation" id="section-orientation">
@@ -844,7 +881,7 @@ export default function PrintSettingsPage() {
                   selected={currentSettings.orientation !== 'landscape'}
                   onClick={() => updateFileSetting(activeDocument, 'orientation', 'portrait')}
                 >
-                  <span className="ps-opt-icon font-mono">▯</span>
+                  <span className="ps-opt-icon"><RectangleVertical className="w-4 h-4" /></span>
                   <strong>Portrait</strong>
                   <small>Tall page</small>
                 </OptionBtn>
@@ -855,7 +892,7 @@ export default function PrintSettingsPage() {
                   selected={currentSettings.orientation === 'landscape'}
                   onClick={() => updateFileSetting(activeDocument, 'orientation', 'landscape')}
                 >
-                  <span className="ps-opt-icon font-mono">▭</span>
+                  <span className="ps-opt-icon"><RectangleHorizontal className="w-4 h-4" /></span>
                   <strong>Landscape</strong>
                   <small>Wide page</small>
                 </OptionBtn>
@@ -902,8 +939,8 @@ export default function PrintSettingsPage() {
                 className="w-full flex items-center justify-between text-left py-1"
               >
                 <div className="flex items-center gap-2">
-                  <span className="text-base">⚙️</span>
-                  <span className="text-xs font-extrabold text-slate-900">More Settings</span>
+                  <Settings2 className="h-4 w-4 text-slate-500" />
+                  <span className="text-[11px] font-extrabold text-slate-900">More Settings</span>
                 </div>
                 <span className="text-xs text-slate-500 font-bold">
                   {showMoreSettings ? '−' : '+'}
@@ -911,10 +948,10 @@ export default function PrintSettingsPage() {
               </button>
 
               {showMoreSettings && (
-                <div className="pt-3 border-t border-slate-100 space-y-3 mt-2">
+                <div className="pt-2.5 border-t border-slate-100 space-y-2.5 mt-2 text-[11px]">
                   {/* Paper Size */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Paper Size</label>
+                    <label className="block text-[10px] font-bold text-slate-700 mb-1">Paper Size</label>
                     <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                       {SUPPORTED_PAPER_SIZES.map((size) => (
                         <button
@@ -927,7 +964,7 @@ export default function PrintSettingsPage() {
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <strong className="block text-xs">{size}</strong>
+                          <strong className="block text-[11px]">{size}</strong>
                           <small className="text-[10px] text-slate-500">
                             {size === 'A4' ? '210×297mm' : size === 'A3' ? '297×420mm' : size === 'A5' ? '148×210mm' : size === 'Legal' ? '216×356mm' : '216×279mm'}
                           </small>
@@ -938,7 +975,7 @@ export default function PrintSettingsPage() {
 
                   {/* Scale */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Scale</label>
+                    <label className="block text-[10px] font-bold text-slate-700 mb-1">Scale</label>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       {SCALING_OPTIONS.map((opt) => (
                         <button
@@ -946,12 +983,12 @@ export default function PrintSettingsPage() {
                           type="button"
                           onClick={() => updateFileSetting(activeDocument, 'scaling', opt.id)}
                           className={`p-2 rounded-xl border-2 text-left transition-all ${
-                            (currentSettings.scaling || 'actual') === opt.id
+                            (currentSettings.scaling || 'fit') === opt.id
                               ? 'border-blue-600 bg-blue-50 text-blue-800'
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <strong className="block text-xs">{opt.label}</strong>
+                          <strong className="block text-[11px]">{opt.label}</strong>
                           <small className="text-[10px] text-slate-500">{opt.desc}</small>
                         </button>
                       ))}
@@ -979,7 +1016,7 @@ export default function PrintSettingsPage() {
 
                   {/* Margins */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Margins</label>
+                    <label className="block text-[10px] font-bold text-slate-700 mb-1">Margins</label>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       {MARGINS_OPTIONS.map((opt) => (
                         <button
@@ -992,7 +1029,7 @@ export default function PrintSettingsPage() {
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <strong className="block text-xs">{opt.label}</strong>
+                          <strong className="block text-[11px]">{opt.label}</strong>
                           <small className="text-[9px] text-slate-500">{opt.desc}</small>
                         </button>
                       ))}

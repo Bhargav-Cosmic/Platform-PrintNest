@@ -10,7 +10,8 @@ import {
   calculateOrderQuote,
   parsePageRangeString,
   ensurePdfDocument,
-  handleCanonicalOrderCreation
+  handleCanonicalOrderCreation,
+  resolveOrderShop
 } from '../routes/orders.js';
 import { createAgentFileGrantStore } from '../services/fileAccess.js';
 import { localFileStorage } from '../services/storage/localFileStorage.js';
@@ -21,6 +22,11 @@ import { SupabaseStorage } from '../services/storage/supabaseStorage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+test('Order creation rejects a shop id that does not match the scanned shop QR slug', async () => {
+  const shop = await resolveOrderShop('shop_smart_print', 'not-the-smart-printing-shop');
+  assert.equal(shop, null);
+});
 
 // Helper to create mock Express response
 function createMockRes() {

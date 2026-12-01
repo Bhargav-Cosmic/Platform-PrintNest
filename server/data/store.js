@@ -819,6 +819,22 @@ class DataStore {
     if (this._pendingShopSyncs.has(shopData.id)) {
       await this._pendingShopSyncs.get(shopData.id);
     }
+    const db = getDb();
+    if (db?.mode === 'postgres') {
+      let persisted;
+      try {
+        persisted = await db.query('SELECT id FROM shops WHERE id = $1 LIMIT 1', [shopData.id]);
+      } catch (error) {
+        this.shops = this.shops.filter(shop => shop.id !== shopData.id);
+        this.persistShops();
+        throw new Error(`Shop registration could not be verified in the database: ${error.message}`);
+      }
+      if (persisted.rows.length === 0) {
+        this.shops = this.shops.filter(shop => shop.id !== shopData.id);
+        this.persistShops();
+        throw new Error('Shop registration could not be saved to the database. Please retry after checking the database connection.');
+      }
+    }
     return shopData;
   }
 

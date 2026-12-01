@@ -15,7 +15,7 @@ import { validatePrintOptions, calculateShopOrderQuote, normalizeAndValidatePrin
 import { evaluateShopCoupon, getShopCoupons, normalizeCouponCode } from '../services/coupons.js';
 import { localFileStorage, localStorageRoot } from '../services/storage/localFileStorage.js';
 import { fileStorage, activeStorageMode } from '../services/storage/index.js';
-import { shopRepository, orderRepository, customerRepository } from '../repositories/index.js';
+import { shopRepository, orderRepository, customerRepository, activeDatabaseMode } from '../repositories/index.js';
 import { isOfficeDocument, convertOfficeDocumentToPdf } from '../services/officeConverter.js';
 import { findCustomerSession, verifyCustomerSession, verifyShopSession } from './auth.js';
 import { prepareProductOrder } from './products.js';
@@ -23,6 +23,31 @@ import { customerOwnsOrder, customerOrderQueryMatches } from '../services/orderA
 import { persistOrder } from '../services/orderPersistence.js';
 
 const router = express.Router();
+
+export async function resolveOrderShop(shopId, shopSlug) {
+  if (activeDatabaseMode !== 'local') {
+    const byId = shopId ? await shopRepository.getById(shopId) : null;
+    const bySlug = shopSlug ? await shopRepository.getBySlug(shopSlug) : null;
+    if (shopId && shopSlug) {
+      if (byId && bySlug) return byId.id === bySlug.id ? bySlug : null;
+      if (!byId && !bySlug && shopId === shopSlug) return null;
+      if (!byId && shopId === shopSlug && bySlug) return bySlug;
+      return null;
+    }
+    if (byId || bySlug) return byId || bySlug;
+    if (shopId || shopSlug) return null;
+    return shopRepository.getById('shop_smart_print');
+  }
+  const byId = shopId && (store.getShopById(shopId) || await shopRepository.getById(shopId));
+  const bySlug = shopSlug && (store.getShopBySlug(shopSlug) || await shopRepository.getBySlug(shopSlug));
+  if (shopId && shopSlug) {
+    if (byId && bySlug) return byId.id === bySlug.id ? bySlug : null;
+    if (!byId && shopId === shopSlug && bySlug) return bySlug;
+    return null;
+  }
+  if (byId || bySlug) return byId || bySlug;
+  return store.getShopById('shop_smart_print') || await shopRepository.getById('shop_smart_print');
+}
 
 function scanPdf(filePath) {
   const scannerPath = process.env.CLAMSCAN_PATH;
@@ -462,7 +487,7 @@ router.get('/preview/:storedName', (req, res) => {
 router.post('/quote', async (req, res) => {
   try {
     const { shopId, shopSlug, files } = req.body;
-    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
+    const shop = await resolveOrderShop(shopId, shopSlug);
 
     if (!shop) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -491,7 +516,7 @@ router.post('/quote', async (req, res) => {
 router.post('/validate-coupon', async (req, res) => {
   try {
     const { shopId, shopSlug, couponCode, code, files = [], products = [] } = req.body || {};
-    const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print');
+    const shop = await resolveOrderShop(shopId, shopSlug);
     if (!shop) {
       return res.status(404).json({ success: false, message: 'Shop not found.' });
     }
@@ -563,7 +588,7 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
   const finalCustomerEmail = authenticatedCustomer ? (authenticatedCustomer.email || customer_email || '') : (customer_email || '');
   const finalCustomerName = customer_name || (authenticatedCustomer ? authenticatedCustomer.name : 'Walk-in Customer');
 
-  const shop = (shopId && store.getShopById(shopId)) || (shopSlug && store.getShopBySlug(shopSlug)) || (await shopRepository.getById(shopId)) || (await shopRepository.getBySlug(shopSlug || '')) || store.getShopById('shop_smart_print') || (await shopRepository.getById('shop_smart_print'));
+  const shop = await resolveOrderShop(shopId, shopSlug);
   if (!shop) return { errorStatus: 404, errorMessage: 'Shop not found' };
 
   // Shop availability and trial check
@@ -663,6 +688,7 @@ export async function finalizeCanonicalOrderCreation(ctx, { payment = null, stat
       }
     }
     store.persistShops();
+    void store.syncProductsToDb(shop.id, catalog);
   }
 
   if (appliedCoupon) {
@@ -1252,6 +1278,57 @@ function trackingTokenMatches(supplied, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+async function findOrderForTracking(identifier) {
+  const value = String(identifier || '').trim();
+  if (typeof orderRepository.getByTrackingIdentifier === 'function') {
+    const found = await orderRepository.getByTrackingIdentifier(value);
+    if (found) return found;
+  }
+  const byId = await orderRepository.getById(value);
+  if (byId) return byId;
+  return store.getOrderById(value) || (store.orders || []).find((item) => item.order_number === value) || null;
+}
+
+// Public tracking deliberately returns an allow-listed status summary only.
+// Private order fields and receipts continue to require customer ownership or
+// the unguessable guest tracking token on /:id/track.
+router.get('/:id/public-status', rateLimit({ windowMs: 15 * 60 * 1000, max: 120, keyPrefix: 'order-public-status' }), async (req, res) => {
+  res.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const { id } = req.params;
+  let order;
+  try {
+    order = await findOrderForTracking(id);
+  } catch (error) {
+    console.error('[Orders] Public status lookup failed:', error);
+    return res.status(503).json({ success: false, message: 'Order tracking is temporarily unavailable.' });
+  }
+  order = order || store.getOrderById(id);
+  const requestedShopSlug = String(req.query?.shopSlug || '').trim();
+  if (!order || !requestedShopSlug) return res.status(404).json({ success: false, message: 'Order not found' });
+  const shop = store.getShopBySlug(requestedShopSlug) || (await shopRepository.getBySlug(requestedShopSlug).catch(() => null));
+  if (!shop || shop.id !== order.shop_id) return res.status(404).json({ success: false, message: 'Order not found' });
+  const rawPayment = order.payment || {};
+  const paymentMethod = ['razorpay', 'cash', 'pay_at_counter'].includes(String(rawPayment.method || '').toLowerCase())
+    ? String(rawPayment.method).toLowerCase()
+    : '';
+  const paymentStatus = ['pending', 'paid', 'failed', 'pay_at_counter'].includes(String(rawPayment.status || '').toLowerCase())
+    ? String(rawPayment.status).toLowerCase()
+    : '';
+  return res.json({
+    success: true,
+    data: {
+      id: order.id,
+      order_number: order.order_number || order.id,
+      status: String(order.status || 'queued'),
+      created_at: order.created_at || null,
+      updated_at: order.updated_at || null,
+      shop_name: shop.name,
+      payment: { status: paymentStatus, method: paymentMethod },
+      public_status: true
+    }
+  });
+});
+
 /**
  * Verify phone number linked to an order to recover guest tracking token across tabs/devices
  * POST /api/orders/:id/track-access
@@ -1266,7 +1343,7 @@ router.post('/:id/track-access', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, k
   }
   let order;
   try {
-    order = await orderRepository.getById(id);
+    order = await findOrderForTracking(id);
   } catch (error) {
     console.error('[Orders] Tracking access lookup failed:', error);
     return res.status(503).json({ success: false, message: 'Order tracking is temporarily unavailable. Please try again shortly.' });
@@ -1303,7 +1380,7 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
   const { id } = req.params;
   let pgOrder;
   try {
-    pgOrder = await orderRepository.getById(id);
+    pgOrder = await findOrderForTracking(id);
   } catch (error) {
     console.error('[Orders] Tracking lookup failed:', error);
     return res.status(503).json({ success: false, message: 'Order tracking is temporarily unavailable. Please try again shortly.' });

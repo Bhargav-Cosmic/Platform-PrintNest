@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createSocket } from '../../utils/socket';
 import { QRCodeSVG } from 'qrcode.react';
 import PrinterAndAgentSetup from '../../components/PrinterAndAgentSetup';
+import MethodBVisualAgentSetup from '../../components/MethodBVisualAgentSetup';
 import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
 import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
 import ShopPricingEditor from '../../components/ShopPricingEditor';
@@ -62,6 +63,34 @@ function formatRelativeTime(dateString) {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function ProductCardImage({ product }) {
+  const image = product.image || product.images?.[0] || '';
+  const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    setImageError(false);
+  }, [image]);
+
+  if (!image || imageError) {
+    return (
+      <div className="flex flex-col items-center gap-1 text-slate-300">
+        <ShoppingBag className="h-8 w-8 sm:h-10 sm:w-10" />
+        <span className="text-[9px] font-semibold text-slate-400">No photo</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={image}
+      alt={product.name}
+      loading="lazy"
+      onError={() => setImageError(true)}
+      className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+    />
+  );
+}
+
 export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -81,6 +110,7 @@ export default function AdminDashboard() {
   // Subscription Plan Modal
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
   const [activatingPlan, setActivatingPlan] = useState(false);
+  const [subscriptionPlans, setSubscriptionPlans] = useState([]);
 
   // Global Print Agent Update Prompt State
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(null);
@@ -100,10 +130,9 @@ export default function AdminDashboard() {
   const [newProductDescription, setNewProductDescription] = useState('');
   const [newProductCategory, setNewProductCategory] = useState('Notebooks');
   const [newProductPrice, setNewProductPrice] = useState(50);
-  const [newProductOriginalPrice, setNewProductOriginalPrice] = useState('');
   const [newProductStock, setNewProductStock] = useState(20);
-  const [newProductSku, setNewProductSku] = useState('');
   const [newProductImage, setNewProductImage] = useState('');
+  const [newProductImages, setNewProductImages] = useState([]);
   const [newProductAvailable, setNewProductAvailable] = useState(true);
   const [newProductStatus, setNewProductStatus] = useState('active');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -247,7 +276,7 @@ export default function AdminDashboard() {
     const loadTab = async () => {
       try {
         if (activeTab === 'pricing') setPricingData(await apiRequest('/api/admin/pricing', { headers: authHeaders }));
-        else if (activeTab === 'shop' || activeTab === 'agent') setSettingsData(await apiRequest('/api/admin/settings', { headers: authHeaders }));
+        else if (activeTab === 'shop' || activeTab === 'agent' || activeTab === 'automated_agent') setSettingsData(await apiRequest('/api/admin/settings', { headers: authHeaders }));
         else if (activeTab === 'products') setProductsData(await apiRequest(`/api/products/admin?shop_id=${currentShopId}`, { headers: authHeaders }));
         else if (activeTab === 'payments') setCashOrders(await apiRequest('/api/admin/orders', { headers: authHeaders }).then(data => data.filter(order => order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending')));
         else if (['orders', 'queue', 'reports', 'diagnostics'].includes(activeTab)) {
@@ -261,6 +290,28 @@ export default function AdminDashboard() {
     loadTab();
     return () => { active = false; };
   }, [activeTab, currentShopId]);
+
+  useEffect(() => {
+    if (!showSubscriptionModal) return undefined;
+    let active = true;
+    const loadPlans = async () => {
+      try {
+        const query = `?shop_id=${encodeURIComponent(currentShopId)}`;
+        const res = await fetch(`/api/subscriptions/plans${query}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        const result = await res.json();
+        if (!res.ok || !result.success || !Array.isArray(result.data)) {
+          throw new Error(result.message || 'Could not load subscription plans.');
+        }
+        if (active) setSubscriptionPlans(result.data);
+      } catch (error) {
+        if (active) setAdminError(error.message || 'Could not load subscription plans.');
+      }
+    };
+    loadPlans();
+    return () => { active = false; };
+  }, [showSubscriptionModal, currentShopId, token]);
 
   const handleUploadProductImageFile = async (file) => {
     if (!file) return null;
@@ -429,20 +480,72 @@ export default function AdminDashboard() {
 
   const handleActivatePlan = async (planName) => {
     setActivatingPlan(true);
+    setAdminError('');
     try {
-      const res = await fetch('/api/admin/subscription/activate', {
+      const res = await fetch('/api/subscriptions/checkout', {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: planName })
+        body: JSON.stringify({ shop_id: currentShopId, plan_name: planName })
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(`${planName} plan assignment saved.`);
-        setShowSubscriptionModal(false);
-        fetchData();
-      } else {
-        throw new Error(data.message || 'Plan assignment failed.');
+      const checkoutData = await res.json();
+      if (!res.ok || !checkoutData.success || !checkoutData.data?.orderId) {
+        throw new Error(checkoutData.message || 'Unable to start subscription checkout.');
       }
+      if (typeof window.Razorpay !== 'function') {
+        throw new Error('Razorpay checkout could not load. Please try again later.');
+      }
+
+      const checkout = new window.Razorpay({
+        key: checkoutData.data.keyId,
+        amount: checkoutData.data.amount,
+        currency: checkoutData.data.currency,
+        name: 'PrintNest',
+        description: `${planName} monthly subscription`,
+        order_id: checkoutData.data.orderId,
+        prefill: {
+          name: shopInfo?.owner_name || '',
+          email: shopInfo?.email || '',
+          contact: shopInfo?.phone || ''
+        },
+        notes: { shop_id: currentShopId, plan_name: planName },
+        theme: { color: '#2563eb' },
+        handler: async (paymentResponse) => {
+          try {
+            const verifyRes = await fetch('/api/subscriptions/verify', {
+              method: 'POST',
+              headers: { ...authHeaders, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                shop_id: currentShopId,
+                razorpay_order_id: paymentResponse.razorpay_order_id,
+                razorpay_payment_id: paymentResponse.razorpay_payment_id,
+                razorpay_signature: paymentResponse.razorpay_signature
+              })
+            });
+            const verification = await verifyRes.json();
+            if (!verifyRes.ok || !verification.success) {
+              throw new Error(verification.message || 'Subscription payment verification failed.');
+            }
+            setShowSubscriptionModal(false);
+            await fetchData();
+            setOverview(previous => previous ? {
+              ...previous,
+              shop_info: {
+                ...previous.shop_info,
+                subscription_plan: verification.data.subscription?.planName || planName,
+                subscription_status: verification.data.subscription?.status || 'ACTIVE',
+                trial_days_left: 0
+              }
+            } : previous);
+            showToast(`${planName} subscription activated.`);
+          } catch (error) {
+            setAdminError(error.message || 'Subscription payment verification failed.');
+          }
+        }
+      });
+      checkout.on('payment.failed', (event) => {
+        setAdminError(event?.error?.description || 'Subscription payment failed. No plan change was made.');
+      });
+      checkout.open();
     } catch (error) {
       setAdminError(error.message);
     } finally {
@@ -462,10 +565,9 @@ export default function AdminDashboard() {
           description: newProductDescription,
           category: newProductCategory,
           price: Number(newProductPrice),
-          original_price: newProductOriginalPrice ? Number(newProductOriginalPrice) : null,
           stock: Number(newProductStock),
-          sku: newProductSku,
-          image: newProductImage,
+          image: newProductImages[0] || newProductImage,
+          images: newProductImages.length ? newProductImages : (newProductImage ? [newProductImage] : []),
           available: newProductAvailable,
           status: newProductStatus,
           enabled: newProductStatus === 'active'
@@ -475,10 +577,9 @@ export default function AdminDashboard() {
       setNewProductName('');
       setNewProductDescription('');
       setNewProductPrice(50);
-      setNewProductOriginalPrice('');
       setNewProductStock(20);
-      setNewProductSku('');
       setNewProductImage('');
+      setNewProductImages([]);
       setNewProductAvailable(true);
       setNewProductStatus('active');
       setShowAddForm(false);
@@ -496,6 +597,9 @@ export default function AdminDashboard() {
     if (!editingProduct) return;
     setSavingProduct(true);
     try {
+      const editGallery = Array.isArray(editingProduct.images) && editingProduct.images.length > 0
+        ? editingProduct.images
+        : (editingProduct.image ? [editingProduct.image] : []);
       const updated = await apiRequest(`/api/products/admin/${editingProduct.id}?shop_id=${currentShopId}`, {
         method: 'PUT',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
@@ -504,10 +608,9 @@ export default function AdminDashboard() {
           description: editingProduct.description,
           category: editingProduct.category,
           price: Number(editingProduct.price),
-          original_price: editingProduct.original_price ? Number(editingProduct.original_price) : null,
           stock: Number(editingProduct.stock),
-          sku: editingProduct.sku,
-          image: editingProduct.image,
+          image: editGallery[0] || editingProduct.image || '',
+          images: editGallery,
           available: editingProduct.available,
           status: editingProduct.status,
           enabled: editingProduct.status === 'active'
@@ -552,6 +655,12 @@ export default function AdminDashboard() {
     hasNewAgentRelease &&
     (agentUpdateInProgress || dismissedUpdateVersion !== latestAgentVer)
   );
+  const planCards = subscriptionPlans.length ? subscriptionPlans : [
+    { name: 'Starter', priceMonthly: 99, maxPrinters: 10, maxOrders: 300, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] },
+    { name: 'Growth', priceMonthly: 249, maxPrinters: 25, maxOrders: 1500, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'], popular: true },
+    { name: 'Professional', priceMonthly: 499, maxPrinters: 100, maxOrders: 5000, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] },
+    { name: 'Business', priceMonthly: 999, maxPrinters: 999, maxOrders: 999999, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] }
+  ];
 
   const handleGlobalUpdateNow = async () => {
     setTriggeringGlobalUpdate(true);
@@ -895,7 +1004,20 @@ export default function AdminDashboard() {
                 }`}
               >
                 <Printer className="w-4 h-4 shrink-0" />
-                <span>Print Station & Agent</span>
+                <span>Method A · Normal Agent</span>
+                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('automated_agent')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                  activeTab === 'automated_agent'
+                    ? 'bg-indigo-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Zap className="w-4 h-4 shrink-0" />
+                <span>Method B · Automated UI</span>
                 <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
               </button>
 
@@ -1090,7 +1212,15 @@ export default function AdminDashboard() {
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'agent' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
                   >
                     <Printer className="w-4 h-4 shrink-0" />
-                    <span>Print Station & Agent</span>
+                    <span>Normal Print Agent</span>
+                    <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
+                  </button>
+                  <button
+                    onClick={() => { setActiveTab('automated_agent'); setMobileSidebarOpen(false); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'automated_agent' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Zap className="w-4 h-4 shrink-0" />
+                    <span>Automated Print Agent</span>
                     <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
                   </button>
                   <button
@@ -1815,7 +1945,7 @@ export default function AdminDashboard() {
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      placeholder="Search by name, category, or SKU..."
+                      placeholder="Search by product or category..."
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
                       className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-500"
@@ -1909,19 +2039,9 @@ export default function AdminDashboard() {
                         </div>
                       </div>
 
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">SKU / Code (Optional)</label>
-                        <input
-                          type="text"
-                          placeholder="e.g. NB-A4-200"
-                          value={newProductSku}
-                          onChange={(e) => setNewProductSku(e.target.value)}
-                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-500"
-                        />
-                      </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Selling Price (₹) *</label>
                         <input
@@ -1932,19 +2052,6 @@ export default function AdminDashboard() {
                           value={newProductPrice}
                           onChange={(e) => setNewProductPrice(e.target.value)}
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Original / MRP Price (₹)</label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          placeholder="e.g. 140 (for discount badge)"
-                          value={newProductOriginalPrice}
-                          onChange={(e) => setNewProductOriginalPrice(e.target.value)}
-                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-500"
                         />
                       </div>
 
@@ -1997,47 +2104,77 @@ export default function AdminDashboard() {
                       />
                     </div>
 
-                    {/* Image Upload Component */}
+                    {/* Multi-Image Upload Component */}
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Product Image (JPG, PNG, WebP up to 5MB)</label>
-                      <div className="flex flex-wrap items-center gap-4 p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70">
-                        {newProductImage ? (
-                          <div className="relative group">
-                            <img
-                              src={newProductImage}
-                              alt="Preview"
-                              className="w-20 h-20 rounded-xl object-cover border border-slate-200 bg-white shadow-xs"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setNewProductImage('')}
-                              className="absolute -top-2 -right-2 p-1 bg-red-600 hover:bg-red-700 text-white rounded-full shadow-sm"
-                              title="Remove image"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="w-20 h-20 rounded-xl bg-slate-200/70 border border-slate-300 flex flex-col items-center justify-center text-slate-400">
-                            <Image className="w-6 h-6" />
-                            <span className="text-[9px] mt-0.5">No image</span>
-                          </div>
-                        )}
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Product Images (up to 6 photos · JPG, PNG, WebP up to 5MB each)
+                      </label>
+                      <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 space-y-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {(newProductImages.length > 0 ? newProductImages : (newProductImage ? [newProductImage] : [])).map((imgUrl, idx) => (
+                            <div key={`${imgUrl}-${idx}`} className="relative group">
+                              <img
+                                src={imgUrl}
+                                alt={`Preview ${idx + 1}`}
+                                onClick={() => {
+                                  const reordered = [imgUrl, ...newProductImages.filter((_, i) => i !== idx)];
+                                  setNewProductImages(reordered);
+                                  setNewProductImage(reordered[0] || '');
+                                }}
+                                title="Click to set as main cover photo"
+                                className={`w-20 h-20 rounded-xl object-contain bg-white p-1 shadow-xs cursor-pointer border-2 ${
+                                  idx === 0 ? 'border-blue-600' : 'border-slate-200 hover:border-blue-400'
+                                }`}
+                              />
+                              {idx === 0 && (
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-black">
+                                  Main
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = newProductImages.filter((_, i) => i !== idx);
+                                  setNewProductImages(next);
+                                  setNewProductImage(next[0] || '');
+                                }}
+                                className="absolute -top-2 -right-2 p-1 bg-red-600 hover:bg-red-700 text-white rounded-full shadow-sm"
+                                title="Remove image"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                          {newProductImages.length === 0 && !newProductImage && (
+                            <div className="w-20 h-20 rounded-xl bg-slate-200/70 border border-slate-300 flex flex-col items-center justify-center text-slate-400">
+                              <Image className="w-6 h-6" />
+                              <span className="text-[9px] mt-0.5">No images</span>
+                            </div>
+                          )}
+                        </div>
 
-                        <div className="flex-1 min-w-[200px]">
+                        <div>
                           <input
                             type="file"
+                            multiple
                             accept="image/png,image/jpeg,image/webp"
                             onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (file) {
+                              const picked = Array.from(e.target.files || []).slice(0, 6 - newProductImages.length);
+                              const uploaded = [];
+                              for (const file of picked) {
                                 const url = await handleUploadProductImageFile(file);
-                                if (url) setNewProductImage(url);
+                                if (url) uploaded.push(url);
                               }
+                              if (uploaded.length > 0) {
+                                const merged = [...newProductImages, ...uploaded].slice(0, 6);
+                                setNewProductImages(merged);
+                                setNewProductImage(merged[0] || '');
+                              }
+                              e.target.value = '';
                             }}
                             className="text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
                           />
-                          <p className="text-[11px] text-slate-400 mt-1">Images are safely stored and optimized for customer catalogue display.</p>
+                          <p className="text-[11px] text-slate-400 mt-1">Select one or more photos; click any thumbnail to make it the Main product photo.</p>
                           {uploadingImage && <span className="text-xs font-bold text-blue-600 mt-1 block">Uploading image...</span>}
                         </div>
                       </div>
@@ -2082,7 +2219,7 @@ export default function AdminDashboard() {
                           if (productStatusFilter === 'out_of_stock' && p.stock > 0) return false;
                           if (productSearch.trim()) {
                             const q = productSearch.toLowerCase();
-                            return p.name?.toLowerCase().includes(q) || p.category?.toLowerCase().includes(q) || p.sku?.toLowerCase().includes(q);
+                            return p.name?.toLowerCase().includes(q) || p.category?.toLowerCase().includes(q);
                           }
                           return true;
                         }).length
@@ -2107,70 +2244,30 @@ export default function AdminDashboard() {
                         if (productStatusFilter === 'out_of_stock' && p.stock > 0) return false;
                         if (productSearch.trim()) {
                           const q = productSearch.toLowerCase();
-                          return p.name?.toLowerCase().includes(q) || p.category?.toLowerCase().includes(q) || p.sku?.toLowerCase().includes(q);
+                          return p.name?.toLowerCase().includes(q) || p.category?.toLowerCase().includes(q);
                         }
                         return true;
                       })
                       .map((prod) => (
-                        <div key={prod.id} className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs transition hover:border-blue-200 hover:shadow-sm sm:gap-3 sm:p-4">
-                          {/* Image & Title */}
-                          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-                            {prod.image ? (
-                              <img
-                                src={prod.image}
-                                alt={prod.name}
-                              className="h-10 w-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0 sm:h-14 sm:w-14"
-                              />
-                            ) : (
-                              <div className="h-10 w-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0 sm:h-14 sm:w-14">
-                                <ShoppingBag className="w-5 h-5" />
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <span className="font-bold text-[11px] leading-snug text-slate-900 block line-clamp-2 sm:text-sm">{prod.name}</span>
-                              <div className="flex items-center gap-2 mt-0.5">
-                                <span className="text-[10px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.2 rounded-full border border-blue-100">
-                                  {prod.category}
-                                </span>
-                                {prod.sku && <span className="text-[10px] text-slate-400 font-mono">#{prod.sku}</span>}
-                              </div>
-                              {prod.description && (
-                                <p className="text-[11px] text-slate-400 truncate max-w-xs mt-0.5">{prod.description}</p>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Price & Original Price */}
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-baseline gap-1.5">
-                              <span className="text-xs font-black text-slate-900 font-mono">₹{prod.price}</span>
-                              {prod.original_price && prod.original_price > prod.price && (
-                                <span className="text-[10px] text-slate-400 line-through font-mono">₹{prod.original_price}</span>
-                              )}
-                            </div>
-                            <span className="text-[10px] text-slate-400">unit price</span>
-                          </div>
-
-                          {/* Stock & Quick Restock */}
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold font-mono ${
-                                prod.stock === 0
-                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                  : prod.stock <= 5
-                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}>
-                                {prod.stock} in stock
-                              </span>
-                            </div>
-                            <span className={`text-[10px] block mt-0.5 ${prod.available !== false && prod.stock > 0 ? 'text-emerald-600 font-bold' : 'text-slate-400'}`}>
-                              {prod.available !== false && prod.stock > 0 ? '● Available' : '○ Unavailable'}
+                        <div key={prod.id} className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-blue-200 hover:shadow-md">
+                          <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-50 p-2 sm:aspect-square sm:p-4">
+                            <ProductCardImage product={prod} />
+                            <span className="absolute left-2 top-2 max-w-[calc(100%-1rem)] truncate rounded-full border border-blue-100 bg-white/95 px-2 py-1 text-[9px] font-bold text-blue-700 shadow-xs sm:left-3 sm:top-3 sm:text-[10px]">
+                              {prod.category}
                             </span>
                           </div>
+                          <div className="flex min-h-[150px] flex-1 flex-col p-2.5 sm:min-h-[175px] sm:p-4">
+                            <span className="line-clamp-2 min-h-[2.5em] text-[11px] font-bold leading-snug text-slate-900 sm:text-sm">{prod.name}</span>
+                            {prod.description && <p className="mt-1 line-clamp-2 text-[10px] leading-snug text-slate-500 sm:text-xs">{prod.description}</p>}
+                            <div className="mt-3 flex items-end justify-between gap-2">
+                              <span className="text-sm font-black text-slate-900 sm:text-lg">₹{prod.price}</span>
+                              <span className={`rounded-full px-2 py-1 text-[9px] font-bold ${prod.available !== false && prod.stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                                {prod.available !== false && prod.stock > 0 ? `${prod.stock} in stock` : 'Unavailable'}
+                              </span>
+                            </div>
 
                           {/* Actions: Live Toggle, Available Toggle, Edit, Delete */}
-                          <div className="mt-auto flex flex-wrap items-center justify-start gap-1.5 border-t border-slate-100 pt-2">
+                          <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
                             {/* Live Toggle */}
                             <button
                               type="button"
@@ -2215,6 +2312,7 @@ export default function AdminDashboard() {
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
+                          </div>
                         </div>
                       ))}
                   </div>
@@ -2251,7 +2349,7 @@ export default function AdminDashboard() {
                         />
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3">
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">Category</label>
                           <input
@@ -2262,18 +2360,9 @@ export default function AdminDashboard() {
                           />
                         </div>
 
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">SKU</label>
-                          <input
-                            type="text"
-                            value={editingProduct.sku || ''}
-                            onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-500"
-                          />
-                        </div>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-3">
+                      <div className="grid grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">Selling Price (₹)</label>
                           <input
@@ -2284,18 +2373,6 @@ export default function AdminDashboard() {
                             value={editingProduct.price ?? ''}
                             onChange={(e) => setEditingProduct({ ...editingProduct, price: e.target.value })}
                             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">Original Price (₹)</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            value={editingProduct.original_price ?? ''}
-                            onChange={(e) => setEditingProduct({ ...editingProduct, original_price: e.target.value })}
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-500"
                           />
                         </div>
 
@@ -2323,42 +2400,77 @@ export default function AdminDashboard() {
                         />
                       </div>
 
-                      {/* Image Management */}
+                      {/* Multi-Image Gallery Management */}
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Product Image</label>
-                        <div className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
-                          {editingProduct.image ? (
-                            <div className="relative group">
-                              <img
-                                src={editingProduct.image}
-                                alt="Current"
-                                className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setEditingProduct({ ...editingProduct, image: '' })}
-                                className="absolute -top-1.5 -right-1.5 p-1 bg-red-600 hover:bg-red-700 text-white rounded-full shadow-sm"
-                                title="Remove Image"
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="w-16 h-16 rounded-xl bg-slate-200 border border-slate-300 flex items-center justify-center text-slate-400">
-                              <Image className="w-5 h-5" />
-                            </div>
-                          )}
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Product Images (up to 6 photos · click to set Main)</label>
+                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            {(() => {
+                              const editGallery = Array.isArray(editingProduct.images) && editingProduct.images.length > 0
+                                ? editingProduct.images
+                                : (editingProduct.image ? [editingProduct.image] : []);
+                              if (editGallery.length === 0) {
+                                return (
+                                  <div className="w-16 h-16 rounded-xl bg-slate-200 border border-slate-300 flex items-center justify-center text-slate-400">
+                                    <Image className="w-5 h-5" />
+                                  </div>
+                                );
+                              }
+                              return editGallery.map((imgUrl, idx) => (
+                                <div key={`${imgUrl}-${idx}`} className="relative group">
+                                  <img
+                                    src={imgUrl}
+                                    alt={`Product ${idx + 1}`}
+                                    onClick={() => {
+                                      const reordered = [imgUrl, ...editGallery.filter((_, i) => i !== idx)];
+                                      setEditingProduct({ ...editingProduct, image: reordered[0] || '', images: reordered });
+                                    }}
+                                    title="Click to make main image"
+                                    className={`w-16 h-16 rounded-xl object-contain bg-white p-1 cursor-pointer border-2 ${
+                                      idx === 0 ? 'border-blue-600' : 'border-slate-200 hover:border-blue-400'
+                                    }`}
+                                  />
+                                  {idx === 0 && (
+                                    <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-blue-600 text-white text-[8px] font-black">
+                                      Main
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = editGallery.filter((_, i) => i !== idx);
+                                      setEditingProduct({ ...editingProduct, image: next[0] || '', images: next });
+                                    }}
+                                    className="absolute -top-1.5 -right-1.5 p-1 bg-red-600 hover:bg-red-700 text-white rounded-full shadow-sm"
+                                    title="Remove Image"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              ));
+                            })()}
+                          </div>
 
-                          <div className="flex-1">
+                          <div>
                             <input
                               type="file"
+                              multiple
                               accept="image/png,image/jpeg,image/webp"
                               onChange={async (e) => {
-                                const file = e.target.files?.[0];
-                                if (file) {
+                                const curGallery = Array.isArray(editingProduct.images) && editingProduct.images.length > 0
+                                  ? editingProduct.images
+                                  : (editingProduct.image ? [editingProduct.image] : []);
+                                const picked = Array.from(e.target.files || []).slice(0, 6 - curGallery.length);
+                                const uploaded = [];
+                                for (const file of picked) {
                                   const url = await handleUploadProductImageFile(file);
-                                  if (url) setEditingProduct({ ...editingProduct, image: url });
+                                  if (url) uploaded.push(url);
                                 }
+                                if (uploaded.length > 0) {
+                                  const merged = [...curGallery, ...uploaded].slice(0, 6);
+                                  setEditingProduct({ ...editingProduct, image: merged[0] || '', images: merged });
+                                }
+                                e.target.value = '';
                               }}
                               className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 cursor-pointer"
                             />
@@ -2463,6 +2575,7 @@ export default function AdminDashboard() {
                 shopId={currentShopId}
                 authHeaders={authHeaders}
                 socket={dashboardSocket}
+                viewMode="normal"
                 onStatusChange={(status) => {
                   setOverview(prev => prev ? {
                     ...prev,
@@ -2470,6 +2583,17 @@ export default function AdminDashboard() {
                   } : prev);
                   fetchData();
                 }}
+              />
+            </div>
+          )}
+
+          {activeTab === 'automated_agent' && (
+            <div className="max-w-4xl">
+              <MethodBVisualAgentSetup
+                shopId={currentShopId}
+                authHeaders={authHeaders}
+                socket={dashboardSocket}
+                onMethodChanged={() => fetchData()}
               />
             </div>
           )}
@@ -2509,6 +2633,7 @@ export default function AdminDashboard() {
                   {[
                     ['name', 'Shop Name'],
                     ['phone', 'Phone Number'],
+                    ['whatsapp_number', 'WhatsApp Number'],
                     ['address', 'Street Address'],
                     ['city', 'City'],
                     ['state', 'State'],
@@ -2844,13 +2969,13 @@ export default function AdminDashboard() {
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-black uppercase tracking-wider">
                   <Sparkles className="w-3 h-3 text-blue-600" />
-                  <span>Hardware &amp; Xerox Fleet Licensing</span>
+                  <span>Subscription &amp; Quota Management</span>
                 </div>
                 <h2 id="subscription-modal-title" className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
                   Choose Your Shop Subscription
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Select hardware limits, Xerox photocopier capacity, and monthly customer order quotas for your shop.
+                  Compare plan limits and pay securely through PrintNest&apos;s platform checkout.
                 </p>
               </div>
 
@@ -2885,95 +3010,16 @@ export default function AdminDashboard() {
 
               {/* 4-TIER HARDWARE & CAPACITY PRICING CARDS */}
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-                {[
-                  {
-                    name: 'Starter',
-                    tag: 'Single Counter',
-                    price: 99,
-                    devices: '1 Dedicated Device',
-                    deviceSub: '1 Printer or 1 Xerox Machine',
-                    orders: '300 orders / month',
-                    desc: 'Essential cloud automation for single-counter photocopy & xerox stalls.',
-                    popular: false,
-                    features: [
-                      '1 Connected Printer or Xerox Copier',
-                      'Up to 300 automated customer orders/mo',
-                      'Counter QR touchless storefront',
-                      'Single-tray A4/Letter auto routing',
-                      'Daily basic cash & UPI ledger',
-                      'Automated customer slip printing'
-                    ],
-                    limitations: [
-                      'Dual-machine routing',
-                      'WhatsApp direct intake'
-                    ]
-                  },
-                  {
-                    name: 'Growth',
-                    tag: 'Most Popular for Xerox Shops',
-                    price: 249,
-                    devices: '2 Active Devices',
-                    deviceSub: '1 Xerox B&W + 1 Color Printer',
-                    orders: '1,500 orders / month',
-                    desc: 'Dual-device workflow for busy retail xerox centers running color & B&W.',
-                    popular: true,
-                    features: [
-                      '2 Simultaneous Devices (Xerox + Color)',
-                      'Up to 1,500 automated orders/mo',
-                      'Multi-device simultaneous auto-routing',
-                      'WhatsApp direct storefront intake',
-                      'Custom price slabs & duplex rate rules',
-                      'Daily closing accounting reports',
-                      'Customer SMS & WhatsApp notifications'
-                    ],
-                    limitations: [
-                      'Multi-tray auto selection'
-                    ]
-                  },
-                  {
-                    name: 'Professional',
-                    tag: 'Commercial Xerox Centers',
-                    price: 499,
-                    devices: '5 Heavy-Duty Devices',
-                    deviceSub: '5 Xerox Copiers & Multi-Tray Lasers',
-                    orders: '5,000 orders / month',
-                    desc: 'High-speed fleet automation for college campus hubs and commercial xerox centers.',
-                    popular: false,
-                    features: [
-                      '5 Connected Printers & Heavy Xerox',
-                      'Up to 5,000 automated orders/mo',
-                      'Multi-tray auto selection (Bypass & Trays)',
-                      'High-speed batch spooling & collation',
-                      'Stationery catalogue & retail sales',
-                      'Full CSV & Excel accounting export',
-                      '0% platform transaction commission',
-                      'Priority background job queue'
-                    ],
-                    limitations: []
-                  },
-                  {
-                    name: 'Business',
-                    tag: 'Multi-Counter Fleet',
-                    price: 999,
-                    devices: 'Unlimited Hardware',
-                    deviceSub: 'Unlimited Printers & Xerox Fleets',
-                    orders: 'Unlimited Orders',
-                    desc: 'Enterprise printing fleet for multi-counter shops, digital press & franchises.',
-                    popular: false,
-                    features: [
-                      'Unlimited Printers & Xerox Photocopiers',
-                      'Unlimited monthly customer orders',
-                      'Multi-counter workstation network',
-                      'Dedicated ultra-fast spooling engine',
-                      'Custom shop domain & full brand white-label',
-                      'VIP 24/7 priority telephone support',
-                      'Unlimited staff counter operator accounts',
-                      'Zero commission forever'
-                    ],
-                    limitations: []
-                  }
-                ].map((plan) => {
+                {planCards.map((plan) => {
                   const isCurrent = shopInfo?.subscription_plan === plan.name;
+                  const isPaidCurrent = isCurrent && shopInfo?.subscription_status === 'active' && !isTrialExpired;
+                  const orderLimit = plan.maxOrders == null ? 'Unlimited' : Number(plan.maxOrders).toLocaleString();
+                  const printerLimit = plan.maxPrinters == null ? 'Unlimited' : Number(plan.maxPrinters).toLocaleString();
+                  const pageLimit = plan.maxPrintPages == null ? 'No page cap' : `${Number(plan.maxPrintPages).toLocaleString()} pages`;
+                  const agentTypes = Array.isArray(plan.allowedAgentTypes) ? plan.allowedAgentTypes.join(' + ') : 'None';
+                  const capabilities = Object.entries(plan.capabilities || {})
+                    .filter(([, enabled]) => Boolean(enabled))
+                    .map(([name]) => name.replace(/([A-Z])/g, ' $1').replace(/^./, value => value.toUpperCase()));
 
                   return (
                     <div
@@ -2998,9 +3044,9 @@ export default function AdminDashboard() {
                         {/* Header info */}
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            {plan.tag}
+                            {plan.popular ? 'Recommended' : `${plan.durationDays || 30}-day billing`}
                           </span>
-                          {isCurrent && (
+                          {isPaidCurrent && (
                             <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                               Current Plan
                             </span>
@@ -3009,18 +3055,18 @@ export default function AdminDashboard() {
 
                         <h3 className="text-lg font-black text-slate-900">{plan.name}</h3>
                         <p className="text-[11px] text-slate-500 mt-1 leading-snug min-h-[32px]">
-                          {plan.desc}
+                          Plan entitlements and limits for this shop.
                         </p>
 
                         {/* Price Display */}
                         <div className="my-4 pt-3 border-t border-slate-100">
                           <div className="flex items-baseline gap-1">
                             <span className="text-3xl font-black text-slate-900 tracking-tight font-mono">
-                              ₹{plan.price}
+                              ₹{Number(plan.priceMonthly).toLocaleString('en-IN')}
                             </span>
-                            <span className="text-xs text-slate-500 font-bold">/month</span>
+                            <span className="text-xs text-slate-500 font-bold">/{plan.durationDays || 30} days</span>
                           </div>
-                          <span className="text-[10px] text-slate-400 block mt-0.5">Billed monthly • GST included</span>
+                          <span className="text-[10px] text-slate-400 block mt-0.5">Secure platform checkout</span>
                         </div>
 
                         {/* Hardware & Quota Highlights */}
@@ -3028,13 +3074,17 @@ export default function AdminDashboard() {
                           <div className="flex items-start gap-1.5">
                             <Printer className="w-3.5 h-3.5 text-blue-600 mt-0.5 shrink-0" />
                             <div>
-                              <strong className="text-slate-900 font-bold block leading-tight">{plan.devices}</strong>
-                              <span className="text-[10px] text-slate-500">{plan.deviceSub}</span>
+                              <strong className="text-slate-900 font-bold block leading-tight">{printerLimit} printers</strong>
+                              <span className="text-[10px] text-slate-500">Maximum connected print devices</span>
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
                             <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            <strong className="text-slate-800">{plan.orders}</strong>
+                            <strong className="text-slate-800">{orderLimit} orders / month</strong>
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
+                            <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <strong className="text-slate-800">{pageLimit} / month</strong>
                           </div>
                         </div>
 
@@ -3044,16 +3094,15 @@ export default function AdminDashboard() {
                             Included Capabilities
                           </span>
                           <ul className="space-y-1.5">
-                            {plan.features.map((feat, i) => (
+                            {[
+                              ...capabilities,
+                              `Agent methods: ${agentTypes}`,
+                              plan.maxStaffAccounts == null ? 'Unlimited staff accounts' : `${plan.maxStaffAccounts} staff accounts`,
+                              plan.trialDays ? `${plan.trialDays}-day trial for new shops` : 'No free trial'
+                            ].map((feat, i) => (
                               <li key={i} className="flex items-start gap-2 text-[11px] text-slate-700 leading-tight">
                                 <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                                 <span>{feat}</span>
-                              </li>
-                            ))}
-                            {plan.limitations?.map((lim, i) => (
-                              <li key={i} className="flex items-start gap-2 text-[11px] text-slate-400 leading-tight line-through opacity-60">
-                                <X className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                                <span>{lim}</span>
                               </li>
                             ))}
                           </ul>
@@ -3062,7 +3111,7 @@ export default function AdminDashboard() {
 
                       {/* Card Action Button */}
                       <div className="mt-5 pt-4 border-t border-slate-100">
-                        {isCurrent ? (
+                        {isPaidCurrent ? (
                           <div className="w-full py-2.5 rounded-2xl text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-300 text-center flex items-center justify-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                             <span>Active Plan</span>
@@ -3085,7 +3134,7 @@ export default function AdminDashboard() {
                               </>
                             ) : (
                               <>
-                                <span>Select {plan.name}</span>
+                                <span>{isCurrent ? 'Renew' : 'Select'} {plan.name}</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
                               </>
                             )}
@@ -3102,7 +3151,7 @@ export default function AdminDashboard() {
             <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50/90 flex flex-col sm:flex-row items-center justify-between gap-3 sticky bottom-0 z-20">
               <div className="flex items-center gap-2 text-slate-500 text-[11px] text-center sm:text-left">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Instant hardware activation • Change or cancel anytime • Zero device lock-in</span>
+                <span>Plan changes apply only after the platform verifies payment.</span>
               </div>
 
               <button
@@ -3191,6 +3240,7 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
   const config = order.print_config || {};
   const isCashDue = order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending';
   const isPaid = order.payment?.status === 'paid';
+  const waitingForPrinter = order.print_agent?.status === 'waiting_for_printer';
 
   // Format short order number
   const shortId = order.order_number || (order.id?.length > 8 ? order.id.slice(-4) : order.id);
@@ -3276,6 +3326,16 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
           </span>
         </div>
       </div>
+
+      {waitingForPrinter && (
+        <div role="status" className="mb-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-extrabold">Waiting for a compatible selected device</div>
+            <div className="mt-0.5 text-[11px] leading-relaxed">{order.print_agent?.wait_reason || 'Select an online printer or Xerox machine for this order type in Print Agent setup.'}</div>
+          </div>
+        </div>
+      )}
 
       {/* Middle Row: Document & Print Specifications */}
       <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">

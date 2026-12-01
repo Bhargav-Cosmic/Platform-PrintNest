@@ -67,7 +67,7 @@ export function createDefaultSettings() {
     pageRangeInput: '',
     pagesPerSheet: 1,
     microXerox: 'normal',
-    scaling: 'actual',
+    scaling: 'fit',
     scalePercent: 100,
     margins: 'default',
     paperTray: 'default'

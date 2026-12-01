@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { store, defaultStationeryProducts } from '../data/store.js';
 import { verifyShopSession } from './auth.js';
 import { persistOrder } from '../services/orderPersistence.js';
+import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
 import { 
   validateImageBuffer, 
   saveProductImage, 
@@ -14,6 +15,14 @@ import {
 } from '../services/productImageStorage.js';
 
 const router = express.Router();
+
+async function resolvePublicShop(slug) {
+  if (activeDatabaseMode === 'local') return store.getShopBySlug(slug);
+  const persistedShop = await shopRepository.getBySlug(slug);
+  if (!persistedShop) return null;
+  const cachedShop = store.getShopById(persistedShop.id);
+  return { ...cachedShop, ...persistedShop, products: cachedShop?.products || structuredClone(defaultStationeryProducts) };
+}
 
 // Memory storage for product images to allow header & magic bytes inspection before writing to disk
 const imageUpload = multer({
@@ -107,14 +116,29 @@ export function prepareProductOrder(catalog, items) {
   };
 }
 
+function normalizeProductGallery(rawImages, rawImage = '') {
+  const list = Array.isArray(rawImages)
+    ? rawImages.filter(u => typeof u === 'string').map(u => u.trim()).filter(Boolean)
+    : [];
+  const primary = typeof rawImage === 'string' ? rawImage.trim() : '';
+  if (primary && !list.includes(primary)) {
+    list.unshift(primary);
+  }
+  const deduped = Array.from(new Set(list)).slice(0, 6);
+  return {
+    image: deduped[0] || '',
+    images: deduped
+  };
+}
+
 /**
  * Public Shop Products (for Customers browsing a shop's catalogue)
  * GET /api/products/shop/:slug?category=...&search=...
  */
-router.get('/shop/:slug', (req, res) => {
+router.get('/shop/:slug', async (req, res) => {
   const { slug } = req.params;
   const { category, search } = req.query;
-  const shop = store.getShopBySlug(slug);
+  const shop = await resolvePublicShop(slug);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   const allProducts = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
@@ -151,9 +175,18 @@ router.get('/shop/:slug', (req, res) => {
     );
   }
 
+  const normalized = products.map((p) => {
+    const gallery = normalizeProductGallery(p.images, p.image || p.image_url || '');
+    return {
+      ...p,
+      image: gallery.image,
+      images: gallery.images
+    };
+  });
+
   return res.json({ 
     success: true, 
-    data: products,
+    data: normalized,
     categories: Array.from(categorySet)
   });
 });
@@ -162,10 +195,10 @@ router.get('/shop/:slug', (req, res) => {
  * Customer Cart Quote Preview
  * POST /api/products/shop/:slug/quote
  */
-router.post('/shop/:slug/quote', (req, res) => {
+router.post('/shop/:slug/quote', async (req, res) => {
   const { slug } = req.params;
   const { items } = req.body;
-  const shop = store.getShopBySlug(slug);
+  const shop = await resolvePublicShop(slug);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
@@ -198,7 +231,7 @@ router.post('/shop/:slug/order', async (req, res) => {
     notes 
   } = req.body;
 
-  const shop = store.getShopBySlug(slug);
+  const shop = await resolvePublicShop(slug);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   if (shop.status === 'suspended') {
@@ -223,6 +256,7 @@ router.post('/shop/:slug/order', async (req, res) => {
     }
   }
   store.persistShops();
+  void store.syncProductsToDb(shop.id, catalog);
 
   const isCash = ['cash', 'counter', 'pay_at_counter'].includes(String(payment_method).toLowerCase());
   const paymentStatus = isCash ? 'pay_at_counter' : 'pending';
@@ -301,7 +335,11 @@ router.get('/admin', (req, res) => {
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   shop.products ||= structuredClone(defaultStationeryProducts);
-  return res.json({ success: true, data: shop.products });
+  const data = shop.products.map((p) => {
+    const gallery = normalizeProductGallery(p.images, p.image || p.image_url || '');
+    return { ...p, image: gallery.image, images: gallery.images };
+  });
+  return res.json({ success: true, data });
 });
 
 /**
@@ -318,6 +356,7 @@ router.post('/admin', (req, res) => {
     stock, 
     sku, 
     image = '', 
+    images = [],
     available = true, 
     status = 'active',
     enabled = true 
@@ -352,6 +391,7 @@ router.post('/admin', (req, res) => {
 
   const isEnabled = status === 'active' && Boolean(enabled);
   const isAvailable = Boolean(available) && numStock > 0;
+  const gallery = normalizeProductGallery(images, image);
 
   const newProduct = {
     id: `prod_${uuidv4().slice(0, 8)}`,
@@ -363,7 +403,8 @@ router.post('/admin', (req, res) => {
     original_price: numOriginalPrice,
     stock: numStock,
     sku: sku || `SKU-${Date.now().toString(36).toUpperCase()}`,
-    image: typeof image === 'string' ? image.trim() : '',
+    image: gallery.image,
+    images: gallery.images,
     available: isAvailable,
     status: isEnabled ? 'active' : 'disabled',
     enabled: isEnabled,
@@ -392,6 +433,7 @@ router.put('/admin/:id', (req, res) => {
     stock, 
     sku, 
     image, 
+    images,
     available, 
     status, 
     enabled 
@@ -455,14 +497,20 @@ router.put('/admin/:id', (req, res) => {
     shop.products[idx].sku = String(sku || '').trim();
   }
 
-  if (image !== undefined) {
-    // If replacing image and old image belonged to this shop, clean up old image
-    const oldImage = shop.products[idx].image;
-    if (oldImage && oldImage !== image && oldImage.startsWith('/api/products/images/')) {
-      const oldFilename = path.basename(oldImage);
-      try { deleteProductImage(shop.id, oldFilename); } catch {}
+  if (images !== undefined || image !== undefined) {
+    const prevGallery = normalizeProductGallery(shop.products[idx].images, shop.products[idx].image);
+    const nextGallery = images !== undefined
+      ? normalizeProductGallery(images, image !== undefined ? image : '')
+      : normalizeProductGallery((prevGallery.images || []).filter(u => u !== prevGallery.image), image);
+
+    for (const oldImg of prevGallery.images) {
+      if (!nextGallery.images.includes(oldImg) && oldImg.startsWith('/api/products/images/')) {
+        const oldFilename = path.basename(oldImg);
+        try { deleteProductImage(shop.id, oldFilename); } catch {}
+      }
     }
-    shop.products[idx].image = typeof image === 'string' ? image.trim() : '';
+    shop.products[idx].image = nextGallery.image;
+    shop.products[idx].images = nextGallery.images;
   }
 
   if (available !== undefined) {
@@ -495,10 +543,13 @@ router.delete('/admin/:id', (req, res) => {
   const target = shop.products.find(p => p.id === id);
   if (!target) return res.status(404).json({ success: false, message: 'Product not found in this shop.' });
 
-  // Clean up product image file if stored locally
-  if (target.image && target.image.startsWith('/api/products/images/')) {
-    const filename = path.basename(target.image);
-    try { deleteProductImage(shop.id, filename); } catch {}
+  // Clean up product image files if stored locally
+  const toDelete = normalizeProductGallery(target.images, target.image).images;
+  for (const imgUrl of toDelete) {
+    if (imgUrl.startsWith('/api/products/images/')) {
+      const filename = path.basename(imgUrl);
+      try { deleteProductImage(shop.id, filename); } catch {}
+    }
   }
 
   shop.products = shop.products.filter(p => p.id !== id);

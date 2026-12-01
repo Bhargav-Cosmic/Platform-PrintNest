@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { customerOrder, publicOrder, store } from '../data/store.js';
 import { verifyShopSession } from './auth.js';
 import { createAgentJobPayload } from '../services/fileAccess.js';
-import { createPairingCode } from '../services/agentPairing.js';
+import { createPairingCode, createVisualPairingCode } from '../services/agentPairing.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { validatePricingConfiguration } from '../services/printOptions.js';
 import { writeAuditEvent } from '../services/auditLog.js';
@@ -15,11 +15,17 @@ import { appendShopAgentLog, getShopAgentLogs, buildHonestDiagnosticsSummary } f
 import { orderRepository } from '../repositories/index.js';
 import { paymentRepository, isModeReadyForOnlinePayments } from '../services/payments/paymentRepository.js';
 import { resolvePublicServerUrl } from '../services/publicUrl.js';
+import { subscriptionService } from '../services/subscriptions/index.js';
+import { dispatchMethodBJob, getPrintAgentMethod, getPrintExecutionMode } from '../services/printAgentMethod.js';
+import { ensureSubscription, settlePrintPageQuota } from '../services/subscriptions/orderQuota.js';
 import {
   getShopCoupons,
   validateAndNormalizeCouponInput,
   normalizeCouponCode
 } from '../services/coupons.js';
+
+
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +33,18 @@ const router = express.Router();
 
 // Default demo shop ID for local development and testing
 const DEFAULT_SHOP_ID = "shop_smart_print";
+
+function isAgentVersionAtLeast(version, minimum) {
+  const parse = value => String(value || '').match(/^(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number) || [];
+  const current = parse(version);
+  const required = parse(minimum);
+  if (current.length !== 3 || required.length !== 3) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (current[i] > required[i]) return true;
+    if (current[i] < required[i]) return false;
+  }
+  return true;
+}
 
 const toIsoString = (val) => (val instanceof Date ? val.toISOString() : String(val || ''));
 
@@ -126,7 +144,7 @@ router.use((req, res, next) => {
 /**
  * Shop Dashboard Overview (Matches the live hardware status & metrics shown in your screenshots)
  */
-router.get('/overview', (req, res) => {
+router.get('/overview', async (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
 
@@ -139,6 +157,21 @@ router.get('/overview', (req, res) => {
   const metrics = summarizeShopOrders(allOrders);
 
   const latestManifest = readSignedUpdateManifest();
+  let subscription;
+  try {
+    subscription = await ensureSubscription(shop, subscriptionService);
+  } catch (error) {
+    return res.status(503).json({
+      success: false,
+      message: error.message || 'Subscription status is temporarily unavailable.'
+    });
+  }
+  const subscriptionStatus = subscription?.status || shop.subscription_status || 'trial';
+  const trialDaysLeft = subscription
+    ? (subscription.status === 'TRIALING' && subscription.trialEndsAt
+      ? Math.max(0, Math.ceil((new Date(subscription.trialEndsAt).getTime() - Date.now()) / 86400000))
+      : 0)
+    : (shop.trial_days_left ?? 3);
 
   return res.json({
     success: true,
@@ -149,10 +182,12 @@ router.get('/overview', (req, res) => {
         slug: shop.slug,
         owner_name: shop.owner_name,
         status: shop.status || 'active',
-        trial_days_left: shop.trial_days_left ?? 3,
-        subscription_plan: shop.subscription_plan || 'Starter',
-        subscription_status: shop.subscription_status || 'trial',
-        trial_expired: (shop.trial_days_left <= 0) && (shop.subscription_status !== 'active')
+        trial_days_left: trialDaysLeft,
+        subscription_plan: subscription?.planName || shop.subscription_plan || 'Starter',
+        subscription_status: subscriptionStatus.toLowerCase(),
+        trial_expired: subscription
+          ? !['ACTIVE', 'TRIALING'].includes(subscription.status)
+          : (shop.trial_days_left <= 0) && (shop.subscription_status !== 'active')
       },
       hardware_status: {
         print_status: shop.agent_status.connected ? "Ready" : "Waiting for Agent",
@@ -258,7 +293,7 @@ router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
 /**
  * Update Order Status (e.g., mark as Printing, Ready for pickup, or Completed)
  */
-router.patch('/orders/:id/status', (req, res) => {
+router.patch('/orders/:id/status', async (req, res) => {
   const { id } = req.params;
   const { status } = req.body;
 
@@ -284,6 +319,21 @@ router.patch('/orders/:id/status', (req, res) => {
   if (!updated) {
     return res.status(404).json({ success: false, message: 'Order not found' });
   }
+  const quotaOutcome = ['ready', 'completed'].includes(status)
+    ? 'printed'
+    : (status === 'cancelled' && !['ready', 'completed'].includes(current?.status) ? 'cancelled' : null);
+  if (quotaOutcome) {
+    try {
+      await settlePrintPageQuota({ order: updated, outcome: quotaOutcome });
+    } catch (error) {
+      console.error('[Subscriptions] Failed to settle print-page quota from admin status update:', {
+        shopId: updated.shop_id,
+        orderId: id,
+        outcome: quotaOutcome,
+        error: error.message
+      });
+    }
+  }
 
   if (status === 'queued' && current?.status !== 'queued' && updated.status === 'queued' && isPaymentConfirmedForPrinting(updated)) {
     // Create customer notification on payment collection
@@ -299,7 +349,7 @@ router.patch('/orders/:id/status', (req, res) => {
       });
     } catch (_) {}
     const io = req.app.get('io');
-    io?.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', { ...createAgentJobPayload(updated), retry_authorized: true });
+    dispatchMethodBJob(io, store.getShopById(updated.shop_id), { ...createAgentJobPayload(updated), retry_authorized: true });
   }
 
   // Create customer notification on status update
@@ -407,7 +457,7 @@ router.patch('/orders/:id/payment', (req, res) => {
     io.to(`order_${updated.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     io.to(`shop_${updated.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
     if (updated.status === 'queued' && hasFiles) {
-      io.to(`agent_${updated.shop_id}`).emit('NEW_PRINT_JOB', {
+      dispatchMethodBJob(io, store.getShopById(updated.shop_id), {
         ...createAgentJobPayload(updated),
         auto_print: true,
         payment_collected: true
@@ -558,6 +608,7 @@ router.get('/settings', (req, res) => {
       state: shop.state,
       pincode: shop.pincode,
       phone: shop.phone,
+      whatsapp_number: shop.whatsapp_number || shop.settings?.whatsapp_number || '',
       email: shop.email,
       settings: shop.settings
     }
@@ -620,6 +671,13 @@ router.get('/agent/status', (req, res) => {
     data: {
       shop_id: shop.id,
       shop_name: shop.name,
+      print_execution_mode: getPrintExecutionMode(shop),
+      print_agent_method: getPrintAgentMethod(shop),
+      agent_execution_mode: status.execution_mode || null,
+      print_agent_method_saved: ['normal', 'interactive', 'method_b', 'visual_agent'].includes(shop.settings?.print_execution_mode || shop.settings?.print_agent_method),
+      supports_visual_automation: Boolean(status.connected && isAgentVersionAtLeast(status.version, '1.3.0') && status.capabilities?.interactive !== false),
+      capabilities: status.capabilities || { normal: true, interactive: false },
+      recent_agent_events: getShopAgentLogs(shop.id).slice(-10),
       installed: Boolean(shop.agent_token),
       connected: Boolean(status.connected),
       device_name: status.device_name || null,
@@ -649,6 +707,241 @@ router.get('/agent/status', (req, res) => {
       installer_size_bytes: installerSizeBytes
     }
   });
+});
+
+/** Save the shop's active print agent method (Method A = normal, Method B = automated desktop UI). */
+router.post('/agent/method', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const requested = String(req.body?.execution_mode || req.body?.method || '').trim().toLowerCase();
+  const normalizedMethod = ({
+    normal: 'method_a',
+    method_a: 'method_a',
+    interactive: 'method_b',
+    visual_agent: 'method_b',
+    method_b: 'method_b'
+  })[requested];
+  if (!normalizedMethod) {
+    return res.status(400).json({ success: false, message: 'Select Method A (Normal Print Agent) or Method B (Automated Desktop UI Agent).' });
+  }
+  const executionMode = normalizedMethod === 'method_b' ? 'interactive' : 'normal';
+  const updated = store.updateShop(shopId, {
+    settings: {
+      ...(shop.settings || {}),
+      print_execution_mode: executionMode,
+      print_agent_method: normalizedMethod
+    }
+  }, { skipDatabaseSync: true });
+  await store._syncShopUpdateToDb?.(shopId, { settings: updated.settings });
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`agent_${shopId}`).emit('agent:set_execution_mode', { execution_mode: executionMode });
+    io.to(`visual_agent_${shopId}`).emit('visual_agent:active_method_changed', {
+      active: normalizedMethod === 'method_b',
+      print_agent_method: normalizedMethod
+    });
+  }
+  return res.json({
+    success: true,
+    data: {
+      shop_id: updated.id,
+      execution_mode: executionMode,
+      print_execution_mode: executionMode,
+      print_agent_method: getPrintAgentMethod(updated),
+      print_agent_method_saved: true
+    }
+  });
+});
+
+/**
+ * Generate a 6-digit pairing code exclusively for Method B (Visual / Automated UI Agent)
+ * POST /api/admin/visual-agent/pairing-code
+ */
+router.post('/visual-agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'visual-agent-pairing-code' }), (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const generated = createVisualPairingCode(shopId);
+  return res.json({
+    success: true,
+    data: {
+      ...generated,
+      agent_server_url: resolvePublicServerUrl(req)
+    }
+  });
+});
+
+/**
+ * Detailed status for Method B (Automated Desktop UI Print Agent)
+ * GET /api/admin/visual-agent/status
+ */
+router.get('/visual-agent/status', (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const visual = shop.settings?.visual_agent || {};
+  const status = visual.status || {};
+  const printers = Array.isArray(status.detected_printers) ? status.detected_printers : [];
+  const selectedPrinters = Array.isArray(status.selected_printers)
+    ? status.selected_printers
+    : (status.default_printer ? [status.default_printer] : []);
+
+  return res.json({
+    success: true,
+    data: {
+      shop_id: shop.id,
+      shop_name: shop.name,
+      print_execution_mode: getPrintExecutionMode(shop),
+      print_agent_method: getPrintAgentMethod(shop),
+      is_active_method: getPrintAgentMethod(shop) === 'method_b',
+      installed: Boolean(visual.token),
+      connected: Boolean(status.connected),
+      device_name: status.device_name || null,
+      version: status.version || null,
+      last_seen: status.last_seen || null,
+      desktop_unlocked: status.desktop_unlocked ?? null,
+      reader_preference: status.reader_preference || 'auto',
+      available_readers: Array.isArray(status.available_readers) ? status.available_readers : [],
+      detected_printers: printers,
+      selected_printers: selectedPrinters,
+      default_printer: status.default_printer || selectedPrinters[0] || '',
+      capabilities: status.capabilities || {},
+      last_test_print: status.last_test_print || null,
+      agent_server_url: resolvePublicServerUrl(req)
+    }
+  });
+});
+
+/**
+ * Save printer & reader preference for Method B
+ * POST /api/admin/visual-agent/select-printer
+ */
+router.post('/visual-agent/select-printer', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const prevVisual = shop.settings?.visual_agent || {};
+  const prevStatus = prevVisual.status || {};
+  const defaultPrinter = String(req.body?.default_printer || prevStatus.default_printer || '').trim();
+  const selectedPrinters = Array.isArray(req.body?.selected_printers)
+    ? req.body.selected_printers.map(p => String(p).trim()).filter(Boolean)
+    : (defaultPrinter ? [defaultPrinter] : prevStatus.selected_printers || []);
+  const readerPreference = ['auto', 'sumatra', 'edge'].includes(String(req.body?.reader_preference || '').toLowerCase())
+    ? String(req.body.reader_preference).toLowerCase()
+    : (prevStatus.reader_preference || 'auto');
+
+  const nextStatus = {
+    ...prevStatus,
+    default_printer: defaultPrinter || selectedPrinters[0] || '',
+    selected_printers: selectedPrinters,
+    reader_preference: readerPreference
+  };
+  const nextSettings = {
+    ...(shop.settings || {}),
+    visual_agent: {
+      ...prevVisual,
+      status: nextStatus
+    }
+  };
+  store.updateShop(shopId, { settings: nextSettings }, { skipDatabaseSync: true });
+  await store._syncShopUpdateToDb?.(shopId, { settings: nextSettings });
+  req.app.get('io')?.to(`visual_agent_${shopId}`).emit('visual_agent:config_updated', {
+    default_printer: nextStatus.default_printer,
+    selected_printers: nextStatus.selected_printers,
+    reader_preference: nextStatus.reader_preference
+  });
+  return res.json({ success: true, data: nextStatus });
+});
+
+/**
+ * Send a test print exclusively to Method B (Automated Desktop UI Agent)
+ * POST /api/admin/visual-agent/test-print
+ */
+router.post('/visual-agent/test-print', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const visual = shop.settings?.visual_agent || {};
+  const status = visual.status || {};
+  if (!visual.token || !status.connected) {
+    return res.status(409).json({ success: false, message: 'Method B Automated Desktop UI Agent is not connected. Pair and start it first.' });
+  }
+  const targetPrinter = String(req.body?.printer_name || status.default_printer || '').trim();
+  if (!targetPrinter) {
+    return res.status(400).json({ success: false, message: 'Select a target printer in Method B before sending a test print.' });
+  }
+  const testJobId = `vtest_${Date.now()}`;
+  const testPdfUrl = `${resolvePublicServerUrl(req)}/api/agent/test-page.pdf`;
+  const testJob = {
+    job_id: testJobId,
+    is_test_print: true,
+    execution_mode: 'interactive',
+    agent_method: 'method_b',
+    target_printer: targetPrinter,
+    reader_preference: status.reader_preference || 'auto',
+    files: [{
+      filename: 'PrintNest-MethodB-Test-Page.pdf',
+      download_url: testPdfUrl,
+      settings: {
+        color: 'bw',
+        sides: 'single',
+        copies: 1,
+        paperSize: 'A4',
+        orientation: 'portrait'
+      }
+    }]
+  };
+  const nextSettings = {
+    ...(shop.settings || {}),
+    visual_agent: {
+      ...visual,
+      status: {
+        ...status,
+        last_test_print: {
+          job_id: testJobId,
+          printer_name: targetPrinter,
+          status: 'dispatched',
+          timestamp: new Date().toISOString()
+        }
+      }
+    }
+  };
+  store.updateShop(shopId, { settings: nextSettings }, { skipDatabaseSync: true });
+  await store._syncShopUpdateToDb?.(shopId, { settings: nextSettings });
+  req.app.get('io')?.to(`visual_agent_${shopId}`).emit('NEW_PRINT_JOB', testJob);
+  return res.json({ success: true, data: nextSettings.visual_agent.status.last_test_print });
+});
+
+/**
+ * Revoke / disconnect Method B (Automated Desktop UI Agent)
+ * POST /api/admin/visual-agent/revoke
+ */
+router.post('/visual-agent/revoke', async (req, res) => {
+  const shopId = resolveShopId(req);
+  const shop = store.getShopById(shopId);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const prevVisual = shop.settings?.visual_agent || {};
+  const nextSettings = {
+    ...(shop.settings || {}),
+    visual_agent: {
+      ...prevVisual,
+      token: null,
+      status: {
+        ...(prevVisual.status || {}),
+        connected: false,
+        last_seen: null
+      }
+    }
+  };
+  store.updateShop(shopId, { settings: nextSettings }, { skipDatabaseSync: true });
+  await store._syncShopUpdateToDb?.(shopId, { settings: nextSettings });
+  req.app.get('io')?.in(`visual_agent_${shopId}`).disconnectSockets(true);
+  return res.json({ success: true, message: 'Method B Automated Desktop UI Agent disconnected.' });
 });
 
 /**
@@ -913,7 +1206,7 @@ router.post('/agent/retry-job/:jobId', async (req, res) => {
 
   const io = req.app.get('io');
   const payload = { ...createAgentJobPayload(updated), retry_authorized: true };
-  io?.to(`agent_${shopId}`).emit('NEW_PRINT_JOB', payload);
+  dispatchMethodBJob(io, store.getShopById(shopId), payload);
   io?.to(`order_${jobId}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
   io?.to(`shop_${shopId}`).emit('ORDER_UPDATED', publicOrder(updated));
 
@@ -1022,7 +1315,7 @@ router.post('/agent/test-print', (req, res) => {
 
   const io = req.app.get('io');
   if (io) {
-    io.to(`agent_${shopId}`).emit('NEW_PRINT_JOB', testJob);
+    dispatchMethodBJob(io, store.getShopById(shopId), testJob);
     io.to(`shop_${shopId}`).emit('AGENT_TEST_PRINT_UPDATE', testStatus);
   }
 
@@ -1066,12 +1359,18 @@ router.post('/agent/revoke', (req, res) => {
 
 router.put('/settings', async (req, res) => {
   const shopId = resolveShopId(req);
-  const { name, address, city, state, pincode, phone, settings } = req.body;
+  const { name, address, city, state, pincode, phone, whatsapp_number, settings } = req.body;
 
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
   if (name !== undefined && (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100)) {
     return res.status(400).json({ success: false, message: 'Shop name must be between 2 and 100 characters.' });
+  }
+  if (whatsapp_number !== undefined) {
+    const digits = String(whatsapp_number || '').replace(/[^0-9]/g, '');
+    if (digits && (digits.length < 10 || digits.length > 15)) {
+      return res.status(400).json({ success: false, message: 'WhatsApp number must contain 10 to 15 digits.' });
+    }
   }
   if (settings !== undefined) {
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return res.status(400).json({ success: false, message: 'Invalid shop settings.' });
@@ -1101,7 +1400,7 @@ router.put('/settings', async (req, res) => {
     }
   }
 
-  const updated = store.updateShop(shopId, {
+  const shopUpdates = {
     name,
     address,
     city,
@@ -1109,7 +1408,11 @@ router.put('/settings', async (req, res) => {
     pincode,
     phone,
     settings
-  });
+  };
+  if (whatsapp_number !== undefined) {
+    shopUpdates.whatsapp_number = String(whatsapp_number || '').trim();
+  }
+  const updated = store.updateShop(shopId, shopUpdates);
 
   if (settings && (typeof settings.accept_online_payments === 'boolean' || typeof settings.accept_cash_at_counter === 'boolean')) {
     await paymentRepository.saveConfig(shopId, {
@@ -1125,46 +1428,21 @@ router.put('/settings', async (req, res) => {
     state: updated.state,
     pincode: updated.pincode,
     phone: updated.phone,
+    whatsapp_number: updated.whatsapp_number || '',
     settings: updated.settings
   } });
 });
 
 /**
- * Activate or Renew Subscription Plan (When 3-day trial finishes)
+ * Prevent legacy free plan activation; paid subscriptions use the platform billing route.
  */
-router.post('/subscription/activate', (req, res) => {
-  const shopId = resolveShopId(req);
-  const { plan = 'Growth' } = req.body;
-  const shop = store.getShopById(shopId);
-  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
-
-  const selectedPlan = store.subscriptions.find(p => p.name === plan) || store.subscriptions[0];
-  const updated = store.updateShop(shopId, {
-    subscription_plan: selectedPlan.name,
-    subscription_status: 'active',
-    trial_days_left: 30
-  });
-
-  // If currently selected printers exceed new plan limit, adjust safely
-  const currentPrinters = updated.agent_status?.selected_printers || [];
-  if (currentPrinters.length > selectedPlan.max_printers) {
-    store.updateShop(shopId, {
-      agent_status: {
-        ...updated.agent_status,
-        selected_printers: currentPrinters.slice(0, selectedPlan.max_printers)
-      }
-    });
-  }
-
-  return res.json({
-    success: true,
-    data: {
-      subscription_plan: updated.subscription_plan,
-      subscription_status: updated.subscription_status,
-      trial_days_left: updated.trial_days_left,
-      printer_limit: selectedPlan.max_printers,
-      max_orders: selectedPlan.max_orders
-    }
+router.post('/subscription/activate', (req, res, next) => {
+  const requestedShopId = req.query.shop_id || req.body?.shop_id || null;
+  return verifyShopSession(req, res, next, requestedShopId);
+}, (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    message: 'Free plan activation is disabled. Use platform subscription checkout.'
   });
 });
 

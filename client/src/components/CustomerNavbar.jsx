@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { 
   Printer, Upload, ShoppingBag, User, LogOut, FileText, QrCode, CreditCard,
   UserPlus, LogIn
@@ -8,6 +8,7 @@ import {
 export default function CustomerNavbar({ shop, onOpenAuth }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { shopSlug: routeShopSlug } = useParams();
   const [customer, setCustomer] = useState(null);
 
   useEffect(() => {
@@ -28,8 +29,8 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
     window.location.reload();
   };
 
-  const slug = shop?.slug || 'smart-printing';
-  const shopName = shop?.name || 'Smart Printing & Xerox';
+  const slug = shop?.slug || routeShopSlug || 'smart-printing';
+  const shopName = shop?.name || (routeShopSlug ? 'Loading shop…' : 'Smart Printing & Xerox');
   const shopLogo = shop?.logo || shop?.logo_url;
 
   const navLinks = [
@@ -49,7 +50,7 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
   return (
     <>
       {/* Desktop & Mobile Top Header */}
-      <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
+      <header className="sticky top-0 z-40 bg-white/90 pt-2 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           {/* Brand & Shop Branding */}
           <div className="flex items-center gap-3 min-w-0">
