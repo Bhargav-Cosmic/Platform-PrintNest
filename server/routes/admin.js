@@ -157,14 +157,11 @@ router.get('/overview', async (req, res) => {
   const metrics = summarizeShopOrders(allOrders);
 
   const latestManifest = readSignedUpdateManifest();
-  let subscription;
+  let subscription = null;
   try {
     subscription = await ensureSubscription(shop, subscriptionService);
   } catch (error) {
-    return res.status(503).json({
-      success: false,
-      message: error.message || 'Subscription status is temporarily unavailable.'
-    });
+    console.warn('[Admin Overview] Falling back to shop subscription fields:', error.message);
   }
   const subscriptionStatus = subscription?.status || shop.subscription_status || 'trial';
   const trialDaysLeft = subscription

@@ -743,9 +743,14 @@ export default function AdminDashboard() {
             <Printer className="w-6 h-6" />
           </div>
           <h2 className="text-lg font-black text-slate-900 mb-1">Connecting to Your Shop Dashboard</h2>
-          <p className="text-xs text-slate-500 mb-6">
-            Could not fetch shop profile. Please verify your connection or sign in again.
+          <p className="text-xs text-slate-500 mb-2">
+            {adminError || 'Could not fetch shop profile. Please verify your connection or sign in again.'}
           </p>
+          {adminError && (
+            <p className="text-[11px] text-slate-400 mb-6">
+              If the server just restarted or deployed, click <strong>Sign In Again</strong>.
+            </p>
+          )}
           <div className="flex gap-3 justify-center">
             <button onClick={() => fetchData(true)} className="btn-primary text-xs flex items-center gap-1.5">
               <RefreshCw className="w-3.5 h-3.5" /> Retry
