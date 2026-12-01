@@ -15,23 +15,27 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller is missing. Install visual-agent/requirements-build.txt in the build environment."
 }
 
-$EntryPoint = Join-Path $AgentDir "visual_agent\__main__.py"
-$OutputDir = Join-Path $AgentDir "dist"
+$EntryPoint = Join-Path $AgentDir "launcher.py"
+$OutputDir = Join-Path $RepoRoot "server\public\downloads"
 $WorkDir = Join-Path $AgentDir "build"
 
 Push-Location $RepoRoot
 try {
-    & $Python -m PyInstaller --noconfirm --clean --onedir `
-        --name PrintNestVisualAgent `
+    & $Python -m PyInstaller --noconfirm --clean --onefile --windowed `
+        --name PrintNest-MethodB-Agent `
         --paths $AgentDir `
+        --hidden-import pywinauto `
+        --hidden-import socketio `
+        --hidden-import engineio.async_drivers.threading `
+        --hidden-import win32print `
+        --hidden-import win32api `
         --distpath $OutputDir `
         --workpath $WorkDir `
         $EntryPoint
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller failed with exit code $LASTEXITCODE."
     }
-    Write-Host "Foundation bundle created in $OutputDir\PrintNestVisualAgent."
-    Write-Host "This bundle validates configuration only; it does not print."
+    Write-Host "Method B standalone Windows agent created at $OutputDir\PrintNest-MethodB-Agent.exe"
 }
 finally {
     Pop-Location

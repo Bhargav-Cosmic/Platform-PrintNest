@@ -39,7 +39,7 @@ def run_gui():
     frame.pack(fill="both", expand=True, padx=18, pady=(0, 16))
 
     tk.Label(frame, text="Server URL", font=("Segoe UI", 9, "bold"), bg="#ffffff", fg="#334155").pack(anchor="w")
-    server_var = tk.StringVar(value=state.get("server_url") or "http://localhost:5000")
+    server_var = tk.StringVar(value=state.get("server_url") or "https://printnest-a56o.onrender.com")
     server_entry = tk.Entry(frame, textvariable=server_var, font=("Segoe UI", 10), width=46)
     server_entry.pack(fill="x", pady=(2, 10))
 

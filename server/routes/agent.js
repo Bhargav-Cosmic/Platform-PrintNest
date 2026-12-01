@@ -181,6 +181,34 @@ router.head('/download', (req, res) => {
 router.get('/download/installer', (req, res) => res.redirect('/api/agent/download'));
 
 /**
+ * Download standalone Windows Desktop UI Agent (.exe) for Method B
+ * GET /api/agent/visual/download
+ */
+router.get('/visual/download', (req, res) => {
+  const exePath = path.join(__dirname, '../public/downloads/PrintNest-MethodB-Agent.exe');
+  if (!fs.existsSync(exePath)) {
+    return res.status(404).json({ success: false, message: 'Method B Windows executable is not published yet.' });
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.download(exePath, 'PrintNest-MethodB-Agent.exe', (err) => {
+    if (err && !res.headersSent) {
+      return res.status(500).json({ success: false, message: 'Failed to download Method B agent.' });
+    }
+  });
+});
+
+router.head('/visual/download', (req, res) => {
+  const exePath = path.join(__dirname, '../public/downloads/PrintNest-MethodB-Agent.exe');
+  if (!fs.existsSync(exePath)) return res.status(404).end();
+  const stat = fs.statSync(exePath);
+  res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+  res.setHeader('Content-Disposition', 'attachment; filename="PrintNest-MethodB-Agent.exe"');
+  res.setHeader('Content-Length', stat.size);
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.status(200).end();
+});
+
+/**
  * Generate a dynamic Test Page PDF for hardware printer verification
  * GET /api/agent/test-page.pdf
  */

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   KeyRound,
   Play,
   Printer,
@@ -384,12 +385,31 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           </div>
         </div>
 
-        {/* Step 1: Connect with Pairing Code Only */}
+        {/* Step 1: Download & Open Method B Agent */}
+        <div className="rounded-2xl border border-slate-200 p-4 space-y-3 bg-slate-50/60">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-extrabold text-slate-900">1. Download &amp; Open Method B Agent on Your Windows PC</div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Download and double-click <strong className="text-slate-800">PrintNest-MethodB-Agent.exe</strong>. No Python or terminal setup required.
+              </p>
+            </div>
+            <a
+              href="/api/agent/visual/download"
+              download="PrintNest-MethodB-Agent.exe"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 inline-flex items-center gap-2 shrink-0"
+            >
+              <Download className="w-4 h-4" /> Download Method B Agent (.exe)
+            </a>
+          </div>
+        </div>
+
+        {/* Step 2: Connect with Pairing Code Only */}
         <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-indigo-600" />
-              <span className="text-sm font-extrabold text-slate-900">1. Connect Method B Agent</span>
+              <span className="text-sm font-extrabold text-slate-900">2. Connect Method B Agent</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -414,7 +434,7 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           {pairing && (
             <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5 flex items-center justify-between gap-3">
               <div>
-                <span className="block text-xs font-bold text-indigo-900">Pairing Code</span>
+                <span className="block text-xs font-bold text-indigo-900">Pairing Code (paste into Method B window)</span>
                 <span className="text-2xl font-black tracking-widest text-indigo-700 font-mono">{pairing.code}</span>
               </div>
               <button
@@ -428,13 +448,13 @@ export default function MethodBVisualAgentSetup({ authHeaders, shopId, socket, o
           )}
         </div>
 
-        {/* Step 2: Detect & Select Printer + Xerox Devices */}
+        {/* Step 3: Detect & Select Printer + Xerox Devices */}
         <div className="rounded-2xl border border-slate-200 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
                 <Printer className="w-4 h-4 text-indigo-600" />
-                <span className="text-sm font-extrabold text-slate-900">2. Select Printer &amp; Xerox Devices</span>
+                <span className="text-sm font-extrabold text-slate-900">3. Select Printer &amp; Xerox Devices</span>
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Activate both a General Printer (for Color/Standard jobs) and a High-Speed Xerox (for B&amp;W Xerox jobs).
