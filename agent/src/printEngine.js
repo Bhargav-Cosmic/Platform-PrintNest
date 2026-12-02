@@ -324,6 +324,17 @@ async function observeSpoolerJobId(helperPath, printerName, jobId, { timeoutMs =
   return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: lastState };
 }
 
+function forceKillInteractiveProcesses(automation, sumatra) {
+  try { automation?.kill('SIGKILL'); } catch (_) { try { automation?.kill(); } catch (_) {} }
+  try { sumatra?.kill('SIGKILL'); } catch (_) { try { sumatra?.kill(); } catch (_) {} }
+  if (process.platform === 'win32') {
+    try {
+      const tk = spawn('taskkill', ['/F', '/IM', 'SumatraPDF.exe', '/T'], { windowsHide: true, stdio: 'ignore' });
+      tk.unref?.();
+    } catch (_) {}
+  }
+}
+
 function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolvedExecutable, options = {}) {
   if (process.platform !== 'win32') {
     return Promise.reject(new PrintExecutionError('Interactive print automation is available only on Windows.', { code: 'INTERACTIVE_WINDOWS_REQUIRED' }));
@@ -335,16 +346,17 @@ function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolved
 
   const appDataDir = path.join(options.tempDirectory || os.tmpdir(), `printnest-sumatra-ui-${randomUUID()}`);
   fs.mkdirSync(appDataDir, { recursive: true });
+  const safeCliArgs = (mapping.cliArgs || []).filter(arg => String(arg).toLowerCase() !== '-silent');
   const args = [
     '-appdata', appDataDir,
     '-new-window',
-    ...mapping.cliArgs,
+    ...safeCliArgs,
     '-print-dialog',
     '-exit-when-done',
     filePath
   ];
-  const timeout = Number(options.timeout) > 0 ? Number(options.timeout) : 120000;
-  const uiAutomationTimeout = Number(options.uiAutomationTimeoutMs) > 0 ? Number(options.uiAutomationTimeoutMs) : 30000;
+  const timeout = Math.min(Number(options.timeout) > 0 ? Number(options.timeout) : 45000, 45000);
+  const uiAutomationTimeout = Math.min(Number(options.uiAutomationTimeoutMs) > 0 ? Number(options.uiAutomationTimeoutMs) : 15000, 15000);
 
   return new Promise((resolve, reject) => {
     let sumatra;
@@ -368,11 +380,17 @@ function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolved
       if (automationExit === null) return;
       if (automationExit.code !== 0) {
         const uncertain = clickedPrint || (sumatraExit?.code === 0);
+        forceKillInteractiveProcesses(automation, sumatra);
+        let parsedErr = {};
+        try {
+          const lastJsonLine = `${automationOut}\n${automationErr}`.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}';
+          parsedErr = JSON.parse(lastJsonLine);
+        } catch (_) {}
+        const errCode = parsedErr.error_code || parsedErr.code || 'UI_AUTOMATION_FAILED';
         finish(new PrintExecutionError(
-          automationErr.trim() || `Windows UI Automation could not confirm and submit the Sumatra Print dialog (exit ${automationExit.code ?? automationExit.signal ?? 'unknown'}).`,
-          { code: 'UI_AUTOMATION_FAILED', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: uncertain }
+          parsedErr.reason || parsedErr.error || automationErr.trim() || `Windows UI Automation could not confirm and submit the Sumatra Print dialog (exit ${automationExit.code ?? automationExit.signal ?? 'unknown'}).`,
+          { code: errCode, error_code: errCode, stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: uncertain }
         ));
-        try { sumatra?.kill(); } catch (_) {}
         return;
       }
       try {
@@ -380,10 +398,10 @@ function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolved
         clickedPrint = report.clicked_print === true;
       } catch (_) {}
       if (!clickedPrint) {
+        forceKillInteractiveProcesses(automation, sumatra);
         finish(new PrintExecutionError('The PrintNest automation could not verify the Sumatra Print button. No print was submitted.', {
-          code: 'PRINT_BUTTON_NOT_VERIFIED', stdout: automationOut, stderr: automationErr, submitted: false
+          code: 'PRINT_BUTTON_NOT_VERIFIED', error_code: 'PRINT_BUTTON_NOT_VERIFIED', stdout: automationOut, stderr: automationErr, submitted: false
         }));
-        try { sumatra?.kill(); } catch (_) {}
         return;
       }
       if (sumatraExit) {
@@ -421,10 +439,9 @@ function executeInteractiveSumatraPrint(filePath, mapping, printerName, resolved
     };
 
     const timer = setTimeout(() => {
-      try { automation?.kill(); } catch (_) {}
-      try { sumatra?.kill(); } catch (_) {}
-      finish(new PrintExecutionError(`Interactive Print dialog did not complete within ${timeout} ms. Check that this Windows user session is unlocked and visible.`, {
-        code: 'UI_AUTOMATION_TIMEOUT', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: clickedPrint
+      forceKillInteractiveProcesses(automation, sumatra);
+      finish(new PrintExecutionError('Print dialog hung or timed out', {
+        code: 'UI_HANG_TIMEOUT', error_code: 'UI_HANG_TIMEOUT', stdout: `${automationOut}${sumatraOut}`, stderr: `${automationErr}${sumatraErr}`, submitted: clickedPrint
       }));
     }, timeout);
 

@@ -1198,6 +1198,18 @@ function failQueuedJob(job, message) {
   socket?.emit('agent:job_update', { job_id: job.job_id, status: 'failed', error_message: message, printer_name: job.printer_name || null });
 }
 
+async function cleanupHungSumatraProcesses() {
+  if (process.platform !== 'win32') return;
+  await new Promise((resolve) => {
+    try {
+      const tk = spawn('taskkill', ['/F', '/IM', 'SumatraPDF.exe', '/T'], { windowsHide: true, stdio: 'ignore' });
+      const t = setTimeout(() => { try { tk.kill(); } catch {} resolve(); }, 3000);
+      tk.once('close', () => { clearTimeout(t); resolve(); });
+      tk.once('error', () => { clearTimeout(t); resolve(); });
+    } catch { resolve(); }
+  });
+}
+
 async function processPrintJob(job, selectedPrinter) {
   const safeJobId = String(job.job_id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   let jobFiles = Array.isArray(job.files) && job.files.length
@@ -1212,6 +1224,13 @@ async function processPrintJob(job, selectedPrinter) {
     const requestedMode = assertExecutionModeMatch(job.execution_mode || config.execution_mode || 'normal', config.execution_mode || 'normal');
     if (requestedMode === 'interactive') {
       const capabilities = await queryAgentCapabilities();
+      if (!capabilities.desktop_unlocked) {
+        throw Object.assign(new Error('Windows desktop is locked or non-interactive. Unlock this PC to print.'), {
+          code: 'DESKTOP_LOCKED',
+          error_code: 'DESKTOP_LOCKED',
+          submitted: false
+        });
+      }
       const expectedSumatra = String(config.sumatraVersion || '3.6.1');
       const reasons = interactivePreflightFailures({
         desktopUnlocked: capabilities.desktop_unlocked,
@@ -1226,6 +1245,7 @@ async function processPrintJob(job, selectedPrinter) {
           submitted: false
         });
       }
+      await cleanupHungSumatraProcesses();
     }
     if (jobFiles.length === 0) {
       throw new Error('This order does not include any printable document file.');
@@ -1317,8 +1337,8 @@ async function processPrintJob(job, selectedPrinter) {
           tempDirectory: cacheDir,
           interactiveUi: requestedMode === 'interactive',
           nativePrinterPath,
-          uiAutomationTimeoutMs: config.uiAutomationTimeoutMs || 30000,
-          timeout: config.printTimeoutMs || 120000,
+          uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
+          timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
           onProgress: progress => socket?.emit('agent:job_update', {
             job_id: job.job_id,
             status: 'printing',
@@ -1379,6 +1399,7 @@ async function processPrintJob(job, selectedPrinter) {
       job_id: job.job_id,
       status: serverState,
       error_message: err.message,
+      message: err.message,
       error_code: err.error_code || err.code || null,
       printer_name: selectedPrinter.name,
       retry_confirmation_required: uncertain,

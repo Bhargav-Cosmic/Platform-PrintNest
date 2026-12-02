@@ -18,6 +18,15 @@ using Windows.Storage.Streams;
 
 namespace PrintNestNative
 {
+    internal sealed class UIAutomationTimeoutException : Exception
+    {
+        public string ErrorCode { get; }
+        public UIAutomationTimeoutException(string message, string errorCode = "UI_TIMEOUT") : base(message)
+        {
+            ErrorCode = errorCode;
+        }
+    }
+
     internal static class NativeWin32
     {
         public const int DM_OUT_BUFFER = 2;
@@ -202,6 +211,10 @@ namespace PrintNestNative
                 {
                     return RunHoldMutex(opts);
                 }
+                if (opts.Command == "check-desktop")
+                {
+                    return RunCheckDesktop();
+                }
                 if (opts.Command == "automate-print-dialog")
                 {
                     return RunAutomatePrintDialog(opts);
@@ -236,6 +249,7 @@ namespace PrintNestNative
                     case "--self-test": opts.Command = "self-test"; break;
                     case "--list-printers": opts.Command = "list-printers"; break;
                     case "--capabilities": opts.Command = "capabilities"; break;
+                    case "--check-desktop": opts.Command = "check-desktop"; break;
                     case "--poll-job": opts.Command = "poll-job"; break;
                     case "--find-job": opts.Command = "find-job"; break;
                     case "--hold-mutex": opts.Command = "hold-mutex"; break;
@@ -485,6 +499,20 @@ namespace PrintNestNative
             return 0;
         }
 
+        private static int RunCheckDesktop()
+        {
+            IntPtr desktop = NativeWin32.OpenInputDesktop(0, false, 0x0001);
+            bool unlocked = desktop != IntPtr.Zero;
+            if (unlocked) NativeWin32.CloseDesktop(desktop);
+            if (!unlocked)
+            {
+                Console.WriteLine("{\"ok\":false,\"desktop_unlocked\":false,\"error_code\":\"DESKTOP_LOCKED\",\"reason\":\"Windows desktop is locked or non-interactive.\"}");
+                return 3;
+            }
+            Console.WriteLine("{\"ok\":true,\"desktop_unlocked\":true}");
+            return 0;
+        }
+
         private static int RunAutomatePrintDialog(PrintOptions opts)
         {
             if (opts.TargetProcessId <= 0 || string.IsNullOrWhiteSpace(opts.Printer))
@@ -492,14 +520,17 @@ namespace PrintNestNative
 
             IntPtr desktop = NativeWin32.OpenInputDesktop(0, false, 0x0001);
             if (desktop == IntPtr.Zero)
-                return UiAutomationFailure("NO_INTERACTIVE_DESKTOP", "Unlock and sign in to the Windows desktop to use Automated Print Agent.", 3);
+                return UiAutomationFailure("DESKTOP_LOCKED", "Unlock and sign in to the Windows desktop to use Automated Print Agent.", 3);
             NativeWin32.CloseDesktop(desktop);
 
             Process target;
             try { target = Process.GetProcessById(opts.TargetProcessId); }
             catch { return UiAutomationFailure("TARGET_PROCESS_MISSING", "The Sumatra print process is no longer running.", 4); }
             if (!string.Equals(target.ProcessName, "SumatraPDF", StringComparison.OrdinalIgnoreCase))
+            {
+                ForceKillTargetProcess(opts.TargetProcessId);
                 return UiAutomationFailure("UNEXPECTED_TARGET_PROCESS", "The print dialog process is not SumatraPDF.", 5);
+            }
 
             bool installed = false;
             foreach (string installedPrinter in PrinterSettings.InstalledPrinters)
@@ -511,81 +542,128 @@ namespace PrintNestNative
                 }
             }
             if (!installed)
+            {
+                ForceKillTargetProcess(opts.TargetProcessId);
                 return UiAutomationFailure("PRINTER_NOT_INSTALLED", "The selected printer is no longer installed on this PC.", 6);
+            }
 
+            bool printClicked = false;
+            int timeoutSeconds = Math.Max(5, Math.Min(15, opts.TimeoutSeconds > 0 ? opts.TimeoutSeconds : 15));
             string[] printNames = { "print", "druck", "imprimir", "imprimer", "stampa", "печать", "印刷", "打印", "인쇄", "afdrukken", "skriv ut", "tisk" };
             string[] cancelNames = { "cancel", "abbrechen", "cancelar", "annuler", "anuluj", "отмена", "取消", "취소", "annuleren", "avbryt", "zrušit" };
             var processCondition = new PropertyCondition(AutomationElement.ProcessIdProperty, opts.TargetProcessId);
             var buttonCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
-            DateTime deadline = DateTime.UtcNow.AddSeconds(Math.Max(5, Math.Min(300, opts.TimeoutSeconds)));
+            DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
 
-            while (DateTime.UtcNow < deadline)
+            try
             {
-                try
+                while (DateTime.UtcNow < deadline)
                 {
-                    AutomationElementCollection windows = AutomationElement.RootElement.FindAll(TreeScope.Children, processCondition);
-                    foreach (AutomationElement window in windows)
+                    try
                     {
-                        AutomationElementCollection buttons = window.FindAll(TreeScope.Descendants, buttonCondition);
-                        AutomationElement printButton = null;
-                        bool hasCancel = false;
-                        var dialogText = new StringBuilder(window.Current.Name ?? string.Empty);
-                        foreach (AutomationElement button in buttons)
+                        AutomationElementCollection windows = AutomationElement.RootElement.FindAll(TreeScope.Children, processCondition);
+                        foreach (AutomationElement window in windows)
                         {
-                            string name = (button.Current.Name ?? string.Empty).Replace("&", string.Empty).Trim();
-                            dialogText.Append(' ').Append(name);
-                            if (printNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
-                                printButton = button;
-                            if (cancelNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
-                                hasCancel = true;
-                        }
-                        AutomationElementCollection allControls = window.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-                        foreach (AutomationElement control in allControls)
-                        {
-                            try
+                            if (DateTime.UtcNow >= deadline)
+                                throw new UIAutomationTimeoutException("Timed out searching for Sumatra Print dialog.");
+
+                            AutomationElementCollection buttons = window.FindAll(TreeScope.Descendants, buttonCondition);
+                            AutomationElement printButton = null;
+                            bool hasCancel = false;
+                            var dialogText = new StringBuilder(window.Current.Name ?? string.Empty);
+                            foreach (AutomationElement button in buttons)
                             {
-                                dialogText.Append(' ').Append(control.Current.Name ?? string.Empty);
-                                object valuePattern;
-                                if (control.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern))
-                                    dialogText.Append(' ').Append(((ValuePattern)valuePattern).Current.Value ?? string.Empty);
+                                string name = (button.Current.Name ?? string.Empty).Replace("&", string.Empty).Trim();
+                                dialogText.Append(' ').Append(name);
+                                if (printNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
+                                    printButton = button;
+                                if (cancelNames.Any(label => name.StartsWith(label, StringComparison.OrdinalIgnoreCase)))
+                                    hasCancel = true;
                             }
-                            catch (ElementNotAvailableException) { }
-                            catch (InvalidOperationException) { }
+                            AutomationElementCollection allControls = window.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                            foreach (AutomationElement control in allControls)
+                            {
+                                if (DateTime.UtcNow >= deadline)
+                                    throw new UIAutomationTimeoutException("Timed out inspecting Print dialog controls.");
+                                try
+                                {
+                                    dialogText.Append(' ').Append(control.Current.Name ?? string.Empty);
+                                    object valuePattern;
+                                    if (control.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern))
+                                        dialogText.Append(' ').Append(((ValuePattern)valuePattern).Current.Value ?? string.Empty);
+                                }
+                                catch (ElementNotAvailableException) { }
+                                catch (InvalidOperationException) { }
+                            }
+
+                            bool targetQueueVisible = dialogText.ToString().IndexOf(opts.Printer, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (printButton == null || !hasCancel || !targetQueueVisible) continue;
+                            Console.WriteLine("{\"step\":\"dialog_opened\",\"ok\":true}");
+                            Console.Out.Flush();
+                            if (!printButton.Current.IsEnabled)
+                                return UiAutomationFailure("PRINT_BUTTON_DISABLED", "The Sumatra Print control is disabled. No print was submitted.", 7);
+
+                            NativeWin32.SetForegroundWindow(new IntPtr(window.Current.NativeWindowHandle));
+                            object pattern;
+                            if (!printButton.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+                                return UiAutomationFailure("PRINT_BUTTON_NOT_INVOKABLE", "Sumatra did not expose a safe Print action. No print was submitted.", 8);
+
+                            ((InvokePattern)pattern).Invoke();
+                            printClicked = true;
+                            Console.WriteLine("{\"step\":\"print_clicked\",\"ok\":true}");
+                            Console.WriteLine("{\"ok\":true,\"status\":\"submitted\",\"clicked_print\":true,\"code\":\"PRINT_BUTTON_INVOKED\"}");
+                            Console.Out.Flush();
+                            return 0;
                         }
-
-                        bool targetQueueVisible = dialogText.ToString().IndexOf(opts.Printer, StringComparison.OrdinalIgnoreCase) >= 0;
-                        if (printButton == null || !hasCancel || !targetQueueVisible) continue;
-                        Console.WriteLine("{\"step\":\"dialog_opened\",\"ok\":true}");
-                        Console.Out.Flush();
-                        if (!printButton.Current.IsEnabled)
-                            return UiAutomationFailure("PRINT_BUTTON_DISABLED", "The Sumatra Print control is disabled. No print was submitted.", 7);
-
-                        NativeWin32.SetForegroundWindow(new IntPtr(window.Current.NativeWindowHandle));
-                        object pattern;
-                        if (!printButton.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
-                            return UiAutomationFailure("PRINT_BUTTON_NOT_INVOKABLE", "Sumatra did not expose a safe Print action. No print was submitted.", 8);
-
-                        ((InvokePattern)pattern).Invoke();
-                        Console.WriteLine("{\"step\":\"print_clicked\",\"ok\":true}");
-                        Console.WriteLine("{\"ok\":true,\"clicked_print\":true,\"code\":\"PRINT_BUTTON_INVOKED\"}");
-                        return 0;
                     }
-                }
-                catch (ElementNotAvailableException) { }
-                catch (InvalidOperationException) { }
-                catch (System.Runtime.InteropServices.COMException) { }
+                    catch (UIAutomationTimeoutException) { throw; }
+                    catch (ElementNotAvailableException) { }
+                    catch (InvalidOperationException) { }
+                    catch (System.Runtime.InteropServices.COMException) { }
 
-                try
-                {
-                    target.Refresh();
-                    if (target.HasExited) break;
+                    try
+                    {
+                        target.Refresh();
+                        if (target.HasExited)
+                            return UiAutomationFailure("TARGET_EXITED", "SumatraPDF exited before Print could be clicked.", 10);
+                    }
+                    catch { break; }
+                    Thread.Sleep(250);
                 }
-                catch { break; }
-                Thread.Sleep(250);
+
+                throw new UIAutomationTimeoutException("Print button or Print dialog not found within " + timeoutSeconds + " seconds.");
             }
+            catch (UIAutomationTimeoutException ex)
+            {
+                return UiAutomationFailure(ex.ErrorCode, ex.Message, 9);
+            }
+            catch (Exception ex)
+            {
+                return UiAutomationFailure("UI_AUTOMATION_EXCEPTION", ex.Message, 11);
+            }
+            finally
+            {
+                if (!printClicked)
+                {
+                    CloseTargetWindows(opts.TargetProcessId);
+                    ForceKillTargetProcess(opts.TargetProcessId);
+                }
+            }
+        }
 
-            CloseTargetWindows(opts.TargetProcessId);
-            return UiAutomationFailure("PRINT_DIALOG_NOT_VERIFIED", "The Sumatra Print dialog or selected printer could not be verified. No print control was activated.", 9);
+        private static void ForceKillTargetProcess(int processId)
+        {
+            if (processId <= 0) return;
+            try
+            {
+                Process proc = Process.GetProcessById(processId);
+                if (!proc.HasExited)
+                {
+                    proc.Kill();
+                    proc.WaitForExit(2000);
+                }
+            }
+            catch { /* Best-effort forced cleanup */ }
         }
 
         private static void CloseTargetWindows(int processId)
@@ -605,7 +683,11 @@ namespace PrintNestNative
 
         private static int UiAutomationFailure(string code, string message, int exitCode)
         {
-            Console.Error.WriteLine("{\"ok\":false,\"clicked_print\":false,\"code\":" + JsonHelper.Esc(code) + ",\"error\":" + JsonHelper.Esc(message) + "}");
+            string payload = "{\"ok\":false,\"status\":\"failed\",\"clicked_print\":false,\"error_code\":" + JsonHelper.Esc(code) + ",\"reason\":" + JsonHelper.Esc(message) + ",\"code\":" + JsonHelper.Esc(code) + ",\"error\":" + JsonHelper.Esc(message) + "}";
+            Console.Out.WriteLine(payload);
+            Console.Out.Flush();
+            Console.Error.WriteLine(payload);
+            Console.Error.Flush();
             return exitCode;
         }
 
