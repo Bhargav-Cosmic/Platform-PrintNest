@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import { 
-  BarChart3, FileText, Printer, DollarSign, Download, 
+  BarChart3, FileText, Printer, IndianRupee, Download, 
   Calendar, CheckCircle2, ChevronRight, Layers, ArrowLeft
 } from 'lucide-react';
 
@@ -20,7 +20,12 @@ export default function CustomerReportsPage() {
   })();
 
   const fetchReports = async (phoneOrEmail) => {
-    const query = phoneOrEmail || customer?.phone || customer?.email || '9988776655';
+    const query = (phoneOrEmail || customer?.phone || customer?.email || '').trim();
+    if (!query) {
+      setReport(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch(`/api/customer/reports?phone=${encodeURIComponent(query)}`);
@@ -57,12 +62,28 @@ export default function CustomerReportsPage() {
           <p className="text-xs text-slate-500">Review order totals and download receipts for payments handled by the shop.</p>
         </div>
 
+        {!customer && !report && !loading && (
+          <div className="brand-card p-6 mb-6 flex flex-wrap items-center justify-between gap-4 bg-blue-50/60 border-blue-200">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Sign in to view your payment history</h2>
+              <p className="text-xs text-slate-600 mt-0.5">Your receipts and counter-due balances are private to your account.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="brand-btn text-xs px-4 py-2"
+            >
+              Sign In / Register
+            </button>
+          </div>
+        )}
+
         {/* Analytics Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-8">
           <div className="brand-card p-5 bg-gradient-to-br from-white to-blue-50/40">
             <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
               <span className="font-bold">Total Print Spending</span>
-              <DollarSign className="w-4 h-4 text-blue-600" />
+              <IndianRupee className="w-4 h-4 text-blue-600" />
             </div>
             <div className="text-3xl font-black text-slate-900 font-mono">₹{report?.total_spent || 0}</div>
             <p className="text-[11px] text-slate-500 mt-1">Payments marked received by the shop</p>
@@ -85,15 +106,15 @@ export default function CustomerReportsPage() {
             <div className="text-3xl font-black text-slate-900 font-mono">{report?.total_orders || 0}</div>
             <p className="text-[11px] text-slate-500 mt-1">{report?.paid_orders_count || 0} paid orders</p>
           </div>
-        </div>
 
-        <div className="brand-card p-5">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-bold">Pay at Counter Due</span>
-            <DollarSign className="w-4 h-4 text-amber-600" />
+          <div className="brand-card p-5">
+            <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
+              <span className="font-bold">Pay at Counter Due</span>
+              <IndianRupee className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className="text-3xl font-black text-amber-700 font-mono">₹{report?.counter_due || 0}</div>
+            <p className="text-[11px] text-slate-500 mt-1">{report?.counter_due_count || 0} orders awaiting collection payment</p>
           </div>
-          <div className="text-3xl font-black text-amber-700 font-mono">₹{report?.counter_due || 0}</div>
-          <p className="text-[11px] text-slate-500 mt-1">{report?.counter_due_count || 0} orders awaiting collection payment</p>
         </div>
 
         {/* Digital Receipts Table */}

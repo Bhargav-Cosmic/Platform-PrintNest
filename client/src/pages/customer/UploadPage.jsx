@@ -616,10 +616,10 @@ export default function UploadPage() {
               </div>
             </div>
 
-            {activeShop?.phone && (
+            {whatsappUrl && activeShop?.whatsapp_number && (
               <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                 <Phone className="w-4 h-4 text-emerald-600" />
-                <span className="text-sm font-black font-mono text-slate-900">{activeShop.phone}</span>
+                <span className="text-sm font-black font-mono text-slate-900">{activeShop.whatsapp_number}</span>
                 <button
                   type="button"
                   onClick={handleCopyPhone}

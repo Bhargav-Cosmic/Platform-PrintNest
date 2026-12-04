@@ -29,7 +29,9 @@ export default function CustomerHome() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('login');
   const [isOnline, setIsOnline] = useState(true);
+  const [shopNotFound, setShopNotFound] = useState(false);
   const [trackOrderId, setTrackOrderId] = useState('');
+  const [trackError, setTrackError] = useState('');
   const [lastOrder, setLastOrder] = useState(() => {
     try {
       const raw = sessionStorage.getItem('printnest_last_order_summary');
@@ -41,8 +43,13 @@ export default function CustomerHome() {
 
   useEffect(() => {
     const slug = shopSlug;
+    setShopNotFound(false);
     fetch(`/api/shops/${slug}`)
       .then(async (res) => {
+        if (res.status === 404) {
+          setShopNotFound(true);
+          return null;
+        }
         const ct = res.headers.get('content-type') || '';
         return res.ok && ct.includes('application/json') ? res.json() : null;
       })
@@ -77,15 +84,18 @@ export default function CustomerHome() {
   const handleTrackSubmit = (e) => {
     e.preventDefault();
     const cleanId = trackOrderId.trim().replace(/^#/, '');
-    if (cleanId) {
-      let savedToken = '';
-      try {
-        savedToken = sessionStorage.getItem(`printnest_track_${cleanId}`) || localStorage.getItem(`printnest_track_${cleanId}`) || '';
-      } catch (_) {}
-      navigate(`/shop/${slug}/track/${encodeURIComponent(cleanId)}${savedToken ? `?token=${encodeURIComponent(savedToken)}` : ''}`, {
-        state: savedToken ? { trackingToken: savedToken } : undefined
-      });
+    if (!cleanId) {
+      setTrackError('Please enter your Order ID (e.g. PN-1234) to check status.');
+      return;
     }
+    setTrackError('');
+    let savedToken = '';
+    try {
+      savedToken = sessionStorage.getItem(`printnest_track_${cleanId}`) || localStorage.getItem(`printnest_track_${cleanId}`) || '';
+    } catch (_) {}
+    navigate(`/shop/${slug}/track/${encodeURIComponent(cleanId)}${savedToken ? `?token=${encodeURIComponent(savedToken)}` : ''}`, {
+      state: savedToken ? { trackingToken: savedToken } : undefined
+    });
   };
 
   const cleanWhatsapp = String(shop?.whatsapp_number || '').replace(/[^0-9]/g, '');
@@ -110,6 +120,22 @@ export default function CustomerHome() {
   const isShopAccepting = shop?.availability
     ? Boolean(shop.availability.open && shop.availability.accepting_orders)
     : isOnline;
+
+  if (shopNotFound) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-4">
+          <h1 className="text-xl font-black text-slate-900">Shop Not Found</h1>
+          <p className="text-xs text-slate-500">
+            We couldn&apos;t find a print shop matching <span className="font-mono font-bold text-slate-700">{slug}</span>.
+          </p>
+          <Link to="/" className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+            Back to PrintNest Home
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen text-slate-800 overflow-x-hidden">
@@ -319,7 +345,10 @@ export default function CustomerHome() {
               <input
                 type="text"
                 value={trackOrderId}
-                onChange={(e) => setTrackOrderId(e.target.value)}
+                onChange={(e) => {
+                  setTrackOrderId(e.target.value);
+                  if (trackError) setTrackError('');
+                }}
                 placeholder="Enter Order ID"
                 aria-label="Order ID"
                 className="flex-1 min-w-0 px-2 py-2 text-xs font-mono font-bold !bg-transparent !border-0 focus:!outline-none text-slate-900 placeholder:text-slate-400"
@@ -333,6 +362,9 @@ export default function CustomerHome() {
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </form>
+            {trackError && (
+              <p className="text-[11px] font-semibold text-red-600 px-1">{trackError}</p>
+            )}
 
             {lastOrder?.jobId && (
               <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 flex items-center justify-between gap-3">

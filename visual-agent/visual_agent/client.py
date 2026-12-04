@@ -17,7 +17,7 @@ from .desktop_printer import (
     print_file_via_ui,
 )
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 
 
 def default_state_path():
@@ -106,7 +106,11 @@ class VisualAgentRunner:
         self.reader_preference = "auto"
         self.active = False
         self._stop = threading.Event()
-        self._job_lock = threading.Lock()
+        self._ui_lock = threading.Lock()
+        self._pool_lock = threading.Lock()
+        self._pool_cond = threading.Condition(self._pool_lock)
+        self._busy_printers = set()
+        self._rr_index = {"xerox": 0, "printer": 0}
         self._handled_jobs = set()
         self.sio = socketio.Client(reconnection=True, reconnection_delay=3, reconnection_delay_max=30)
         self._register_handlers()
@@ -182,35 +186,140 @@ class VisualAgentRunner:
             "is_test": is_test,
         })
 
-    def resolve_printer_for_file(self, job, file_info=None):
+    def _is_xerox_request(self, job, file_info=None):
+        raw = (file_info or {}).get("settings") or {}
+        job_cfg = job.get("print_config") or {}
+        return any(
+            str(v).lower() == "xerox"
+            for v in (
+                raw.get("print_type"),
+                raw.get("service_type"),
+                raw.get("device_type"),
+                job_cfg.get("print_type"),
+                job_cfg.get("service_type"),
+                job.get("print_type"),
+                job.get("service_type"),
+            )
+        )
+
+    def _device_role(self, printer_name):
+        cfg = self.device_configs.get(printer_name) or {}
+        if cfg.get("device_type") in ("xerox", "printer"):
+            return cfg["device_type"]
+        return "xerox" if "xerox" in (printer_name or "").lower() else "printer"
+
+    def _matching_printers_for_role(self, wants_xerox):
+        pool = list(self.selected_printers) if self.selected_printers else ([self.default_printer] if self.default_printer else [])
+        if not pool:
+            printers = list_windows_printers()
+            pool = [p["name"] for p in printers]
+        if not pool:
+            return []
+        role = "xerox" if wants_xerox else "printer"
+        matches = [p for p in pool if self._device_role(p) == role]
+        return matches
+
+    def resolve_printer_for_file(self, job, file_info=None, mark_busy=False):
         if job.get("target_printer"):
             return job["target_printer"]
+        wants_xerox = self._is_xerox_request(job, file_info)
+        role = "xerox" if wants_xerox else "printer"
+        with self._pool_lock:
+            candidates = self._matching_printers_for_role(wants_xerox)
+            if not candidates:
+                # Strict role fallback only when no device of requested role is configured
+                pool = list(self.selected_printers) if self.selected_printers else ([self.default_printer] if self.default_printer else [])
+                candidates = pool or [p["name"] for p in list_windows_printers()]
+            if not candidates:
+                return ""
+            start = self._rr_index.get(role, 0) % len(candidates)
+            ordered = candidates[start:] + candidates[:start]
+            chosen = next((p for p in ordered if p not in self._busy_printers), None)
+            if chosen is None:
+                chosen = ordered[0]
+            chosen_idx = candidates.index(chosen)
+            self._rr_index[role] = (chosen_idx + 1) % len(candidates)
+            if mark_busy:
+                self._busy_printers.add(chosen)
+            return chosen
+
+    def _acquire_printer_for_file(self, job, file_info=None, wait_timeout=120.0):
+        if job.get("target_printer"):
+            target = job["target_printer"]
+            with self._pool_lock:
+                self._busy_printers.add(target)
+            return target
+        wants_xerox = self._is_xerox_request(job, file_info)
+        role = "xerox" if wants_xerox else "printer"
+        deadline = time.monotonic() + wait_timeout
+        with self._pool_cond:
+            while True:
+                candidates = self._matching_printers_for_role(wants_xerox)
+                if not candidates:
+                    pool = list(self.selected_printers) if self.selected_printers else ([self.default_printer] if self.default_printer else [])
+                    candidates = pool or [p["name"] for p in list_windows_printers()]
+                if not candidates:
+                    return ""
+                start = self._rr_index.get(role, 0) % len(candidates)
+                ordered = candidates[start:] + candidates[:start]
+                free = next((p for p in ordered if p not in self._busy_printers), None)
+                if free is not None:
+                    self._rr_index[role] = (candidates.index(free) + 1) % len(candidates)
+                    self._busy_printers.add(free)
+                    return free
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    chosen = ordered[0]
+                    self._rr_index[role] = (candidates.index(chosen) + 1) % len(candidates)
+                    self._busy_printers.add(chosen)
+                    return chosen
+                self._pool_cond.wait(timeout=min(remaining, 1.0))
+
+    def _release_printer(self, printer_name):
+        if not printer_name:
+            return
+        with self._pool_cond:
+            self._busy_printers.discard(printer_name)
+            self._pool_cond.notify_all()
+
+    @staticmethod
+    def _build_job_settings(printer_name, job, file_info=None):
+        job_cfg = job.get("print_config") or {}
         raw = (file_info or {}).get("settings") or {}
-        wants_xerox = any(
-            str(v).lower() == "xerox"
-            for v in (raw.get("print_type"), raw.get("service_type"), raw.get("device_type"), job.get("print_type"))
+        color_raw = str(raw.get("color") or raw.get("color_mode") or job_cfg.get("color_mode") or "bw").lower()
+        sides_raw = str(raw.get("sides") or job_cfg.get("sides") or "single").lower()
+        orient_raw = str(raw.get("orientation") or job_cfg.get("orientation") or "portrait").lower()
+        paper_size = str(raw.get("paperSize") or raw.get("paper_size") or job_cfg.get("paper_size") or "A4")
+        pages_per_sheet = int(raw.get("pagesPerSheet") or raw.get("pages_per_sheet") or job_cfg.get("pages_per_sheet") or 1)
+        copies = max(1, int(raw.get("copies") or job_cfg.get("copies") or 1))
+
+        page_mode = str(raw.get("pageRange") or raw.get("page_selection") or "").lower()
+        if page_mode == "all":
+            page_range = ""
+        elif page_mode == "current":
+            page_range = "1"
+        else:
+            page_range = str(
+                raw.get("page_range_input")
+                or raw.get("pageRangeInput")
+                or raw.get("page_range")
+                or job_cfg.get("page_range")
+                or ""
+            ).strip()
+            if not page_range and isinstance(raw.get("selected_pages") or raw.get("selectedPages"), list):
+                sel = sorted({int(p) for p in (raw.get("selected_pages") or raw.get("selectedPages")) if int(p) > 0})
+                page_range = ",".join(str(p) for p in sel)
+
+        return PrintJobSettings(
+            printer_name=printer_name,
+            copies=copies,
+            color="color" if color_raw in ("color", "colour") else "bw",
+            sides="duplex" if ("duplex" in sides_raw or "double" in sides_raw) else "single",
+            orientation="landscape" if orient_raw == "landscape" else "portrait",
+            paper_size=paper_size,
+            page_range=page_range,
+            pages_per_sheet=pages_per_sheet,
         )
-        pool = list(self.selected_printers) if self.selected_printers else ([self.default_printer] if self.default_printer else [])
-        if pool:
-            if wants_xerox:
-                xerox_match = next(
-                    (p for p in pool if (self.device_configs.get(p) or {}).get("device_type") == "xerox"),
-                    None,
-                )
-                if xerox_match:
-                    return xerox_match
-            else:
-                if self.default_printer in pool and (self.device_configs.get(self.default_printer) or {}).get("device_type") != "xerox":
-                    return self.default_printer
-                printer_match = next(
-                    (p for p in pool if (self.device_configs.get(p) or {}).get("device_type") != "xerox"),
-                    None,
-                )
-                if printer_match:
-                    return printer_match
-            return self.default_printer or pool[0]
-        printers = list_windows_printers()
-        return printers[0]["name"] if printers else ""
 
     def _handle_job(self, job):
         job_id = job.get("job_id") or job.get("order_id") or ""
@@ -221,56 +330,58 @@ class VisualAgentRunner:
             if job_id in self._handled_jobs:
                 return
             self._handled_jobs.add(job_id)
-        with self._job_lock:
-            initial_printer = self.resolve_printer_for_file(job, (job.get("files") or [{}])[0])
-            if not initial_printer:
-                self._emit_status(job_id, "failed", error_message="No Windows printer available.", is_test=is_test)
-                return
 
-            self._emit_status(job_id, "downloading", printer_name=initial_printer, is_test=is_test)
-            try:
-                with tempfile.TemporaryDirectory(prefix="printnest_vagent_") as tmpdir:
-                    files = job.get("files") or []
-                    if not files:
-                        raise ValueError("No files in print job payload.")
-                    last_printer = initial_printer
-                    for file_info in files:
-                        printer_name = self.resolve_printer_for_file(job, file_info) or initial_printer
-                        last_printer = printer_name
-                        url = file_info.get("url") or file_info.get("download_url")
-                        if not url:
-                            raise ValueError("Missing file download URL.")
-                        if url.startswith("/"):
-                            url = f"{self.server_url}{url}"
-                        local_path = _download_job_file(
-                            url,
-                            tmpdir,
-                            file_info.get("filename") or file_info.get("original_name") or "document.pdf",
-                            expected_sha256=file_info.get("sha256"),
-                        )
-                        raw_settings = file_info.get("settings") or {}
-                        job_settings = PrintJobSettings(
-                            printer_name=printer_name,
-                            copies=max(1, int(raw_settings.get("copies") or 1)),
-                            color="color" if str(raw_settings.get("color", "bw")).lower() == "color" else "bw",
-                            sides="duplex" if "duplex" in str(raw_settings.get("sides", "")).lower() or "double" in str(raw_settings.get("sides", "")).lower() else "single",
-                            orientation="landscape" if str(raw_settings.get("orientation", "")).lower() == "landscape" else "portrait",
-                            paper_size=str(raw_settings.get("paperSize") or raw_settings.get("paper_size") or "A4"),
-                            page_range=str(raw_settings.get("pageRange") or raw_settings.get("page_range") or ""),
-                            pages_per_sheet=int(raw_settings.get("pagesPerSheet") or raw_settings.get("pages_per_sheet") or 1),
-                        )
-                        self._emit_status(job_id, "printing", printer_name=printer_name, is_test=is_test)
+        files = job.get("files") or []
+        if not files:
+            self._emit_status(job_id, "failed", error_message="No files in print job payload.", is_test=is_test)
+            return
+
+        acquired_printer = self._acquire_printer_for_file(job, files[0])
+        if not acquired_printer:
+            self._emit_status(job_id, "failed", error_message="No Windows printer available.", is_test=is_test)
+            return
+
+        self._emit_status(job_id, "downloading", printer_name=acquired_printer, is_test=is_test)
+        try:
+            with tempfile.TemporaryDirectory(prefix="printnest_vagent_") as tmpdir:
+                prepared = []
+                for idx, file_info in enumerate(files):
+                    printer_name = acquired_printer if idx == 0 else (self._acquire_printer_for_file(job, file_info) or acquired_printer)
+                    url = file_info.get("url") or file_info.get("download_url")
+                    if not url:
+                        raise ValueError("Missing file download URL.")
+                    if url.startswith("/"):
+                        url = f"{self.server_url}{url}"
+                    local_path = _download_job_file(
+                        url,
+                        tmpdir,
+                        file_info.get("filename") or file_info.get("original_name") or "document.pdf",
+                        expected_sha256=file_info.get("sha256"),
+                    )
+                    job_settings = self._build_job_settings(printer_name, job, file_info)
+                    prepared.append((local_path, job_settings, printer_name))
+
+                last_printer = acquired_printer
+                for local_path, job_settings, printer_name in prepared:
+                    last_printer = printer_name
+                    self._emit_status(job_id, "printing", printer_name=printer_name, is_test=is_test)
+                    with self._ui_lock:
                         print_file_via_ui(
                             local_path,
                             job_settings,
                             reader_preference=job.get("reader_preference") or self.reader_preference,
                         )
-                final_status = "ready"
-                self._emit_status(job_id, final_status, printer_name=last_printer, is_test=is_test)
-                print(f"[Method B] Job {job_id} printed via UI automation on {last_printer}")
-            except Exception as exc:
-                print(f"[Method B] Job {job_id} failed: {exc}")
-                self._emit_status(job_id, "failed", printer_name=initial_printer, error_message=str(exc), is_test=is_test)
+                    if printer_name != acquired_printer:
+                        self._release_printer(printer_name)
+
+            final_status = "ready"
+            self._emit_status(job_id, final_status, printer_name=last_printer, is_test=is_test)
+            print(f"[Method B] Job {job_id} printed via UI automation on {last_printer}")
+        except Exception as exc:
+            print(f"[Method B] Job {job_id} failed: {exc}")
+            self._emit_status(job_id, "failed", printer_name=acquired_printer, error_message=str(exc), is_test=is_test)
+        finally:
+            self._release_printer(acquired_printer)
 
     def run_forever(self):
         self.sio.connect(self.server_url, transports=["websocket", "polling"])

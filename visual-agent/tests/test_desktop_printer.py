@@ -74,6 +74,44 @@ class DesktopPrinterTests(unittest.TestCase):
             "EPSON L3150 Series",
         )
 
+    def test_simultaneous_round_robin_across_multiple_printers_and_xeroxes(self):
+        runner = VisualAgentRunner("http://localhost:5000", "pn_vagent_test")
+        runner.selected_printers = ["Printer-1", "Printer-2", "Xerox-1", "Xerox-2"]
+        runner.default_printer = "Printer-1"
+        runner.device_configs = {
+            "Printer-1": {"device_type": "printer"},
+            "Printer-2": {"device_type": "printer"},
+            "Xerox-1": {"device_type": "xerox"},
+            "Xerox-2": {"device_type": "xerox"},
+        }
+        x1 = runner.resolve_printer_for_file({"print_config": {"print_type": "xerox"}}, {}, mark_busy=True)
+        x2 = runner.resolve_printer_for_file({"print_config": {"print_type": "xerox"}}, {}, mark_busy=True)
+        self.assertEqual({x1, x2}, {"Xerox-1", "Xerox-2"})
+
+        p1 = runner.resolve_printer_for_file({"print_config": {"print_type": "printer"}}, {}, mark_busy=True)
+        p2 = runner.resolve_printer_for_file({"print_config": {"print_type": "printer"}}, {}, mark_busy=True)
+        self.assertEqual({p1, p2}, {"Printer-1", "Printer-2"})
+
+    def test_build_job_settings_handles_page_range_modes_and_print_config(self):
+        s_all = VisualAgentRunner._build_job_settings(
+            "Xerox-1",
+            {"print_config": {"color_mode": "color", "sides": "double", "paper_size": "A3"}},
+            {"settings": {"pageRange": "all", "copies": 2, "pagesPerSheet": 2}},
+        )
+        self.assertEqual(s_all.color, "color")
+        self.assertEqual(s_all.sides, "duplex")
+        self.assertEqual(s_all.paper_size, "A3")
+        self.assertEqual(s_all.page_range, "")
+        self.assertEqual(s_all.copies, 2)
+        self.assertEqual(s_all.pages_per_sheet, 2)
+
+        s_custom = VisualAgentRunner._build_job_settings(
+            "Xerox-1",
+            {},
+            {"settings": {"pageRange": "custom", "page_range_input": "2-5"}},
+        )
+        self.assertEqual(s_custom.page_range, "2-5")
+
 
 if __name__ == "__main__":
     unittest.main()
