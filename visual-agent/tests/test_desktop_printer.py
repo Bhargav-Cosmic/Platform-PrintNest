@@ -8,7 +8,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from visual_agent.agent_desktop_driver import find_agent_desktop_binary, flatten_snapshot_nodes
-from visual_agent.client import VisualAgentRunner, load_saved_state, pair_visual_agent, save_state
+from visual_agent.client import VisualAgentRunner, _normalize_server_url, load_saved_state, pair_visual_agent, save_state
 from visual_agent.desktop_printer import PrintJobSettings, choose_reader, prepare_printable_file
 
 
@@ -131,6 +131,11 @@ class DesktopPrinterTests(unittest.TestCase):
         })
         self.assertEqual(len(nodes), 2)
         self.assertEqual(nodes[1]["value"], "Microsoft Print to PDF")
+
+    def test_normalize_server_url_strips_dashboard_paths(self):
+        self.assertEqual(_normalize_server_url("https://printnest-a56o.onrender.com/admin"), "https://printnest-a56o.onrender.com")
+        self.assertEqual(_normalize_server_url("printnest-a56o.onrender.com/login/"), "https://printnest-a56o.onrender.com")
+        self.assertEqual(_normalize_server_url("http://127.0.0.1:5000/admin"), "http://127.0.0.1:5000")
 
 
 if __name__ == "__main__":

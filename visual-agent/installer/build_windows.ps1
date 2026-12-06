@@ -30,6 +30,7 @@ try {
         --name PrintNest-MethodB-Agent `
         --paths $AgentDir `
         --add-binary "$AgentDesktopBin;bin" `
+        --collect-all certifi `
         --hidden-import pywinauto `
         --hidden-import socketio `
         --hidden-import engineio.async_drivers.threading `

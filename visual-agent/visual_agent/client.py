@@ -43,25 +43,52 @@ def save_state(data, path=None):
 
 
 def _normalize_server_url(server_url):
+    from urllib.parse import urlparse
+
     base = str(server_url or "").strip().rstrip("/")
     if not base:
         return ""
     if "://" not in base:
         scheme = "http" if base.startswith(("localhost", "127.0.0.1")) else "https"
         base = f"{scheme}://{base}"
-    return base
+    parsed = urlparse(base)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return base.rstrip("/")
 
 
 def pair_visual_agent(server_url, pairing_code, state_path=None):
     import requests
 
     base = _normalize_server_url(server_url)
-    resp = requests.post(
-        f"{base}/api/agent/visual/pair",
-        json={"code": str(pairing_code).strip()},
-        timeout=20,
-    )
-    payload = resp.json()
+    last_err = None
+    resp = None
+    for attempt in range(2):
+        try:
+            resp = requests.post(
+                f"{base}/api/agent/visual/pair",
+                json={"code": str(pairing_code).strip()},
+                timeout=25,
+            )
+            if resp.status_code in (502, 503, 504) and attempt == 0:
+                time.sleep(2)
+                continue
+            break
+        except requests.RequestException as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(1.5)
+                continue
+            raise RuntimeError(f"Could not reach server at {base}: {exc}") from exc
+
+    if resp is None:
+        raise RuntimeError(f"Could not reach server at {base}: {last_err}")
+    try:
+        payload = resp.json()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Server at {base} returned non-JSON response (HTTP {resp.status_code}). Check your Server URL."
+        ) from exc
     if not resp.ok or not payload.get("success"):
         raise RuntimeError(payload.get("message") or f"Pairing failed ({resp.status_code})")
 
@@ -423,13 +450,22 @@ class VisualAgentRunner:
             self._release_printer(acquired_printer)
 
     def run_forever(self):
-        self._notify_status(f"Connecting to {self.server_url}...")
-        self.sio.connect(self.server_url, transports=["polling", "websocket"], wait_timeout=20)
         try:
             while not self._stop.is_set():
-                time.sleep(15)
+                if not self.sio.connected:
+                    try:
+                        self._notify_status(f"Connecting to {self.server_url}...")
+                        self.sio.connect(self.server_url, transports=["polling", "websocket"], wait_timeout=20)
+                    except Exception as exc:
+                        self._notify_status(f"Connection failed ({exc}) — retrying in 4s...")
+                        self._stop.wait(4)
+                        continue
+                self._stop.wait(15)
                 if self.sio.connected:
-                    self.sio.emit("visual_agent:heartbeat", self._build_status_payload())
+                    try:
+                        self.sio.emit("visual_agent:heartbeat", self._build_status_payload())
+                    except Exception:
+                        pass
         except KeyboardInterrupt:
             pass
         finally:

@@ -171,6 +171,21 @@ def _select_combo_with_retry(ad: AgentDesktopClient, ref, targets, window_id=Non
                         cr = ad.click(n["ref_id"], headed=True)
                         if cr.get("ok"):
                             return True
+            # Keyboard fallback for Chromium WebUI <select>: focus + Home + Down arrow walk
+            ad.focus_window(window_id)
+            ad._run(["focus", "--headed", ref], timeout=4.0)
+            ad.press(window_id, "home", headed=True)
+            seen = set()
+            for _ in range(18):
+                cur = ad.get_value(ref)
+                if _matches_any(cur, [target]):
+                    return True
+                if cur and cur in seen and len(seen) > 1:
+                    break
+                if cur:
+                    seen.add(cur)
+                ad.press(window_id, "down", headed=True)
+                time.sleep(0.08)
     return False
 
 
