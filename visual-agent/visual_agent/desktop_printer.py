@@ -163,50 +163,67 @@ def _text_matches(candidate_text, targets):
 
 
 def _select_combobox_option(combo, targets):
-    """Open a UIA ComboBox and select the best matching ListItem (exact first, then substring)."""
+    """Open a UIA ComboBox and select the best matching ListItem/MenuItem (exact first, then substring)."""
     lowered = [t.strip().lower() for t in targets if t and t.strip()]
     if not lowered:
         return False
     if _text_matches(_combo_current_text(combo), lowered):
         return True
     try:
-        try:
-            combo.expand()
-        except Exception:
-            combo.click_input()
-        time.sleep(0.3)
+        opened = False
+        for opener in (
+            lambda: combo.expand(),
+            lambda: combo.click_input(),
+            lambda: (combo.set_focus(), __import__("pywinauto.keyboard", fromlist=["send_keys"]).send_keys("{SPACE}")),
+        ):
+            try:
+                opener()
+                opened = True
+                break
+            except Exception:
+                continue
+        if not opened:
+            return False
+        time.sleep(0.15)
 
         candidates = []
-        for item in combo.descendants(control_type="ListItem"):
-            text = (item.window_text() or "").strip()
-            if text:
-                candidates.append((text, item))
+        for ctype in ("ListItem", "MenuItem"):
+            for item in combo.descendants(control_type=ctype):
+                text = (item.window_text() or item.element_info.name or "").strip()
+                if text:
+                    candidates.append((text, item))
 
         if not candidates:
             from pywinauto import Desktop
             for win in Desktop(backend="uia").windows():
-                for item in win.descendants(control_type="ListItem"):
-                    try:
-                        if not item.is_visible():
+                for ctype in ("ListItem", "MenuItem"):
+                    for item in win.descendants(control_type=ctype):
+                        try:
+                            if not item.is_visible():
+                                continue
+                            text = (item.window_text() or item.element_info.name or "").strip()
+                            if text:
+                                candidates.append((text, item))
+                        except Exception:
                             continue
-                        text = (item.window_text() or "").strip()
-                        if text:
-                            candidates.append((text, item))
-                    except Exception:
-                        continue
+
+        def _pick(item):
+            try:
+                item.select()
+            except Exception:
+                item.click_input()
+            time.sleep(0.1)
 
         # Exact match first, then substring match
         for target in lowered:
             for text, item in candidates:
                 if text.lower() == target:
-                    item.click_input()
-                    time.sleep(0.2)
+                    _pick(item)
                     return True
         for target in lowered:
             for text, item in candidates:
                 if target in text.lower():
-                    item.click_input()
-                    time.sleep(0.2)
+                    _pick(item)
                     return True
     except Exception:
         return False
@@ -361,10 +378,9 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
         except Exception:
             pass
         main_win.set_focus()
-        time.sleep(1.0)
 
         # Prefer invoking the PDF toolbar Print (Ctrl+P) button once loaded; fall back to Ctrl+P
-        toolbar_print = _find_first_control(main_win, control_type="Button", auto_id="print", timeout=3.0)
+        toolbar_print = _find_first_control(main_win, control_type="Button", auto_id="print", timeout=1.5)
         if toolbar_print is not None:
             try:
                 toolbar_print.invoke()
@@ -375,15 +391,15 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
         if on_step:
             on_step("ctrl_p_sent", "Triggered Print dialog in Microsoft Edge")
 
-        print_btn, main_win = _find_edge_print_dialog_button(6.0)
+        print_btn, main_win = _find_edge_print_dialog_button(4.0)
         if print_btn is None:
             try:
                 main_win.set_focus()
             except Exception:
                 pass
-            time.sleep(0.8)
+            time.sleep(0.3)
             send_keys("^p")
-            print_btn, main_win = _find_edge_print_dialog_button(10.0)
+            print_btn, main_win = _find_edge_print_dialog_button(8.0)
 
         if print_btn is None:
             raise RuntimeError("Edge Print dialog did not open after Ctrl+P.")
@@ -596,11 +612,27 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
         print_btn.invoke()
         if on_step:
             on_step("print_clicked", f"Clicked Print for {verified_printer}")
-        time.sleep(1.5)
+        time.sleep(0.6)
         return {"ok": True, "reader": "edge", "printer": verified_printer}
     finally:
         try:
+            if main_win is not None:
+                main_win.close()
+        except Exception:
+            pass
+        try:
             proc.terminate()
+        except Exception:
+            pass
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+                timeout=3,
+            )
         except Exception:
             pass
         shutil.rmtree(edge_profile, ignore_errors=True)
