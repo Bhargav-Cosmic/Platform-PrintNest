@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from visual_agent.agent_desktop_driver import find_agent_desktop_binary, flatten_snapshot_nodes
 from visual_agent.client import VisualAgentRunner, load_saved_state, pair_visual_agent, save_state
 from visual_agent.desktop_printer import PrintJobSettings, choose_reader, prepare_printable_file
 
@@ -114,6 +115,22 @@ class DesktopPrinterTests(unittest.TestCase):
         self.assertEqual(s_custom.scaling, "custom")
         self.assertEqual(s_custom.scale_percent, 85)
         self.assertEqual(s_custom.margins, "none")
+
+    def test_agent_desktop_binary_and_snapshot_flatten(self):
+        binary = find_agent_desktop_binary()
+        self.assertIsNotNone(binary)
+        self.assertTrue(Path(binary).is_file())
+        nodes = flatten_snapshot_nodes({
+            "data": {
+                "tree": {
+                    "ref_id": "@s1:e1",
+                    "role": "window",
+                    "children": [{"ref_id": "@s1:e2", "role": "combobox", "value": "Microsoft Print to PDF"}],
+                }
+            }
+        })
+        self.assertEqual(len(nodes), 2)
+        self.assertEqual(nodes[1]["value"], "Microsoft Print to PDF")
 
 
 if __name__ == "__main__":

@@ -16,14 +16,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $EntryPoint = Join-Path $AgentDir "launcher.py"
+$AgentDesktopBin = Join-Path $AgentDir "bin\agent-desktop.exe"
 $OutputDir = Join-Path $RepoRoot "server\public\downloads"
 $WorkDir = Join-Path $AgentDir "build"
+
+if (-not (Test-Path $AgentDesktopBin)) {
+    throw "Missing agent-desktop binary at $AgentDesktopBin."
+}
 
 Push-Location $RepoRoot
 try {
     & $Python -m PyInstaller --noconfirm --clean --onefile --windowed `
         --name PrintNest-MethodB-Agent `
         --paths $AgentDir `
+        --add-binary "$AgentDesktopBin;bin" `
         --hidden-import pywinauto `
         --hidden-import socketio `
         --hidden-import engineio.async_drivers.threading `

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 
+from .agent_desktop_driver import find_agent_desktop_binary, print_edge_with_agent_desktop
 from .automation import require_interactive_windows_desktop
 
 
@@ -246,6 +247,19 @@ def _convert_image_to_pdf(image_path):
 
 
 def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.0, on_step=None):
+    if find_agent_desktop_binary():
+        return print_edge_with_agent_desktop(
+            file_path,
+            exe_path,
+            settings,
+            timeout=timeout,
+            on_step=on_step,
+            _convert_image_fn=lambda p: _convert_image_to_pdf(p) if p.suffix.lower() in IMAGE_EXTENSIONS else None,
+        )
+    return _print_via_edge_pywinauto(file_path, exe_path, settings, timeout=timeout, on_step=on_step)
+
+
+def _print_via_edge_pywinauto(file_path, exe_path, settings: PrintJobSettings, timeout=45.0, on_step=None):
     import tempfile
     from pywinauto import Application, Desktop
     from pywinauto.keyboard import send_keys
