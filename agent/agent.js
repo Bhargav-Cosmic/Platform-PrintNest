@@ -1337,6 +1337,7 @@ async function processPrintJob(job, selectedPrinter) {
           tempDirectory: cacheDir,
           interactiveUi: requestedMode === 'interactive',
           nativePrinterPath,
+          engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
           uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
           timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
           onProgress: progress => socket?.emit('agent:job_update', {
