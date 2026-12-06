@@ -127,7 +127,7 @@ export default function CustomerHome() {
   const xeroxBwDouble = Number(p.sides?.xerox?.bw?.double_long ?? xeroxBwSingle ?? 2);
 
   const isShopAccepting = shop?.availability
-    ? Boolean(shop.availability.open && shop.availability.accepting_orders)
+    ? Boolean((shop.availability.open ?? shop.availability.available) && (shop.availability.accepting_orders ?? shop.availability.available))
     : isOnline;
 
   if (shopNotFound) {

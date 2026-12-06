@@ -42,13 +42,15 @@ function resolveActiveDeviceCapabilities(shop) {
 export function getShopAvailability(shop, now = new Date()) {
   const { statusObj, hasDeviceTracking, device_capabilities } = resolveActiveDeviceCapabilities(shop);
 
-  if (!shop || shop.status !== 'active') return { available: false, reason: 'Shop is not active.', device_capabilities };
-  if (shop.settings?.accept_orders === false) return { available: false, reason: 'This shop is not accepting orders right now.', status: 'not_accepting_orders', status_banner: 'Not Accepting Orders', device_capabilities };
+  if (!shop || shop.status !== 'active') return { available: false, open: false, accepting_orders: false, reason: 'Shop is not active.', device_capabilities };
+  if (shop.settings?.accept_orders === false) return { available: false, open: false, accepting_orders: false, reason: 'This shop is not accepting orders right now.', status: 'not_accepting_orders', status_banner: 'Not Accepting Orders', device_capabilities };
 
   if (shop.settings?.temporary_closure?.active) {
     const reason = shop.settings.temporary_closure.reason || 'Shop is temporarily closed.';
     return {
       available: false,
+      open: false,
+      accepting_orders: false,
       reason,
       status: 'temporarily_closed',
       status_banner: 'Temporarily Closed',
@@ -63,6 +65,8 @@ export function getShopAvailability(shop, now = new Date()) {
   if (!agentOnline) {
     return {
       available: false,
+      open: false,
+      accepting_orders: false,
       reason: 'Shop is offline. Please try to come back again.',
       status: 'offline',
       status_banner: 'Shop Offline · Please Try Again Later',
@@ -73,6 +77,8 @@ export function getShopAvailability(shop, now = new Date()) {
   if (hasDeviceTracking && (device_capabilities.printer_count + device_capabilities.xerox_count) === 0) {
     return {
       available: false,
+      open: false,
+      accepting_orders: false,
       reason: 'Shop is offline (no printer or Xerox device is selected and online). Please try to come back again.',
       status: 'no_devices',
       status_banner: 'Shop Offline · No Active Printer',
@@ -143,5 +149,5 @@ export function getShopAvailability(shop, now = new Date()) {
     };
   }
 
-  return { available: true, reason: null, status: 'open', status_banner: 'Open – Accepting Orders', device_capabilities };
+  return { available: true, open: true, accepting_orders: true, reason: null, status: 'open', status_banner: 'Open – Accepting Orders', device_capabilities };
 }

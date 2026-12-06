@@ -232,12 +232,19 @@ def _select_combobox_option(combo, targets):
 
 
 def _convert_image_to_pdf(image_path):
-    """Convert a valid image file to a temporary PDF so Edge/Sumatra never shows a broken image icon."""
+    """Convert a valid image file to a temporary PDF with white background & EXIF orientation."""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
         import tempfile
-        with Image.open(image_path) as img:
-            rgb = img.convert("RGB")
+        with Image.open(image_path) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                rgb = bg
+            else:
+                rgb = img.convert("RGB")
             tmp = tempfile.NamedTemporaryFile(prefix="printnest_img_", suffix=".pdf", delete=False)
             tmp.close()
             rgb.save(tmp.name, "PDF", resolution=150.0)

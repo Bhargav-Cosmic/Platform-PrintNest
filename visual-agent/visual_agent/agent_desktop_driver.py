@@ -215,6 +215,8 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
             "--disable-sync",
             "--disable-features=msEdgeSync",
             "--new-window",
+            "--window-size=820,620",
+            "--window-position=80,80",
             "--disable-extensions",
             file_uri,
         ],

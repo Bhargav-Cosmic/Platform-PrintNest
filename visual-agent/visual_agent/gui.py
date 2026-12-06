@@ -92,12 +92,25 @@ def run_gui():
         if not code.isdigit() or len(code) != 6:
             messagebox.showerror("Invalid Code", "Enter the 6-digit Method B pairing code.")
             return
-        try:
-            new_state = pair_visual_agent(url, code)
-            status_var.set(f"Paired to {new_state.get('shop_name') or new_state['shop_id']}! Starting...")
-            start_runner(new_state["server_url"], new_state["visual_agent_token"], new_state.get("shop_id", ""))
-        except Exception as exc:
-            messagebox.showerror("Pairing Failed", str(exc))
+        btn.config(state="disabled", text="Pairing & Connecting...")
+        status_var.set("Pairing with server (please wait)...")
+
+        def _pair_bg():
+            try:
+                new_state = pair_visual_agent(url, code)
+                def _ok():
+                    btn.config(state="normal", text="Pair & Start Method B Agent")
+                    status_var.set(f"Paired to {new_state.get('shop_name') or new_state['shop_id']}! Connecting...")
+                    start_runner(new_state["server_url"], new_state["visual_agent_token"], new_state.get("shop_id", ""))
+                root.after(0, _ok)
+            except Exception as exc:
+                def _fail(err=exc):
+                    btn.config(state="normal", text="Pair & Start Method B Agent")
+                    status_var.set(f"Pairing failed: {err}")
+                    messagebox.showerror("Pairing Failed", str(err))
+                root.after(0, _fail)
+
+        threading.Thread(target=_pair_bg, daemon=True).start()
 
     btn = tk.Button(
         frame,

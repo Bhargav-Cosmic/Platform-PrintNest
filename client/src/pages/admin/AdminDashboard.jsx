@@ -1413,18 +1413,31 @@ export default function AdminDashboard() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            {/* Desktop Agent Status Pill */}
-            <button
-              onClick={() => setActiveTab('agent')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                hw.agent_connected 
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
-                  : 'bg-red-50 text-red-800 border-red-200 animate-pulse'
-              }`}
-            >
-              <Cpu className="w-3.5 h-3.5" />
-              <span>{hw.agent_connected ? 'Agent Online' : 'Agent Offline'}</span>
-            </button>
+            {/* Desktop Agent Status Pill (reflects active Method A or Method B) */}
+            {(() => {
+              const isMethodB = ['method_b', 'visual_agent', 'interactive'].includes(
+                String(shopInfo?.settings?.print_execution_mode || shopInfo?.settings?.print_agent_method || '').toLowerCase()
+              );
+              const activeConnected = isMethodB
+                ? Boolean(visualAgentConnected || shopInfo?.settings?.visual_agent?.status?.connected)
+                : Boolean(hw.agent_connected);
+              const label = isMethodB
+                ? (activeConnected ? 'Method B Online' : 'Method B Offline')
+                : (activeConnected ? 'Agent Online' : 'Agent Offline');
+              return (
+                <button
+                  onClick={() => setActiveTab(isMethodB ? 'automated_agent' : 'agent')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    activeConnected
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-red-50 text-red-800 border-red-200 animate-pulse'
+                  }`}
+                >
+                  <Cpu className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })()}
 
             {/* Manual Refresh */}
             <button

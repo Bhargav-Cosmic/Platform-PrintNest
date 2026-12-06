@@ -450,15 +450,19 @@ class VisualAgentRunner:
             self._release_printer(acquired_printer)
 
     def run_forever(self):
+        transport_modes = (["polling", "websocket"], ["polling"])
+        attempt = 0
         try:
             while not self._stop.is_set():
                 if not self.sio.connected:
+                    transports = transport_modes[attempt % len(transport_modes)]
+                    attempt += 1
                     try:
                         self._notify_status(f"Connecting to {self.server_url}...")
-                        self.sio.connect(self.server_url, transports=["polling", "websocket"], wait_timeout=20)
+                        self.sio.connect(self.server_url, transports=transports, wait_timeout=20)
                     except Exception as exc:
-                        self._notify_status(f"Connection failed ({exc}) — retrying in 4s...")
-                        self._stop.wait(4)
+                        self._notify_status(f"Connection failed ({exc}) — retrying in 3s...")
+                        self._stop.wait(3)
                         continue
                 self._stop.wait(15)
                 if self.sio.connected:
