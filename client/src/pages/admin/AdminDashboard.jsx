@@ -184,7 +184,10 @@ export default function AdminDashboard() {
       if (isManual) setRefreshing(true);
       const data = await apiRequest('/api/admin/overview', { headers: authHeaders });
       setOverview(data);
-      setVisualAgentConnected(Boolean(data?.shop?.settings?.visual_agent?.status?.connected));
+      setVisualAgentConnected(Boolean(
+        data?.shop_info?.visual_agent_connected
+        ?? data?.shop?.settings?.visual_agent?.status?.connected
+      ));
       setOrders(data.recent_orders || []);
       
       try {
@@ -243,6 +246,11 @@ export default function AdminDashboard() {
       setVisualAgentConnected(Boolean(nextVisualStatus?.connected));
       setOverview(prev => prev ? {
         ...prev,
+        shop_info: {
+          ...(prev.shop_info || {}),
+          visual_agent_connected: Boolean(nextVisualStatus?.connected),
+          visual_agent_status: nextVisualStatus
+        },
         shop: {
           ...(prev.shop || {}),
           settings: {
@@ -1063,7 +1071,7 @@ export default function AdminDashboard() {
               >
                 <Zap className="w-4 h-4 shrink-0" />
                 <span>Method B · Automated UI</span>
-                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${(visualAgentConnected || shopInfo?.settings?.visual_agent?.status?.connected) ? 'bg-emerald-500 shadow-xs' : 'bg-red-500'}`}></span>
+                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${(visualAgentConnected || shopInfo?.visual_agent_connected || shopInfo?.settings?.visual_agent?.status?.connected) ? 'bg-emerald-500 shadow-xs' : 'bg-red-500'}`}></span>
               </button>
 
               <button
@@ -1398,46 +1406,77 @@ export default function AdminDashboard() {
         </div>
 
         {/* Desktop Header */}
-        <header className="hidden md:flex h-16 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm px-6 items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-3">
-            <div>
-              <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                {shopInfo.name}
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  Open
-                </span>
-              </h2>
-              <p className="text-[11px] text-slate-500">Welcome, {shopInfo.owner_name} • Counter Control Center</p>
-            </div>
-          </div>
+        {(() => {
+          const isMethodB = ['method_b', 'visual_agent', 'interactive'].includes(
+            String(
+              shopInfo?.print_execution_mode
+              || shopInfo?.print_agent_method
+              || shopInfo?.settings?.print_execution_mode
+              || shopInfo?.settings?.print_agent_method
+              || ''
+            ).toLowerCase()
+          );
+          const visualStatus = shopInfo?.visual_agent_status || shopInfo?.settings?.visual_agent?.status || {};
+          const activeConnected = isMethodB
+            ? Boolean(visualAgentConnected || shopInfo?.visual_agent_connected || visualStatus?.connected)
+            : Boolean(hw.agent_connected);
+          const hasOnlineDevice = isMethodB
+            ? (() => {
+                const sel = Array.isArray(visualStatus?.selected_printers) ? visualStatus.selected_printers : [];
+                const det = Array.isArray(visualStatus?.detected_printers) ? visualStatus.detected_printers : [];
+                if (sel.length === 0) return false;
+                return sel.some(name => {
+                  const d = det.find(p => p.name === name);
+                  return !d || d.is_online !== false;
+                });
+              })()
+            : (() => {
+                const det = Array.isArray(hw.detected_printers) ? hw.detected_printers : [];
+                const sel = Array.isArray(hw.selected_printers) ? hw.selected_printers : [];
+                if (sel.length > 0) {
+                  return sel.some(name => {
+                    const d = det.find(p => p.name === name);
+                    return !d || (d.is_online !== false && !d.has_blocking_alert);
+                  });
+                }
+                return det.some(d => d.is_online !== false && !d.has_blocking_alert);
+              })();
+          const shopOnline = activeConnected && hasOnlineDevice;
+          const label = isMethodB
+            ? (activeConnected ? 'Method B Online' : 'Method B Offline')
+            : (activeConnected ? 'Agent Online' : 'Agent Offline');
 
-          <div className="flex items-center gap-2.5">
-            {/* Desktop Agent Status Pill (reflects active Method A or Method B) */}
-            {(() => {
-              const isMethodB = ['method_b', 'visual_agent', 'interactive'].includes(
-                String(shopInfo?.settings?.print_execution_mode || shopInfo?.settings?.print_agent_method || '').toLowerCase()
-              );
-              const activeConnected = isMethodB
-                ? Boolean(visualAgentConnected || shopInfo?.settings?.visual_agent?.status?.connected)
-                : Boolean(hw.agent_connected);
-              const label = isMethodB
-                ? (activeConnected ? 'Method B Online' : 'Method B Offline')
-                : (activeConnected ? 'Agent Online' : 'Agent Offline');
-              return (
+          return (
+            <header className="hidden md:flex h-16 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm px-6 items-center justify-between sticky top-0 z-20">
+              <div className="flex items-center gap-3">
+                <div>
+                  <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    {shopInfo.name}
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      shopOnline
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${shopOnline ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`}></span>
+                      {shopOnline ? 'Online' : 'Offline'}
+                    </span>
+                  </h2>
+                  <p className="text-[11px] text-slate-500">Welcome, {shopInfo.owner_name} • Counter Control Center</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => setActiveTab(isMethodB ? 'automated_agent' : 'agent')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                    activeConnected
+                    shopOnline
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                       : 'bg-red-50 text-red-800 border-red-200 animate-pulse'
                   }`}
                 >
                   <Cpu className="w-3.5 h-3.5" />
-                  <span>{label}</span>
+                  <span>{activeConnected && !hasOnlineDevice ? 'No Online Device' : label}</span>
                 </button>
-              );
-            })()}
 
             {/* Manual Refresh */}
             <button
@@ -1473,8 +1512,10 @@ export default function AdminDashboard() {
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Log out</span>
             </button>
-          </div>
-        </header>
+              </div>
+            </header>
+          );
+        })()}
 
         {/* Trial Alert Banner */}
         {isTrialExpired ? (

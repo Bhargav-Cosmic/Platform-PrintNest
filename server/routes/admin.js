@@ -17,6 +17,7 @@ import { paymentRepository, isModeReadyForOnlinePayments } from '../services/pay
 import { resolvePublicServerUrl } from '../services/publicUrl.js';
 import { subscriptionService } from '../services/subscriptions/index.js';
 import { dispatchMethodBJob, getPrintAgentMethod, getPrintExecutionMode } from '../services/printAgentMethod.js';
+import { getShopAvailability } from '../services/shopAvailability.js';
 import { ensureSubscription, settlePrintPageQuota } from '../services/subscriptions/orderQuota.js';
 import { subscriptionEntitlementService } from '../services/subscriptions/subscriptionEntitlementService.js';
 import { isSubscriptionSchemaMissing } from '../services/subscriptions/errors.js';
@@ -186,8 +187,13 @@ router.get('/overview', async (req, res) => {
         subscription_status: subscriptionStatus.toLowerCase(),
         trial_expired: subscription
           ? !['ACTIVE', 'TRIALING'].includes(subscription.status)
-          : (shop.trial_days_left <= 0) && (shop.subscription_status !== 'active')
+          : (shop.trial_days_left <= 0) && (shop.subscription_status !== 'active'),
+        print_execution_mode: getPrintExecutionMode(shop),
+        print_agent_method: getPrintAgentMethod(shop),
+        visual_agent_connected: Boolean(shop.settings?.visual_agent?.status?.connected),
+        visual_agent_status: shop.settings?.visual_agent?.status || null
       },
+      availability: getShopAvailability(shop),
       hardware_status: {
         print_status: shop.agent_status.connected ? "Ready" : "Waiting for Agent",
         agent_paired: Boolean(shop.agent_token),
