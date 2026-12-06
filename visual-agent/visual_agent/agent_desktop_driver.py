@@ -64,21 +64,23 @@ class AgentDesktopClient:
     def focus_window(self, window_id):
         return self._run(["focus-window", window_id], timeout=5.0)
 
-    def snapshot(self, window_id, interactive=True):
-        args = ["snapshot", "--window-id", window_id]
+    def snapshot(self, window_id, interactive=True, surface=None, timeout_ms=2500):
+        args = ["snapshot", "--window-id", window_id, "--timeout-ms", str(timeout_ms)]
         if interactive:
             args.append("-i")
-        return self._run(args, timeout=10.0)
+        if surface:
+            args.extend(["--surface", surface])
+        return self._run(args, timeout=8.0)
 
-    def find_first(self, window_id, native_id=None, role=None, name=None):
-        args = ["find", "--window-id", window_id, "--first"]
+    def find_first(self, window_id, native_id=None, role=None, name=None, timeout_ms=1200):
+        args = ["find", "--window-id", window_id, "--first", "--timeout-ms", str(timeout_ms)]
         if native_id:
             args.extend(["--native-id", native_id])
         if role:
             args.extend(["--role", role])
         if name:
             args.extend(["--name", name])
-        res = self._run(args, timeout=6.0)
+        res = self._run(args, timeout=5.0)
         if not res.get("ok"):
             return None
         data = res.get("data") or {}
@@ -162,12 +164,13 @@ def _select_combo_with_retry(ad: AgentDesktopClient, ref, targets, window_id=Non
         if res2.get("ok"):
             return True
         if window_id:
-            snap = ad.snapshot(window_id, interactive=True)
-            for n in flatten_snapshot_nodes(snap):
-                if n.get("role") in ("listitem", "menuitem", "option") and _matches_any(n.get("name") or n.get("value"), [target]):
-                    cr = ad.click(n["ref_id"], headed=True)
-                    if cr.get("ok"):
-                        return True
+            for surf in ("menu", None):
+                snap = ad.snapshot(window_id, interactive=True, surface=surf, timeout_ms=1500)
+                for n in flatten_snapshot_nodes(snap):
+                    if n.get("role") in ("listitem", "menuitem", "option") and _matches_any(n.get("name") or n.get("value"), [target]):
+                        cr = ad.click(n["ref_id"], headed=True)
+                        if cr.get("ok"):
+                            return True
     return False
 
 
@@ -227,7 +230,8 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
 
         # Open Print dialog via PDF toolbar Print button (headless) or Ctrl+P fallback
         triggered = False
-        while time.monotonic() < deadline:
+        trigger_deadline = time.monotonic() + min(12.0, timeout)
+        while time.monotonic() < trigger_deadline:
             btn = ad.find_first(wid, native_id="print")
             if btn and btn.get("ref_id"):
                 res = ad.click(btn["ref_id"])
@@ -244,7 +248,8 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
         # Wait for Print dialog's "Print" button (not toolbar nid="print")
         nodes = []
         print_btn = None
-        while time.monotonic() < deadline:
+        dialog_deadline = time.monotonic() + min(15.0, timeout)
+        while time.monotonic() < dialog_deadline:
             snap = ad.snapshot(wid, interactive=True)
             nodes = flatten_snapshot_nodes(snap)
             print_btn = next(
@@ -517,9 +522,29 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
         if not click_res.get("ok"):
             err_msg = ((click_res.get("error") or {}).get("message")) or "Unknown click error"
             raise RuntimeError(f"Failed to click Print button: {err_msg}")
+
+        # Verify Print dialog actually submitted/closed; if still open, click headed + press Enter once
+        time.sleep(0.35)
+        verify_snap = ad.snapshot(wid, interactive=True, timeout_ms=1500)
+        still_open = next(
+            (
+                n for n in flatten_snapshot_nodes(verify_snap)
+                if n.get("role") == "button"
+                and (n.get("name") or "").strip().lower() == "print"
+                and _nid(n) != "print"
+            ),
+            None,
+        )
+        if still_open:
+            ad.focus_window(wid)
+            retry_res = ad.click(still_open["ref_id"], headed=True)
+            if not retry_res.get("ok"):
+                ad.press(wid, "return", headed=True)
+            time.sleep(0.4)
+
         if on_step:
             on_step("print_clicked", f"Clicked Print for {fresh_printer_val}")
-        time.sleep(0.6)
+        time.sleep(0.3)
         return {"ok": True, "reader": "edge-agent-desktop", "printer": fresh_printer_val}
     finally:
         try:
