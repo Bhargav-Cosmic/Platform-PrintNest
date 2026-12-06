@@ -147,23 +147,27 @@ def _matches_any(text, keywords):
     return any(k.lower() in low for k in keywords if k)
 
 
-def _select_combo_with_retry(ad: AgentDesktopClient, ref, targets):
+def _select_combo_with_retry(ad: AgentDesktopClient, ref, targets, window_id=None):
     for target in targets:
         if not target:
             continue
-        # Try headless first, then headed (for Chromium WebUI <select> popups), then expand+select
-        for args in (
-            dict(headed=False),
-            dict(headed=True),
-        ):
-            res = ad.select(ref, target, **args)
+        # Try headless select, then headed select, then expand+select, then expand+snapshot+click
+        for headed in (False, True):
+            res = ad.select(ref, target, headed=headed)
             if res.get("ok"):
                 return True
-            ad.expand(ref, headed=True)
-            time.sleep(0.15)
-            res2 = ad.select(ref, target, headed=True)
-            if res2.get("ok"):
-                return True
+        ad.expand(ref, headed=True)
+        time.sleep(0.15)
+        res2 = ad.select(ref, target, headed=True)
+        if res2.get("ok"):
+            return True
+        if window_id:
+            snap = ad.snapshot(window_id, interactive=True)
+            for n in flatten_snapshot_nodes(snap):
+                if n.get("role") in ("listitem", "menuitem", "option") and _matches_any(n.get("name") or n.get("value"), [target]):
+                    cr = ad.click(n["ref_id"], headed=True)
+                    if cr.get("ok"):
+                        return True
     return False
 
 
@@ -278,10 +282,10 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
             raise RuntimeError("Could not locate Printer selector in Edge Print dialog.")
 
         if settings.printer_name and not _matches_any(printer_node.get("value"), [settings.printer_name]):
-            ok = _select_combo_with_retry(ad, printer_node["ref_id"], [settings.printer_name])
+            ok = _select_combo_with_retry(ad, printer_node["ref_id"], [settings.printer_name], window_id=wid)
             if not ok:
                 # Check "See more..." modal
-                if _select_combo_with_retry(ad, printer_node["ref_id"], ["See more..."]):
+                if _select_combo_with_retry(ad, printer_node["ref_id"], ["See more..."], window_id=wid):
                     time.sleep(0.35)
                     modal_snap = ad.snapshot(wid, interactive=True)
                     modal_nodes = flatten_snapshot_nodes(modal_snap)
@@ -295,8 +299,21 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
                     )
                     if match_item:
                         ad.click(match_item["ref_id"], headed=True)
-                        time.sleep(0.2)
-            current_val = ad.get_value(printer_node["ref_id"])
+                        time.sleep(0.25)
+            # Re-snapshot after Printer change so all refs & values are fresh
+            snap = ad.snapshot(wid, interactive=True)
+            nodes = flatten_snapshot_nodes(snap)
+            printer_node = next(
+                (
+                    n for n in nodes
+                    if n.get("role") == "combobox"
+                    and (_nid(n) == "input-39" or _matches_any(n.get("value"), [settings.printer_name]))
+                ),
+                printer_node,
+            )
+            current_val = (printer_node.get("value") or "") if printer_node else ""
+            if not _matches_any(current_val, [settings.printer_name]):
+                current_val = ad.get_value(printer_node["ref_id"])
             if not _matches_any(current_val, [settings.printer_name]):
                 raise RuntimeError(
                     f"Failed to select printer '{settings.printer_name}' in Edge Print dialog (visible: '{current_val}')."
@@ -460,18 +477,50 @@ def print_edge_with_agent_desktop(file_path, exe_path, settings, timeout=35.0, o
                 if duplex_chk:
                     ad._run(["check", duplex_chk["ref_id"]], timeout=5.0)
 
-        verified_printer = ad.get_value(printer_node["ref_id"]) or settings.printer_name
-        if on_step:
-            on_step("settings_applied", f"Verified UI settings for {verified_printer} ({settings.color}, {settings.copies}x, {settings.orientation}, {settings.sides})")
+        # 12. Always take a fresh snapshot right before clicking Print to avoid STALE_REF
+        fresh_print_btn = None
+        fresh_printer_val = settings.printer_name
+        btn_deadline = time.monotonic() + 4.0
+        while time.monotonic() < btn_deadline:
+            fresh_snap = ad.snapshot(wid, interactive=True)
+            fresh_nodes = flatten_snapshot_nodes(fresh_snap)
+            p_node = next(
+                (n for n in fresh_nodes if n.get("role") == "combobox" and _nid(n) == "input-39"),
+                None,
+            )
+            if p_node and p_node.get("value"):
+                fresh_printer_val = p_node.get("value")
+            cand = next(
+                (
+                    n for n in fresh_nodes
+                    if n.get("role") == "button"
+                    and (n.get("name") or "").strip().lower() == "print"
+                    and _nid(n) != "print"
+                ),
+                None,
+            )
+            if cand and "disabled" not in [str(s).lower() for s in (cand.get("states") or [])]:
+                fresh_print_btn = cand
+                break
+            time.sleep(0.15)
 
-        # 12. Click Print
-        click_res = ad.click(print_btn["ref_id"])
-        if not click_res.get("ok"):
-            ad.click(print_btn["ref_id"], headed=True)
+        if not fresh_print_btn:
+            raise RuntimeError("Print button was not ready/enabled in Edge Print dialog.")
+
         if on_step:
-            on_step("print_clicked", f"Clicked Print for {verified_printer}")
-        time.sleep(0.5)
-        return {"ok": True, "reader": "edge-agent-desktop", "printer": verified_printer}
+            on_step("settings_applied", f"Verified UI settings for {fresh_printer_val} ({settings.color}, {settings.copies}x, {settings.orientation}, {settings.sides})")
+
+        click_res = ad.click(fresh_print_btn["ref_id"])
+        if not click_res.get("ok"):
+            ad.focus_window(wid)
+            click_res = ad.click(fresh_print_btn["ref_id"], headed=True)
+        if not click_res.get("ok"):
+            err_msg = ((click_res.get("error") or {}).get("message")) or "Unknown click error"
+            raise RuntimeError(f"Failed to click Print button: {err_msg}")
+        if on_step:
+            on_step("print_clicked", f"Clicked Print for {fresh_printer_val}")
+        time.sleep(0.6)
+        return {"ok": True, "reader": "edge-agent-desktop", "printer": fresh_printer_val}
     finally:
         try:
             proc.terminate()
