@@ -181,6 +181,59 @@ export function createPaymentsRouter(paymentService) {
     }
   });
 
+  router.get('/admin/webhook-status', ...adminMiddleware, async (req, res) => {
+    try {
+      const shopId = resolveShopId(req);
+      const state = await paymentService.getAdminPaymentState(shopId, { baseUrl: getBaseUrl(req) });
+      const activeMode = state.config?.active_mode === 'live' ? 'live' : 'test';
+      const modeState = state.config?.[activeMode] || {};
+      const webhookUrl = state.webhook_url || `${getBaseUrl(req)}/api/webhooks/razorpay/${shopId}`;
+      const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(webhookUrl);
+      return res.json({
+        success: true,
+        data: {
+          shop_id: shopId,
+          active_mode: activeMode,
+          webhook_url: webhookUrl,
+          is_public_https: /^https:\/\//i.test(webhookUrl) && !isLocalhost,
+          is_localhost: isLocalhost,
+          webhook_secret_configured: Boolean(modeState.has_webhook_secret || modeState.webhook_secret_set),
+          gateway_connected: modeState.connection_status === 'connected',
+          connection_status: modeState.connection_status || 'not_configured',
+          last_verified_at: modeState.last_tested_at || null
+        }
+      });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.post('/admin/test-webhook-check', ...adminMiddleware, async (req, res) => {
+    try {
+      const shopId = resolveShopId(req);
+      const state = await paymentService.getAdminPaymentState(shopId, { baseUrl: getBaseUrl(req) });
+      const activeMode = state.config?.active_mode === 'live' ? 'live' : 'test';
+      const modeState = state.config?.[activeMode] || {};
+      const webhookUrl = state.webhook_url || `${getBaseUrl(req)}/api/webhooks/razorpay/${shopId}`;
+      const checks = {
+        keys_connected: modeState.connection_status === 'connected',
+        webhook_secret_saved: Boolean(modeState.has_webhook_secret || modeState.webhook_secret_set),
+        https_reachable_url: /^https:\/\//i.test(webhookUrl) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(webhookUrl)
+      };
+      return res.json({
+        success: true,
+        data: {
+          ready: checks.keys_connected && checks.webhook_secret_saved && checks.https_reachable_url,
+          checks,
+          webhook_url: webhookUrl,
+          active_mode: activeMode
+        }
+      });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
   return router;
 }
 

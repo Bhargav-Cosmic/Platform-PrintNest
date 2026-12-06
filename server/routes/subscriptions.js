@@ -7,7 +7,16 @@ import {
   subscriptionService
 } from '../services/subscriptions/index.js';
 import { ensureSubscription } from '../services/subscriptions/orderQuota.js';
-import { createSubscriptionBillingService } from '../services/subscriptions/subscriptionBillingService.js';
+import {
+  createSubscriptionBillingService,
+  resolvePlatformRazorpayEnv
+} from '../services/subscriptions/subscriptionBillingService.js';
+import {
+  FEATURE_CATALOG,
+  comparePlanChanges,
+  createSubscriptionEntitlementService,
+  resolvePlanFeatureMap
+} from '../services/subscriptions/subscriptionEntitlementService.js';
 import { isSubscriptionSchemaMissing, subscriptionUnavailableDetails } from '../services/subscriptions/errors.js';
 
 function requireShopSession(req, res, next) {
@@ -36,6 +45,7 @@ export function createSubscriptionsRouter(
   billingService = null
 ) {
   const router = express.Router();
+  const entitlementService = createSubscriptionEntitlementService({ service });
   let resolvedBillingService = billingService;
 
   function getBillingService() {
@@ -65,7 +75,16 @@ export function createSubscriptionsRouter(
 
   router.get('/plans', requireShopSession, async (_req, res) => {
     try {
-      return res.json({ success: true, data: await service.listPlans() });
+      const plans = await service.listPlans();
+      return res.json({
+        success: true,
+        data: plans.map(plan => ({
+          ...plan,
+          priceYearly: typeof plan.priceYearly === 'number' && plan.priceYearly > 0 ? plan.priceYearly : Math.round((plan.priceMonthly || 0) * 10),
+          featureEntitlements: resolvePlanFeatureMap(plan)
+        })),
+        featuresCatalog: FEATURE_CATALOG
+      });
     } catch (error) {
       return subscriptionErrorResponse(res, error, 'Unable to load subscription plans.');
     }
@@ -79,16 +98,61 @@ export function createSubscriptionsRouter(
         return res.status(404).json({ success: false, message: 'Shop not found.' });
       }
       const plan = await service.getPlan(subscription.planName);
+      const entitlements = await entitlementService.getShopEntitlements(shopId);
+      const rzEnv = resolvePlatformRazorpayEnv();
       return res.json({
         success: true,
         data: {
           subscription,
           plan,
-          eligible: eligibleStatus(subscription.status)
+          entitlements,
+          eligible: eligibleStatus(subscription.status),
+          razorpayConfigured: rzEnv.missing.length === 0,
+          razorpayMode: rzEnv.mode
         }
       });
     } catch (error) {
       return subscriptionErrorResponse(res, error, 'Unable to load subscription status.');
+    }
+  });
+
+  router.get('/entitlements', requireShopSession, async (req, res) => {
+    try {
+      const shopId = req.shopMembership?.shop_id || req.query.shop_id || 'shop_smart_print';
+      await getOrProvisionSubscription(shopId);
+      const entitlements = await entitlementService.getShopEntitlements(shopId);
+      return res.json({ success: true, data: entitlements });
+    } catch (error) {
+      return subscriptionErrorResponse(res, error, 'Unable to load shop entitlements.');
+    }
+  });
+
+  router.post('/preview-change', requireShopSession, async (req, res) => {
+    try {
+      const shopId = req.shopMembership?.shop_id || req.body?.shop_id || 'shop_smart_print';
+      const subscription = await getOrProvisionSubscription(shopId);
+      if (!subscription) {
+        return res.status(404).json({ success: false, message: 'Shop not found.' });
+      }
+      const targetPlanName = String(req.body?.plan_name || req.body?.planName || '').trim();
+      const [currentPlan, targetPlan] = await Promise.all([
+        service.getPlan(subscription.planName),
+        service.getPlan(targetPlanName)
+      ]);
+      if (!targetPlan) {
+        return res.status(404).json({ success: false, message: 'Target subscription plan not found.' });
+      }
+      const diff = comparePlanChanges(currentPlan, targetPlan);
+      return res.json({
+        success: true,
+        data: {
+          currentPlan: currentPlan?.name || subscription.planName,
+          targetPlan: targetPlan.name,
+          ...diff
+        }
+      });
+    } catch (error) {
+      return subscriptionErrorResponse(res, error, 'Unable to preview plan change.');
     }
   });
 
@@ -99,15 +163,37 @@ export function createSubscriptionsRouter(
       if (!subscription) {
         return res.status(404).json({ success: false, message: 'Shop not found.' });
       }
+      const planName = req.body?.plan_name || req.body?.planName;
+      const billingCycle = String(req.body?.billing_cycle || req.body?.billingCycle || 'monthly').toLowerCase() === 'yearly' ? 'yearly' : 'monthly';
+      const targetPlan = await service.getPlan(planName);
+      if (targetPlan && Number(targetPlan.priceMonthly) === 0 && Number(targetPlan.priceYearly || 0) === 0) {
+        await service.assignPlatformPlan({
+          shopId,
+          planName: targetPlan.name,
+          status: 'ACTIVE',
+          reason: 'Shop owner switched to Free plan',
+          actorId: shopId
+        });
+        const entitlements = await entitlementService.refreshShopEntitlements(shopId);
+        return res.status(200).json({
+          success: true,
+          data: {
+            status: 'activated',
+            freePlan: true,
+            entitlements
+          }
+        });
+      }
       const result = await getBillingService().createCheckoutOrder({
         shopId,
-        planName: req.body?.plan_name || req.body?.planName
+        planName,
+        billingCycle
       });
       return res.status(201).json({
         success: true,
         data: {
           ...result,
-          keyId: String(process.env.PLATFORM_RAZORPAY_KEY_ID || '').trim()
+          keyId: resolvePlatformRazorpayEnv().keyId
         }
       });
     } catch (error) {
@@ -125,15 +211,53 @@ export function createSubscriptionsRouter(
         razorpay_signature: req.body?.razorpay_signature
       });
       const subscription = await service.getSubscription(shopId);
+      const entitlements = await entitlementService.refreshShopEntitlements(shopId);
       return res.json({
         success: true,
         data: {
           ...result,
-          subscription
+          subscription,
+          entitlements
         }
       });
     } catch (error) {
       return subscriptionErrorResponse(res, error, 'Unable to verify subscription payment.');
+    }
+  });
+
+  router.post('/cancel', requireShopSession, async (req, res) => {
+    try {
+      const shopId = req.shopMembership?.shop_id || req.body?.shop_id || 'shop_smart_print';
+      const subscription = await getOrProvisionSubscription(shopId);
+      if (!subscription) {
+        return res.status(404).json({ success: false, message: 'Shop not found.' });
+      }
+      const reason = String(req.body?.reason || 'Cancelled by shop owner').trim();
+      const updated = await service.assignPlatformPlan({
+        shopId,
+        planName: subscription.planName,
+        status: 'CANCELLED',
+        reason: reason.length >= 8 ? reason : 'Cancelled by shop owner',
+        actorId: shopId
+      });
+      await shops.update(shopId, { subscription_status: 'cancelled', updated_at: new Date().toISOString() }).catch(() => {});
+      const entitlements = await entitlementService.refreshShopEntitlements(shopId);
+      return res.json({ success: true, data: { subscription: updated, entitlements } });
+    } catch (error) {
+      return subscriptionErrorResponse(res, error, 'Unable to cancel subscription.');
+    }
+  });
+
+  router.get('/payments', requireShopSession, async (req, res) => {
+    try {
+      const shopId = req.shopMembership?.shop_id || req.query.shop_id || 'shop_smart_print';
+      const state = typeof subscriptionRepository.readLocalState === 'function'
+        ? await subscriptionRepository.readLocalState().catch(() => null)
+        : null;
+      const payments = (state?.subscriptionPayments || []).filter(p => p.shopId === shopId);
+      return res.json({ success: true, data: payments });
+    } catch (error) {
+      return subscriptionErrorResponse(res, error, 'Unable to load subscription payment history.');
     }
   });
 

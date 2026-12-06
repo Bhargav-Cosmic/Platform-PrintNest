@@ -93,6 +93,9 @@ export default function UploadPage() {
   }, []);
 
   const activeShop = shop?.slug === (shopSlug || 'smart-printing') ? shop : null;
+  const isShopOffline = Boolean(
+    activeShop && activeShop.availability && !activeShop.availability.available && !activeShop.availability.accepting_orders
+  );
   const cleanWhatsapp = String(activeShop?.whatsapp_number || '').replace(/[^0-9]/g, '');
   const formattedWaPhone = cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp;
   const whatsappUrl = formattedWaPhone
@@ -303,6 +306,23 @@ export default function UploadPage() {
 
   return (
     <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen text-slate-800">
+      {isShopOffline && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4">
+            <h3 className="text-lg font-black text-slate-900">Shop is Offline</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {activeShop?.availability?.reason || 'Shop is currently offline. Please try to come back again.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}`)}
+              className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800"
+            >
+              Back to Shop Home
+            </button>
+          </div>
+        </div>
+      )}
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 

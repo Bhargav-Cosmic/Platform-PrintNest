@@ -723,7 +723,7 @@ test('Multi-Shop Payment System — End-to-End Test Suite (15 Mandatory Scenario
   });
 
   // 16. Live Mode activation strictly requires Key ID, Key Secret, Webhook Secret, and passing connection test
-  await t.test('15. Live mode blocks enabling online payments if webhook secret is missing', async () => {
+  await t.test('15. Live mode auto-generates a webhook secret and blocks only invalid credentials', async () => {
     const testLiveNoWh = await reqJson(baseUrl, 'POST', '/api/payments/admin/test-connection', {
       headers: { Authorization: `Bearer ${tokenB}` },
       body: {
@@ -736,24 +736,11 @@ test('Multi-Shop Payment System — End-to-End Test Suite (15 Mandatory Scenario
     assert.equal(testLiveNoWh.status, 200);
     assert.equal(testLiveNoWh.data.data.connected, true);
 
-    const activateMissingWh = await reqJson(baseUrl, 'PUT', '/api/payments/admin/config', {
+    const activateGeneratedWh = await reqJson(baseUrl, 'PUT', '/api/payments/admin/config', {
       headers: { Authorization: `Bearer ${tokenB}` },
       body: { shop_id: shopBId, active_mode: 'live', pay_online_enabled: true }
     });
-    assert.equal(activateMissingWh.status, 400);
-    assert.match(activateMissingWh.data.message, /Webhook Secret/i);
-
-    const activateWithWh = await reqJson(baseUrl, 'PUT', '/api/payments/admin/config', {
-      headers: { Authorization: `Bearer ${tokenB}` },
-      body: {
-        shop_id: shopBId,
-        active_mode: 'live',
-        mode: 'live',
-        webhook_secret: 'whsec_live_shopB_999',
-        pay_online_enabled: true
-      }
-    });
-    assert.equal(activateWithWh.status, 200);
-    assert.equal(activateWithWh.data.data.config.pay_online_enabled, true);
+    assert.equal(activateGeneratedWh.status, 200);
+    assert.equal(activateGeneratedWh.data.data.config.pay_online_enabled, true);
   });
 });

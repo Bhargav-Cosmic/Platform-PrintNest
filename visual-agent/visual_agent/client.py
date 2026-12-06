@@ -42,14 +42,24 @@ def save_state(data, path=None):
     return target
 
 
+def _normalize_server_url(server_url):
+    base = str(server_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if "://" not in base:
+        scheme = "http" if base.startswith(("localhost", "127.0.0.1")) else "https"
+        base = f"{scheme}://{base}"
+    return base
+
+
 def pair_visual_agent(server_url, pairing_code, state_path=None):
     import requests
 
-    base = server_url.rstrip("/")
+    base = _normalize_server_url(server_url)
     resp = requests.post(
         f"{base}/api/agent/visual/pair",
         json={"code": str(pairing_code).strip()},
-        timeout=15,
+        timeout=20,
     )
     payload = resp.json()
     if not resp.ok or not payload.get("success"):
@@ -93,13 +103,14 @@ def _download_job_file(url, dest_dir, filename, expected_sha256=None):
 
 
 class VisualAgentRunner:
-    def __init__(self, server_url, token, shop_id="", state_path=None):
+    def __init__(self, server_url, token, shop_id="", state_path=None, on_status_change=None):
         import socketio
 
-        self.server_url = server_url.rstrip("/")
+        self.server_url = _normalize_server_url(server_url)
         self.token = token
         self.shop_id = shop_id
         self.state_path = state_path
+        self.on_status_change = on_status_change
         self.default_printer = ""
         self.selected_printers = []
         self.device_configs = {}
@@ -115,10 +126,27 @@ class VisualAgentRunner:
         self.sio = socketio.Client(reconnection=True, reconnection_delay=3, reconnection_delay_max=30)
         self._register_handlers()
 
+    def _notify_status(self, message):
+        if callable(self.on_status_change):
+            try:
+                self.on_status_change(message)
+            except Exception:
+                pass
+
     def _register_handlers(self):
         @self.sio.on("connect")
         def on_connect():
+            self._notify_status("Connected to server — authenticating Method B agent...")
             self.sio.emit("visual_agent:register", self._build_status_payload())
+
+        @self.sio.on("connect_error")
+        def on_connect_error(err):
+            self._notify_status(f"Connection error: {err}")
+
+        @self.sio.on("disconnect")
+        def on_disconnect():
+            if not self._stop.is_set():
+                self._notify_status("Disconnected from server — reconnecting...")
 
         @self.sio.on("visual_agent:authenticated")
         def on_auth(data):
@@ -127,6 +155,8 @@ class VisualAgentRunner:
             self.selected_printers = list(data.get("selected_printers") or self.selected_printers)
             self.device_configs = dict(data.get("device_configs") or self.device_configs)
             self.reader_preference = data.get("reader_preference") or self.reader_preference
+            shop_label = data.get("shop_name") or self.shop_id or "Shop"
+            self._notify_status(f"Online & Authenticated ({shop_label}) — listening for Method B jobs.")
             print(
                 f"[Method B] Authenticated for shop {data.get('shop_name')} "
                 f"(active={self.active}, selected={self.selected_printers}, default={self.default_printer or 'auto'})"
@@ -150,7 +180,9 @@ class VisualAgentRunner:
 
         @self.sio.on("visual_agent:error")
         def on_error(data):
-            print(f"[Method B] Server error: {data.get('message')}")
+            msg = data.get("message") or "Unknown server error"
+            self._notify_status(f"Server error: {msg}")
+            print(f"[Method B] Server error: {msg}")
 
         @self.sio.on("NEW_PRINT_JOB")
         def on_job(job):
@@ -310,6 +342,10 @@ class VisualAgentRunner:
                 sel = sorted({int(p) for p in (raw.get("selected_pages") or raw.get("selectedPages")) if int(p) > 0})
                 page_range = ",".join(str(p) for p in sel)
 
+        scaling_raw = str(raw.get("scaling") or job_cfg.get("scaling") or "fit").lower()
+        scale_pct = int(raw.get("scalePercent") or raw.get("scale_percent") or job_cfg.get("scale_percent") or 100)
+        margins_raw = str(raw.get("margins") or job_cfg.get("margins") or "default").lower()
+
         return PrintJobSettings(
             printer_name=printer_name,
             copies=copies,
@@ -319,6 +355,9 @@ class VisualAgentRunner:
             paper_size=paper_size,
             page_range=page_range,
             pages_per_sheet=pages_per_sheet,
+            scaling="actual" if scaling_raw in ("actual", "actual_size", "none") else ("custom" if scaling_raw == "custom" else "fit"),
+            scale_percent=max(10, min(400, scale_pct)),
+            margins=margins_raw if margins_raw in ("default", "none", "minimum") else "default",
         )
 
     def _handle_job(self, job):
@@ -384,7 +423,8 @@ class VisualAgentRunner:
             self._release_printer(acquired_printer)
 
     def run_forever(self):
-        self.sio.connect(self.server_url, transports=["websocket", "polling"])
+        self._notify_status(f"Connecting to {self.server_url}...")
+        self.sio.connect(self.server_url, transports=["polling", "websocket"], wait_timeout=20)
         try:
             while not self._stop.is_set():
                 time.sleep(15)

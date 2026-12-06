@@ -116,6 +116,18 @@ test('Scheduler only assigns selected shop queues, avoids busy queues, and suppo
   assert.equal(selectPrinterForJob(job, printers, ['Shop A 1']).printer, null);
 });
 
+test('Xerox jobs wait instead of silently using a selected general printer', () => {
+  const generalPrinter = { ...capPrinter, name: 'Epson L3150', device_type: 'printer' };
+  const result = selectPrinterForJob(
+    { print_config: { print_type: 'xerox', color_mode: 'bw', sides: 'single', paper_size: 'A4' } },
+    [generalPrinter],
+    ['Epson L3150']
+  );
+  assert.equal(result.printer, null);
+  assert.equal(result.waiting, true);
+  assert.match(result.reason, /No selected Xerox machine configured/);
+});
+
 test('Durable queue recovers interrupted submission as uncertain, blocks duplicate and requires explicit retry confirmation', () => {
   const queuePath = path.join(tmp, 'queue.json');
   const queue = new DurableJobQueue({ storagePath: queuePath });

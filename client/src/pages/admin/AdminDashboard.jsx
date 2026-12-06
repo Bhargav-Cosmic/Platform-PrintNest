@@ -3,6 +3,7 @@ import { createSocket } from '../../utils/socket';
 import { QRCodeSVG } from 'qrcode.react';
 import PrinterAndAgentSetup from '../../components/PrinterAndAgentSetup';
 import MethodBVisualAgentSetup from '../../components/MethodBVisualAgentSetup';
+import SubscriptionBillingSettings from '../../components/SubscriptionBillingSettings';
 import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
 import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
 import ShopPricingEditor from '../../components/ShopPricingEditor';
@@ -100,6 +101,7 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [pairingCode, setPairingCode] = useState(null);
+  const [visualAgentConnected, setVisualAgentConnected] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [successToast, setSuccessToast] = useState('');
 
@@ -182,6 +184,7 @@ export default function AdminDashboard() {
       if (isManual) setRefreshing(true);
       const data = await apiRequest('/api/admin/overview', { headers: authHeaders });
       setOverview(data);
+      setVisualAgentConnected(Boolean(data?.shop?.settings?.visual_agent?.status?.connected));
       setOrders(data.recent_orders || []);
       
       try {
@@ -234,6 +237,23 @@ export default function AdminDashboard() {
 
     socket.on('SHOP_UPDATED', () => {
       fetchData();
+    });
+
+    socket.on('VISUAL_AGENT_STATUS_CHANGED', (nextVisualStatus) => {
+      setVisualAgentConnected(Boolean(nextVisualStatus?.connected));
+      setOverview(prev => prev ? {
+        ...prev,
+        shop: {
+          ...(prev.shop || {}),
+          settings: {
+            ...(prev.shop?.settings || {}),
+            visual_agent: {
+              ...(prev.shop?.settings?.visual_agent || {}),
+              status: nextVisualStatus
+            }
+          }
+        }
+      } : prev);
     });
 
     const handleIncomingOrder = (newOrder) => {
@@ -685,6 +705,9 @@ export default function AdminDashboard() {
     }
   };
 
+  const [ordersPage, setOrdersPage] = useState(1);
+  const ORDERS_PER_PAGE = 25;
+
   // Smart Filtered Orders
   const filteredOrders = useMemo(() => {
     let list = orders;
@@ -699,13 +722,16 @@ export default function AdminDashboard() {
         list = list.filter(o => o.status === 'ready');
       } else if (orderStatusFilter === 'completed') {
         list = list.filter(o => o.status === 'completed');
+      } else if (orderStatusFilter === 'expired') {
+        list = list.filter(o => o.status === 'expired');
       }
     }
 
     if (orderSearchQuery.trim()) {
-      const q = orderSearchQuery.toLowerCase();
+      const q = orderSearchQuery.toLowerCase().replace(/^#/, '');
       list = list.filter(o => 
         (o.id || '').toLowerCase().includes(q) ||
+        (o.order_number || '').toLowerCase().includes(q) ||
         (o.customer_name || '').toLowerCase().includes(q) ||
         (o.customer_phone || '').includes(q) ||
         (o.files?.[0]?.original_name || '').toLowerCase().includes(q) ||
@@ -715,11 +741,22 @@ export default function AdminDashboard() {
     return list;
   }, [orders, activeTab, orderStatusFilter, orderSearchQuery]);
 
+  useEffect(() => {
+    setOrdersPage(1);
+  }, [activeTab, orderStatusFilter, orderSearchQuery]);
+
+  const totalOrderPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PER_PAGE));
+  const paginatedOrders = useMemo(() => {
+    const start = (ordersPage - 1) * ORDERS_PER_PAGE;
+    return filteredOrders.slice(start, start + ORDERS_PER_PAGE);
+  }, [filteredOrders, ordersPage]);
+
   // Counts for Badges
   const needsPrintCount = orders.filter(o => o.status === 'queued' || o.status === 'printing').length;
   const cashDueCount = orders.filter(o => o.payment?.status === 'pay_at_counter' || o.payment?.status === 'pending').length;
   const readyCount = orders.filter(o => o.status === 'ready').length;
   const completedCount = orders.filter(o => o.status === 'completed').length;
+  const expiredCount = orders.filter(o => o.status === 'expired').length;
 
   const isTrialActive = shopInfo.subscription_status === 'trial' && (shopInfo.trial_days_left > 0);
   const isTrialExpired = shopInfo.trial_expired;
@@ -767,12 +804,15 @@ export default function AdminDashboard() {
   return (
     <div className="min-h-screen bg-[#f8fafc] flex flex-col md:flex-row text-slate-800">
       {/* TOAST NOTIFICATION */}
-      {successToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold animate-bounce">
-          <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-          <span>{successToast}</span>
-        </div>
-      )}
+      {successToast && (() => {
+        const isErrorToast = /fail|error|not available|not found|unable|invalid|expired/i.test(successToast);
+        return (
+          <div className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold ${isErrorToast ? 'bg-red-900 text-white' : 'bg-slate-900 text-white'}`}>
+            <span className={`w-2 h-2 rounded-full ${isErrorToast ? 'bg-red-400' : 'bg-emerald-400'}`}></span>
+            <span>{successToast}</span>
+          </div>
+        );
+      })()}
 
       {/* GLOBAL AGENT UPDATE AVAILABLE MODAL (ALL REGISTERED SHOPS) */}
       {showGlobalUpdateModal && (
@@ -1023,7 +1063,7 @@ export default function AdminDashboard() {
               >
                 <Zap className="w-4 h-4 shrink-0" />
                 <span>Method B · Automated UI</span>
-                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
+                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${(visualAgentConnected || shopInfo?.settings?.visual_agent?.status?.connected) ? 'bg-emerald-500 shadow-xs' : 'bg-red-500'}`}></span>
               </button>
 
               <button
@@ -1095,6 +1135,18 @@ export default function AdminDashboard() {
               >
                 <Settings className="w-4 h-4 shrink-0" />
                 <span>Shop Profile & Hours</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('subscription')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                  activeTab === 'subscription'
+                    ? 'bg-indigo-600 text-white font-bold shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Subscription &amp; Billing</span>
               </button>
             </div>
           </div>
@@ -1563,7 +1615,9 @@ export default function AdminDashboard() {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      {hw.detected_printers?.length ? `${hw.detected_printers.length} printer(s) detected (${hw.detected_printers[0].name})` : 'No physical printer reported yet.'}
+                      {hw.detected_printers?.length
+                        ? `${hw.detected_printers.length} printer(s) detected (${(hw.detected_printers.find(p => p.classification !== 'virtual') || hw.detected_printers[0]).name})`
+                        : 'No physical printer reported yet.'}
                     </p>
                   </div>
                 </div>
@@ -1769,6 +1823,19 @@ export default function AdminDashboard() {
                       <CheckCircle2 className="w-3 h-3" />
                       Completed ({completedCount})
                     </button>
+
+                    {expiredCount > 0 && (
+                      <button
+                        onClick={() => setOrderStatusFilter('expired')}
+                        className={`px-3 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                          orderStatusFilter === 'expired'
+                            ? 'bg-slate-700 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        Expired ({expiredCount})
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1784,7 +1851,7 @@ export default function AdminDashboard() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {filteredOrders.map((order) => (
+                  {paginatedOrders.map((order) => (
                     <OrderCard 
                       key={order.id}
                       order={order}
@@ -1793,6 +1860,32 @@ export default function AdminDashboard() {
                       onFileAction={handleOrderFileAction}
                     />
                   ))}
+                  {totalOrderPages > 1 && (
+                    <div className="flex items-center justify-between pt-3 px-2 text-xs text-slate-600">
+                      <span>
+                        Showing {(ordersPage - 1) * ORDERS_PER_PAGE + 1}–{Math.min(ordersPage * ORDERS_PER_PAGE, filteredOrders.length)} of {filteredOrders.length}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={ordersPage <= 1}
+                          onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-40"
+                        >
+                          Previous
+                        </button>
+                        <span className="font-bold">Page {ordersPage} / {totalOrderPages}</span>
+                        <button
+                          type="button"
+                          disabled={ordersPage >= totalOrderPages}
+                          onClick={() => setOrdersPage((p) => Math.min(totalOrderPages, p + 1))}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-40"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2603,6 +2696,14 @@ export default function AdminDashboard() {
             </div>
           )}
 
+          {activeTab === 'subscription' && (
+            <SubscriptionBillingSettings
+              shopId={currentShopId}
+              authHeaders={authHeaders}
+              onSubscriptionChanged={() => fetchData()}
+            />
+          )}
+
           {activeTab === 'diagnostics' && (
             <div className="max-w-5xl">
               <DiagnosticsAndConsole
@@ -3356,7 +3457,10 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
             </div>
             <div className="text-[11px] text-slate-500 truncate">
               {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'} 
-              {(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets) ? ` • ${order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets} physical sheets` : ''}
+              {(() => {
+                const sheets = Number(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 0);
+                return sheets ? ` • ${sheets} physical ${sheets === 1 ? 'sheet' : 'sheets'}` : '';
+              })()}
             </div>
           </div>
         </div>

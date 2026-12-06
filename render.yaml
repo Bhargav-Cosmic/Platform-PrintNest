@@ -12,8 +12,10 @@ services:
         value: supabase
       - key: SUPABASE_URL
         value: https://deeaqtsyxvdwqxdojtkh.supabase.co
-      - key: SUPABASE_PUBLISHABLE_KEY
-        value: sb_publishable_-Okm5Cg81bEXsV0A0dGjcQ_bOc2iP0B
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
       - key: SUPABASE_STORAGE_BUCKET
         value: printnest-print-files
       - key: PRINT_FILE_RETENTION_MINUTES

@@ -342,12 +342,12 @@ test('Test 10: Mode switcher validates configuration and throws clean errors if 
     // PostgreSQL adapters should throw descriptive configuration error
     assert.throws(
       () => new PostgresOrderRepository(),
-      /DATABASE_MODE='postgres' requires a valid DATABASE_URL/
+      /DATABASE_MODE='postgres' requires a configured PostgreSQL pool or privileged Supabase service client/
     );
 
     assert.throws(
       () => new PostgresShopRepository(),
-      /DATABASE_MODE='postgres' requires a valid DATABASE_URL/
+      /DATABASE_MODE='postgres' requires a configured PostgreSQL pool or privileged Supabase service client/
     );
 
     // Supabase storage should throw descriptive configuration error

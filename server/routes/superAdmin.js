@@ -5,8 +5,13 @@ import { store } from '../data/store.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { paymentRepository, sanitizePaymentConfigForAdmin } from '../services/payments/paymentRepository.js';
 import { shopRepository } from '../repositories/index.js';
-import { subscriptionService } from '../services/subscriptions/index.js';
+import { subscriptionRepository, subscriptionService } from '../services/subscriptions/index.js';
 import { ensureSubscription } from '../services/subscriptions/orderQuota.js';
+import {
+  FEATURE_CATALOG,
+  resolvePlanFeatureMap,
+  subscriptionEntitlementService
+} from '../services/subscriptions/subscriptionEntitlementService.js';
 import { createSubscriptionSchemaError, isSubscriptionSchemaMissing, subscriptionUnavailableDetails } from '../services/subscriptions/errors.js';
 import {
   requirePlatformAdmin,
@@ -564,6 +569,207 @@ router.get('/payments/overview', async (req, res) => {
       audit_logs: allAudits
     }
   });
+});
+
+/**
+ * Super Admin Subscription & Entitlements Overview
+ * GET /api/super-admin/subscriptions/overview
+ */
+router.get('/subscriptions/overview', async (_req, res) => {
+  try {
+    const shops = store.getAllShops();
+    const { subscriptions, plans } = await loadPlatformSubscriptionOverview(shops, subscriptionService);
+    const planByName = new Map(plans.map(p => [p.name, p]));
+    const localState = typeof subscriptionRepository.readLocalState === 'function'
+      ? await subscriptionRepository.readLocalState().catch(() => null)
+      : null;
+
+    let activeCount = 0;
+    let freeCount = 0;
+    let trialCount = 0;
+    let expiredCount = 0;
+    let cancelledCount = 0;
+    let mrrInr = 0;
+    let yearlyRevenueInr = 0;
+    const upcomingRenewals = [];
+
+    const shopRows = shops.map((shop, idx) => {
+      const sub = subscriptions[idx];
+      const plan = planByName.get(sub?.planName) || null;
+      const status = String(sub?.status || 'EXPIRED').toUpperCase();
+      if (status === 'ACTIVE') {
+        activeCount += 1;
+        if (plan?.priceMonthly === 0) freeCount += 1;
+        else {
+          mrrInr += Number(plan?.priceMonthly || 0);
+          yearlyRevenueInr += Number(plan?.priceYearly || (plan?.priceMonthly || 0) * 10);
+        }
+      } else if (status === 'TRIALING') {
+        trialCount += 1;
+      } else if (status === 'CANCELLED') {
+        cancelledCount += 1;
+      } else {
+        expiredCount += 1;
+      }
+      if (sub?.periodEndsAt && status === 'ACTIVE') {
+        const daysLeft = Math.ceil((new Date(sub.periodEndsAt).getTime() - Date.now()) / 86400000);
+        if (daysLeft >= 0 && daysLeft <= 7) {
+          upcomingRenewals.push({ shop_id: shop.id, shop_name: shop.name, plan_name: sub.planName, period_ends_at: sub.periodEndsAt, days_left: daysLeft });
+        }
+      }
+      return {
+        shop_id: shop.id,
+        shop_name: shop.name,
+        slug: shop.slug,
+        plan_name: sub?.planName || shop.subscription_plan || 'Starter',
+        status,
+        billing_cycle: sub?.billingCycle || 'monthly',
+        trial_ends_at: sub?.trialEndsAt || null,
+        period_ends_at: sub?.periodEndsAt || null
+      };
+    });
+
+    const payments = localState?.subscriptionPayments || [];
+    const failedPayments = payments.filter(p => p.status === 'failed').length;
+
+    return res.json({
+      success: true,
+      data: {
+        metrics: {
+          total_shops: shops.length,
+          active_subscriptions: activeCount,
+          free_plans: freeCount,
+          trial_subscriptions: trialCount,
+          expired_subscriptions: expiredCount,
+          cancelled_subscriptions: cancelledCount,
+          mrr_inr: mrrInr,
+          yearly_revenue_inr: yearlyRevenueInr,
+          failed_payments: failedPayments,
+          upcoming_renewals: upcomingRenewals.length
+        },
+        upcoming_renewals: upcomingRenewals,
+        plans: plans.map(p => ({
+          ...p,
+          priceYearly: typeof p.priceYearly === 'number' && p.priceYearly > 0 ? p.priceYearly : Math.round((p.priceMonthly || 0) * 10),
+          featureEntitlements: resolvePlanFeatureMap(p)
+        })),
+        features_catalog: FEATURE_CATALOG,
+        shop_subscriptions: shopRows,
+        payments: payments.slice(-50).reverse(),
+        events: (localState?.webhookEvents || []).slice(-50).reverse(),
+        audit_logs: (localState?.subscriptionAuditLogs || []).slice(-50).reverse()
+      }
+    });
+  } catch (error) {
+    if (isSubscriptionSchemaMissing(error)) return subscriptionUnavailableResponse(res, error);
+    return res.status(500).json({ success: false, message: error.message || 'Unable to load subscription overview.' });
+  }
+});
+
+/**
+ * Super Admin Create or Update Subscription Plan + Feature Matrix
+ * POST /api/super-admin/subscriptions/plans
+ */
+router.post('/subscriptions/plans', async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ success: false, message: 'Plan name is required.' });
+    const existing = await subscriptionService.getPlan(name).catch(() => null);
+    const base = existing || {
+      name,
+      priceMonthly: 0,
+      priceYearly: 0,
+      durationDays: 30,
+      trialDays: 3,
+      maxPrinters: 10,
+      maxOrders: 300,
+      maxPrintPages: null,
+      maxAgents: 2,
+      isActive: true,
+      capabilities: {}
+    };
+    const mergedFeatures = {
+      ...resolvePlanFeatureMap(base),
+      ...(req.body?.featureEntitlements && typeof req.body.featureEntitlements === 'object' ? req.body.featureEntitlements : {})
+    };
+    const nextPlan = {
+      ...base,
+      name,
+      description: req.body?.description ?? base.description ?? '',
+      priceMonthly: req.body?.priceMonthly !== undefined ? Number(req.body.priceMonthly) : base.priceMonthly,
+      priceYearly: req.body?.priceYearly !== undefined ? Number(req.body.priceYearly) : (base.priceYearly || 0),
+      currency: String(req.body?.currency || base.currency || 'INR'),
+      planType: String(req.body?.planType || base.planType || 'monthly'),
+      visibility: String(req.body?.visibility || base.visibility || 'public'),
+      trialDays: req.body?.trialDays !== undefined ? Number(req.body.trialDays) : base.trialDays,
+      maxOrders: req.body?.maxOrders !== undefined ? (req.body.maxOrders === '' || req.body.maxOrders === null ? null : Number(req.body.maxOrders)) : base.maxOrders,
+      maxPrintPages: req.body?.maxPrintPages !== undefined ? (req.body.maxPrintPages === '' || req.body.maxPrintPages === null ? null : Number(req.body.maxPrintPages)) : base.maxPrintPages,
+      maxPrinters: req.body?.maxPrinters !== undefined ? (req.body.maxPrinters === '' || req.body.maxPrinters === null ? null : Number(req.body.maxPrinters)) : base.maxPrinters,
+      maxAgents: req.body?.maxAgents !== undefined ? (req.body.maxAgents === '' || req.body.maxAgents === null ? null : Number(req.body.maxAgents)) : (base.maxAgents ?? 2),
+      isActive: req.body?.isActive !== undefined ? Boolean(req.body.isActive) : base.isActive,
+      capabilities: { ...(base.capabilities || {}), ...mergedFeatures },
+      featureEntitlements: mergedFeatures
+    };
+    const saved = await subscriptionRepository.upsertPlan(nextPlan);
+    return res.status(existing ? 200 : 201).json({ success: true, data: saved });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Unable to save subscription plan.' });
+  }
+});
+
+/**
+ * Super Admin Manage Individual Shop Subscription (assign/extend/suspend/reactivate)
+ * PATCH /api/super-admin/subscriptions/shops/:id
+ */
+router.patch('/subscriptions/shops/:id', async (req, res) => {
+  const { id } = req.params;
+  const shop = store.getShopById(id);
+  if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+
+  const reason = String(req.body?.reason || '').trim();
+  if (reason.length < 8) {
+    return res.status(400).json({ success: false, message: 'Provide an audit reason of at least 8 characters.' });
+  }
+  const action = String(req.body?.action || 'assign').toLowerCase();
+  try {
+    const currentSub = await ensureSubscription(shop, subscriptionService);
+    const targetPlan = String(req.body?.planName || req.body?.plan || currentSub.planName).trim();
+    const statusMap = {
+      suspend: 'SUSPENDED',
+      reactivate: 'ACTIVE',
+      cancel: 'CANCELLED',
+      expire: 'EXPIRED',
+      trial: 'TRIALING',
+      assign: String(req.body?.status || 'ACTIVE').toUpperCase()
+    };
+    const nextStatus = statusMap[action] || 'ACTIVE';
+    const addDays = Number(req.body?.addDays || 0);
+    const now = new Date();
+    const baseEnd = currentSub?.periodEndsAt && new Date(currentSub.periodEndsAt).getTime() > now.getTime()
+      ? new Date(currentSub.periodEndsAt)
+      : now;
+    const periodEndsAt = addDays > 0
+      ? new Date(baseEnd.getTime() + addDays * 86400000).toISOString()
+      : (nextStatus === 'ACTIVE' ? new Date(now.getTime() + 30 * 86400000).toISOString() : currentSub?.periodEndsAt || null);
+
+    const updated = await subscriptionService.assignPlatformPlan({
+      shopId: id,
+      planName: targetPlan,
+      status: nextStatus,
+      periodStartedAt: nextStatus === 'ACTIVE' ? (currentSub?.periodStartedAt || now.toISOString()) : currentSub?.periodStartedAt || null,
+      periodEndsAt,
+      reason,
+      actorId: req.superAdmin?.email || 'super-admin'
+    });
+    store.updateShop(id, {
+      subscription_plan: targetPlan,
+      subscription_status: nextStatus.toLowerCase()
+    });
+    const entitlements = await subscriptionEntitlementService.refreshShopEntitlements(id);
+    return res.json({ success: true, data: { subscription: updated, entitlements } });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Unable to update shop subscription.' });
+  }
 });
 
 export default router;

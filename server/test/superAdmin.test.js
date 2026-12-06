@@ -3,7 +3,65 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 import { activeSuperAdminSessions } from '../middleware/platformAdmin.js';
-import superAdminRoutes, { serializePlatformOrder, serializePlatformShop } from '../routes/superAdmin.js';
+import superAdminRoutes, {
+  isSubscriptionSchemaMissing,
+  loadPlatformSubscriptionOverview,
+  serializePlatformOrder,
+  serializePlatformShop
+} from '../routes/superAdmin.js';
+
+test('missing subscription tables are recognized without masking unrelated database errors', () => {
+  assert.equal(isSubscriptionSchemaMissing({
+    code: '42P01',
+    message: 'relation "shop_subscriptions" does not exist'
+  }), true);
+  assert.equal(isSubscriptionSchemaMissing({
+    code: 'PGRST205',
+    message: 'Could not find the table public.subscription_plans in the schema cache'
+  }), true);
+  assert.equal(isSubscriptionSchemaMissing({
+    code: '42P01',
+    message: 'relation "orders" does not exist'
+  }), false);
+  assert.equal(isSubscriptionSchemaMissing({
+    code: 'ECONNREFUSED',
+    message: 'database connection refused'
+  }), false);
+});
+
+test('platform overview reports missing subscription schema instead of showing legacy data as current', async () => {
+  const shops = [{ id: 'shop-trial', subscription_plan: 'Growth', subscription_status: 'trial', trial_days_left: 2 }];
+  const service = {
+    async getSubscription() {
+      const error = new Error('relation "shop_subscriptions" does not exist');
+      error.code = '42P01';
+      throw error;
+    },
+    async listPlans() {
+      return [];
+    }
+  };
+
+  await assert.rejects(
+    loadPlatformSubscriptionOverview(shops, service),
+    error => error.code === 'SUBSCRIPTION_SCHEMA_MISSING' && error.statusCode === 503
+  );
+});
+
+test('platform overview still returns real database failures instead of hiding them', async () => {
+  const service = {
+    async getSubscription() {
+      const error = new Error('database connection refused');
+      error.code = 'ECONNREFUSED';
+      throw error;
+    },
+    async listPlans() { return []; }
+  };
+  await assert.rejects(
+    loadPlatformSubscriptionOverview([{ id: 'shop-1' }], service, []),
+    error => error.code === 'ECONNREFUSED'
+  );
+});
 
 test('platform shop details omit the print-agent credential', () => {
   const shop = { id: 'shop-1', name: 'Print Shop', agent_token: 'private-token' };
@@ -77,10 +135,12 @@ test('platform admin login requires configured credentials and issues a scoped s
   const loginBody = await login.json();
   sessionToken = loginBody.data.token;
 
-  const overview = await fetch(`${baseUrl}/overview`, {
+  const paymentsOverview = await fetch(`${baseUrl}/payments/overview`, {
     headers: { Authorization: `Bearer ${sessionToken}` }
   });
-  assert.equal(overview.status, 200);
+  assert.equal(paymentsOverview.status, 200);
+  const paymentsOverviewBody = await paymentsOverview.json();
+  assert.equal(typeof paymentsOverviewBody.data.subscription_schema_ready, 'boolean');
 
   const logout = await fetch(`${baseUrl}/logout`, {
     method: 'POST',
@@ -88,7 +148,7 @@ test('platform admin login requires configured credentials and issues a scoped s
   });
   assert.equal(logout.status, 200);
 
-  const afterLogout = await fetch(`${baseUrl}/overview`, {
+  const afterLogout = await fetch(`${baseUrl}/payments/overview`, {
     headers: { Authorization: `Bearer ${sessionToken}` }
   });
   assert.equal(afterLogout.status, 401);

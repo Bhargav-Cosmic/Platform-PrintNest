@@ -7,8 +7,11 @@ import {
   ExternalLink, X, IndianRupee, Package, Edit3, CheckCircle2, AlertCircle
 } from 'lucide-react';
 
+import SuperAdminSubscriptionsTab from '../../components/SuperAdminSubscriptionsTab';
+
 export default function SuperAdmin() {
   const navigate = useNavigate();
+  const [superSection, setSuperSection] = useState('overview'); // 'overview' | 'subscriptions'
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [inspectShop, setInspectShop] = useState(null);
@@ -308,6 +311,29 @@ export default function SuperAdmin() {
           <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 font-medium">
             {data.subscription_schema_warning}
           </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setSuperSection('overview')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold border ${superSection === 'overview' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}
+          >
+            Platform Overview &amp; Shops
+          </button>
+          <button
+            type="button"
+            onClick={() => setSuperSection('subscriptions')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold border ${superSection === 'subscriptions' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-200'}`}
+          >
+            Subscriptions, Plans &amp; Entitlements
+          </button>
+        </div>
+
+        {superSection === 'subscriptions' && (
+          <SuperAdminSubscriptionsTab
+            authHeaders={{ 'x-super-admin-token': localStorage.getItem('super_admin_token') || '' }}
+          />
         )}
 
         {/* ─── Metric Cards (2-col on mobile, 4-col on desktop) ─── */}

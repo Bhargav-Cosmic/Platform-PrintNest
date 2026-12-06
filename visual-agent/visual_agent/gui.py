@@ -58,16 +58,27 @@ def run_gui():
 
     def start_runner(server_url, token, shop_id):
         if runner_ref["runner"] is not None:
-            return
-        runner = VisualAgentRunner(server_url, token, shop_id=shop_id)
+            try:
+                runner_ref["runner"]._stop.set()
+                if runner_ref["runner"].sio.connected:
+                    runner_ref["runner"].sio.disconnect()
+            except Exception:
+                pass
+            runner_ref["runner"] = None
+        runner = VisualAgentRunner(
+            server_url,
+            token,
+            shop_id=shop_id,
+            on_status_change=lambda msg: root.after(0, lambda m=msg: status_var.set(m)),
+        )
         runner_ref["runner"] = runner
 
         def _bg():
             try:
-                status_var.set("Connected & listening for Method B print jobs (keep PC unlocked).")
+                root.after(0, lambda: status_var.set(f"Connecting to {server_url}..."))
                 runner.run_forever()
             except Exception as exc:
-                status_var.set(f"Connection error: {exc}")
+                root.after(0, lambda e=exc: status_var.set(f"Connection error: {e}"))
                 runner_ref["runner"] = None
 
         threading.Thread(target=_bg, daemon=True).start()

@@ -262,6 +262,27 @@ export default function PrintSettingsPage() {
   const currentFile = files[activeDocument] || files[0];
   const currentSettings = currentFile?.settings || {};
   const activeShop = shop?.slug === (shopSlug || 'smart-printing') ? shop : null;
+  const deviceCapabilities = activeShop?.device_capabilities || { has_printer: true, has_xerox: true };
+  const hasXerox = deviceCapabilities.has_xerox !== false;
+  const hasPrinter = deviceCapabilities.has_printer !== false;
+  const isShopOffline = Boolean(activeShop && activeShop.availability && !activeShop.availability.available && !activeShop.availability.accepting_orders);
+
+  useEffect(() => {
+    if (!activeShop) return;
+    if (!hasXerox && hasPrinter) {
+      setFiles((prev) => prev.map((f) => (
+        f.settings?.printType === 'xerox'
+          ? normalizePrintDocument({ ...f, settings: { ...f.settings, printType: 'print', sides: 'single' } })
+          : f
+      )));
+    } else if (!hasPrinter && hasXerox) {
+      setFiles((prev) => prev.map((f) => (
+        f.settings?.printType !== 'xerox'
+          ? normalizePrintDocument({ ...f, settings: { ...f.settings, printType: 'xerox', color: 'bw', microXerox: 'normal' } })
+          : f
+      )));
+    }
+  }, [activeShop?.id, hasXerox, hasPrinter]);
   const totalFilePages = Number(currentFile?.pages || 1);
   const isXerox = currentSettings.printType === 'xerox';
   const isColor = currentSettings.color === 'color';
@@ -732,24 +753,31 @@ export default function PrintSettingsPage() {
                   id="opt-service-xerox"
                   indicator="check"
                   selected={isXerox}
-                  onClick={() => handleServiceChange(activeDocument, 'xerox')}
+                  disabled={!hasXerox}
+                  onClick={() => hasXerox && handleServiceChange(activeDocument, 'xerox')}
                 >
                   <span className="ps-opt-icon"><Zap className="w-4 h-4 text-amber-500" /></span>
                   <strong>Xerox</strong>
-                  <small>Black &amp; white</small>
+                  <small>{hasXerox ? 'Black & white' : 'Unavailable'}</small>
                 </OptionBtn>
 
                 <OptionBtn
                   id="opt-service-printer"
                   indicator="check"
                   selected={!isXerox}
-                  onClick={() => handleServiceChange(activeDocument, 'print')}
+                  disabled={!hasPrinter}
+                  onClick={() => hasPrinter && handleServiceChange(activeDocument, 'print')}
                 >
                   <span className="ps-opt-icon"><Printer className="w-4 h-4 text-blue-600" /></span>
                   <strong>Printer</strong>
-                  <small>Color or B&amp;W</small>
+                  <small>{hasPrinter ? 'Color or B&W' : 'Unavailable'}</small>
                 </OptionBtn>
               </div>
+              {isShopOffline && (
+                <div className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">
+                  Shop is currently offline. Please try to come back again.
+                </div>
+              )}
             </SettingsSection>
 
             {/* 2. COLOR MODE */}

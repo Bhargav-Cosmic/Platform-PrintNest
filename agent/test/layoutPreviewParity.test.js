@@ -9,6 +9,7 @@ import {
   SUPPORTED_NUP,
   computeSheetLayoutSpec,
   computeSlotContentPlacementPt,
+  getRecommendedDuplexSide,
   resolvePagesPerSheet,
 } from '../../client/src/utils/printLayoutGeometry.js';
 
@@ -27,6 +28,16 @@ test('Shared layout geometry resolves N-up uniformly for both Printer and Xerox 
   assert.equal(resolvePagesPerSheet({ printType: 'xerox', microXerox: 'normal', pagesPerSheet: 2 }), 2);
   assert.equal(resolvePagesPerSheet({ printType: 'xerox', microXerox: 'fourPerSheet', pagesPerSheet: 1 }), 4);
   assert.equal(resolvePagesPerSheet({ printType: 'print', pagesPerSheet: 8 }), 8);
+});
+
+test('Duplex binding follows orientation and pages per sheet', () => {
+  for (const pagesPerSheet of SUPPORTED_NUP) {
+    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), 'double_long');
+    assert.equal(
+      getRecommendedDuplexSide('landscape', pagesPerSheet),
+      pagesPerSheet === 1 ? 'double_long' : 'double_short'
+    );
+  }
 });
 
 test('1-page document in 2-up reserves 2 identically sized slots without stretching 1 page over whole sheet', () => {

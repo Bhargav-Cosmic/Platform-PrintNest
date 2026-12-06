@@ -1,0 +1,120 @@
+{
+  "version": "1.0.0",
+  "attribution": "Official Razorpay documentation references and image URLs belong to Razorpay Software Private Limited (https://razorpay.com/docs/). Instructional diagrams are original illustrations created for PrintNest.",
+  "officialDocs": [
+    {
+      "id": "api-keys",
+      "title": "Razorpay API Keys Documentation",
+      "url": "https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/"
+    },
+    {
+      "id": "webhooks",
+      "title": "Razorpay Dashboard Webhooks Documentation",
+      "url": "https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/"
+    },
+    {
+      "id": "validate-test",
+      "title": "Validate and Test Webhooks",
+      "url": "https://razorpay.com/docs/webhooks/validate-test/"
+    },
+    {
+      "id": "webhook-events",
+      "title": "Supported Payment Webhook Events",
+      "url": "https://razorpay.com/docs/webhooks/payments/"
+    }
+  ],
+  "assets": [
+    {
+      "filename": "step1-signup-illustration.svg",
+      "sourceType": "original_illustration",
+      "step": 1,
+      "label": "Illustration — Razorpay Signup & Business Verification"
+    },
+    {
+      "filename": "step2-activation-illustration.svg",
+      "sourceType": "original_illustration",
+      "step": 2,
+      "label": "Illustration — Account Activation & Website Verification"
+    },
+    {
+      "filename": "settings-4.jpg",
+      "sourceUrl": "https://razorpay.com/docs/build/browser/assets/images/settings-4.jpg",
+      "sourceDocUrl": "https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/",
+      "sourceType": "official_screenshot",
+      "attribution": "Razorpay Official Documentation — Live mode API keys generated on the Razorpay Dashboard",
+      "step": 3
+    },
+    {
+      "filename": "webhooks-webhook-creation-1.jpg",
+      "sourceUrl": "https://razorpay.com/docs/build/browser/assets/images/webhooks-webhook-creation-1.jpg",
+      "sourceDocUrl": "https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/",
+      "sourceType": "official_screenshot",
+      "attribution": "Razorpay Official Documentation — Add a new webhook button on the Dashboard",
+      "step": 5
+    },
+    {
+      "filename": "webhooks-webhook-creation-2.jpg",
+      "sourceUrl": "https://razorpay.com/docs/build/browser/assets/images/webhooks-webhook-creation-2.jpg",
+      "sourceDocUrl": "https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/",
+      "sourceType": "official_screenshot",
+      "attribution": "Razorpay Official Documentation — List of active webhook events on Razorpay Dashboard",
+      "step": 5
+    },
+    {
+      "filename": "webhooks-webhooks-list.jpg",
+      "sourceUrl": "https://razorpay.com/docs/build/browser/assets/images/webhooks-webhooks-list.jpg",
+      "sourceDocUrl": "https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/",
+      "sourceType": "official_screenshot",
+      "attribution": "Razorpay Official Documentation — List of webhooks on Razorpay Dashboard",
+      "step": 7
+    }
+  ],
+  "teluguVideos": [
+    {
+      "id": "gov0DGO2_Fw",
+      "url": "https://www.youtube.com/watch?v=gov0DGO2_Fw",
+      "embedUrl": "https://www.youtube.com/embed/gov0DGO2_Fw",
+      "title": "How to add Payment Gateway in Wordpress 2021 | Razorpay Payment gateway Tutorial in Telugu",
+      "channel": "Digital Venkat",
+      "language": "Telugu",
+      "summary": "Covers Razorpay account overview and website payment gateway setup in Telugu."
+    },
+    {
+      "id": "wZ760jEkiqY",
+      "url": "https://www.youtube.com/watch?v=wZ760jEkiqY",
+      "embedUrl": "https://www.youtube.com/embed/wZ760jEkiqY",
+      "title": "Flutter RazorPay Payment Gateway Account Setup & SDK Integration in Telugu | Sai Gopi",
+      "channel": "Sai Gopi",
+      "language": "Telugu",
+      "summary": "Explains Razorpay account setup, Test Mode API keys, and payment flow in Telugu."
+    },
+    {
+      "id": "GQC2Xc_ZtBU",
+      "url": "https://www.youtube.com/watch?v=GQC2Xc_ZtBU",
+      "embedUrl": "https://www.youtube.com/embed/GQC2Xc_ZtBU",
+      "title": "ReactJS Tutorial (Payment Gateway Integration) Web Development, Frontend, ReactJS in Telugu #shorts",
+      "channel": "SoftwareSchool - Coding Tutorials In Telugu",
+      "language": "Telugu",
+      "summary": "Telugu walkthrough of web payment gateway integration concepts."
+    },
+    {
+      "id": "KB0TiVU3nN8",
+      "url": "https://www.youtube.com/watch?v=KB0TiVU3nN8",
+      "embedUrl": "https://www.youtube.com/embed/KB0TiVU3nN8",
+      "title": "Razorpay Payment Gateway | Website Structure and Pages Guide",
+      "channel": "Venkat Randa",
+      "language": "Telugu",
+      "summary": "Explains website pages & compliance required for Razorpay account approval (with Telugu captions)."
+    }
+  ],
+  "youtubeSearchFallbacks": [
+    {
+      "label": "Search YouTube: Razorpay API Key generation Telugu",
+      "url": "https://www.youtube.com/results?search_query=Razorpay+API+Key+generation+Telugu"
+    },
+    {
+      "label": "Search YouTube: Razorpay webhook setup Telugu",
+      "url": "https://www.youtube.com/results?search_query=Razorpay+webhook+setup+Telugu"
+    }
+  ]
+}

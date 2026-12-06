@@ -20,6 +20,9 @@ class PrintJobSettings:
     paper_size: str = "A4"     # "A4" | "A3" | "Letter" | "Legal"
     page_range: str = ""       # "" = all, or "1-3,5"
     pages_per_sheet: int = 1   # 1, 2, 4, 6, 9, 16
+    scaling: str = "fit"       # "fit" | "actual" | "custom"
+    scale_percent: int = 100   # used when scaling == "custom"
+    margins: str = "default"   # "default" | "none" | "minimum"
 
 
 def discover_readers():
@@ -262,18 +265,12 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
     main_win = None
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            app = Application(backend="uia").connect(process=proc.pid, timeout=0.5)
-            wins = [w for w in app.windows() if w.is_visible()]
-            if wins:
-                main_win = wins[0]
-                break
-        except Exception:
-            pass
         for win in Desktop(backend="uia").windows():
             try:
                 title = (win.window_text() or "").lower()
-                if "edge" in title and filename in title and win.is_visible():
+                if not title or not win.is_visible():
+                    continue
+                if win.process_id() == proc.pid or ("edge" in title and filename in title):
                     main_win = win
                     break
             except Exception:
@@ -285,43 +282,108 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
     if main_win is None:
         raise RuntimeError("Microsoft Edge window did not appear in time.")
 
+    def _find_edge_print_dialog_button(wait_sec):
+        dl_end = time.monotonic() + wait_sec
+        while time.monotonic() < dl_end:
+            for win in [main_win] + list(Desktop(backend="uia").windows()):
+                try:
+                    if not win.is_visible():
+                        continue
+                    for b in win.descendants(control_type="Button"):
+                        try:
+                            if not b.is_visible():
+                                continue
+                            txt = (b.window_text() or b.element_info.name or "").strip().lower()
+                            aid = (b.element_info.automation_id or "").strip().lower()
+                            if txt == "print" and aid != "print":
+                                return b, win
+                        except Exception:
+                            continue
+                except Exception:
+                    continue
+            time.sleep(0.25)
+        return None, main_win
+
+    def _find_edge_combobox(root, label_keywords=(), item_keywords=()):
+        # 1. Direct name/window_text match
+        direct = _find_first_control(root, control_type="ComboBox", name_substrings=label_keywords, timeout=0.4)
+        if direct is not None:
+            return direct
+        # 2. Edge WebUI ComboBoxes have empty name/text; match by child ListItems or nearest Text label above
+        combos = []
+        try:
+            combos = [c for c in root.descendants(control_type="ComboBox") if c.is_visible()]
+        except Exception:
+            combos = []
+        if item_keywords:
+            lowered_items = [k.lower() for k in item_keywords if k]
+            for c in combos:
+                try:
+                    sel = _combo_current_text(c).lower()
+                    if any(k in sel for k in lowered_items):
+                        return c
+                    for li in c.descendants(control_type="ListItem"):
+                        lt = (li.window_text() or li.element_info.name or "").lower()
+                        if any(k in lt for k in lowered_items):
+                            return c
+                except Exception:
+                    continue
+        if label_keywords:
+            lowered_labels = [k.lower() for k in label_keywords if k]
+            label_rects = []
+            try:
+                for t in root.descendants(control_type="Text"):
+                    txt = (t.window_text() or "").strip().lower()
+                    if txt and any(lk in txt for lk in lowered_labels):
+                        label_rects.append(t.rectangle())
+            except Exception:
+                pass
+            best_combo = None
+            best_dist = 9999
+            for c in combos:
+                try:
+                    cr = c.rectangle()
+                    for lr in label_rects:
+                        dy = cr.top - lr.top
+                        dx = abs(cr.left - lr.left)
+                        if -10 <= dy <= 55 and dx <= 160 and (dy + dx) < best_dist:
+                            best_dist = dy + dx
+                            best_combo = c
+                except Exception:
+                    continue
+            if best_combo is not None:
+                return best_combo
+        return None
+
     try:
         try:
             main_win.restore()
         except Exception:
             pass
         main_win.set_focus()
-        time.sleep(1.5)
-        send_keys("^p")
+        time.sleep(1.0)
+
+        # Prefer invoking the PDF toolbar Print (Ctrl+P) button once loaded; fall back to Ctrl+P
+        toolbar_print = _find_first_control(main_win, control_type="Button", auto_id="print", timeout=3.0)
+        if toolbar_print is not None:
+            try:
+                toolbar_print.invoke()
+            except Exception:
+                send_keys("^p")
+        else:
+            send_keys("^p")
         if on_step:
-            on_step("ctrl_p_sent", "Pressed Ctrl+P to open Print dialog")
+            on_step("ctrl_p_sent", "Triggered Print dialog in Microsoft Edge")
 
-        def _find_print_button(wait_sec):
-            btn = _find_first_control(
-                main_win, control_type="Button", name_substrings=("print",), timeout=wait_sec
-            )
-            if btn is not None:
-                return btn, main_win
-            for win in Desktop(backend="uia").windows():
-                try:
-                    if "print" in (win.window_text() or "").lower():
-                        btn = _find_first_control(win, control_type="Button", name_substrings=("print",), timeout=1.5)
-                        if btn is not None:
-                            return btn, win
-                except Exception:
-                    continue
-            return None, main_win
-
-        # Locate Print button; if PDF was still loading or focus was missed, click & retry Ctrl+P once
-        print_btn, main_win = _find_print_button(5.0)
+        print_btn, main_win = _find_edge_print_dialog_button(6.0)
         if print_btn is None:
             try:
-                main_win.click_input()
-            except Exception:
                 main_win.set_focus()
-            time.sleep(1.0)
+            except Exception:
+                pass
+            time.sleep(0.8)
             send_keys("^p")
-            print_btn, main_win = _find_print_button(10.0)
+            print_btn, main_win = _find_edge_print_dialog_button(10.0)
 
         if print_btn is None:
             raise RuntimeError("Edge Print dialog did not open after Ctrl+P.")
@@ -330,86 +392,125 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
             on_step("dialog_opened", "Print dialog opened")
 
         # Select Printer & verify selection via UIA
-        printer_combo = _find_first_control(
-            main_win, control_type="ComboBox", name_substrings=("printer", "destination"), timeout=3.0
+        printer_combo = _find_edge_combobox(
+            main_win,
+            label_keywords=("printer", "destination"),
+            item_keywords=(settings.printer_name, "microsoft print to pdf", "onenote", "epson", "xerox", "hp", "canon", "brother"),
         )
         if printer_combo is None:
             raise RuntimeError("Could not locate Printer selector in Edge Print dialog.")
         if not _select_combobox_option(printer_combo, [settings.printer_name]):
-            time.sleep(0.3)
-            _select_combobox_option(printer_combo, [settings.printer_name])
+            # Edge sometimes hides additional printers behind "See more..."
+            if _select_combobox_option(printer_combo, ["see more"]):
+                time.sleep(0.6)
+                for win in Desktop(backend="uia").windows():
+                    for item in win.descendants(control_type="ListItem"):
+                        txt = (item.window_text() or item.element_info.name or "").strip()
+                        if _text_matches(txt, [settings.printer_name]):
+                            try:
+                                item.select()
+                            except Exception:
+                                item.click_input()
+                            time.sleep(0.3)
+                            break
         selected_printer_text = _combo_current_text(printer_combo)
         if settings.printer_name and not _text_matches(selected_printer_text, [settings.printer_name]):
             raise RuntimeError(
                 f"Failed to select printer '{settings.printer_name}' in Edge Print dialog (visible: '{selected_printer_text}')."
             )
 
-        # Expand More settings if duplex, non-default paper size, or N-up is requested
+        # Expand More settings if duplex, non-default paper size, N-up, custom scale, or margins is requested
         needs_more = (
             settings.sides == "duplex"
             or (settings.paper_size and settings.paper_size.upper() != "A4")
             or int(settings.pages_per_sheet or 1) > 1
+            or (settings.scaling and settings.scaling != "fit")
+            or (settings.margins and settings.margins != "default")
         )
         if needs_more:
             more_btn = _find_first_control(
-                main_win, control_type="Button", name_substrings=("more settings",), timeout=1.5
+                main_win, control_type="Button", auto_id="more-settings-toggle", timeout=1.5
+            ) or _find_first_control(
+                main_win, control_type="Button", name_substrings=("more settings",), timeout=1.0
             )
             if more_btn is not None:
                 try:
-                    more_btn.invoke()
-                    time.sleep(0.3)
+                    more_btn.set_focus()
+                    send_keys("{ENTER}")
+                    time.sleep(0.4)
                 except Exception:
                     try:
                         more_btn.click_input()
-                        time.sleep(0.3)
+                        time.sleep(0.4)
                     except Exception:
                         pass
 
         # Apply Copies if > 1
         if settings.copies > 1:
             copies_edit = _find_first_control(
-                main_win, control_type="Edit", name_substrings=("copies",), timeout=2.0
+                main_win, control_type="Edit", name_substrings=("copies",), timeout=1.5
             )
+            if copies_edit is None:
+                # Fallback: find Edit near "Copies" Text label
+                for t in main_win.descendants(control_type="Text"):
+                    if "copies" in (t.window_text() or "").lower():
+                        tr = t.rectangle()
+                        for ed in main_win.descendants(control_type="Edit"):
+                            er = ed.rectangle()
+                            if -10 <= (er.top - tr.top) <= 50 and abs(er.left - tr.left) <= 150:
+                                copies_edit = ed
+                                break
+                    if copies_edit is not None:
+                        break
             if copies_edit is not None:
                 copies_edit.set_focus()
                 send_keys("^a")
                 send_keys(str(settings.copies))
 
         # Apply Color / B&W
-        color_combo = _find_first_control(
-            main_win, control_type="ComboBox", name_substrings=("color", "colour"), timeout=1.5
+        color_combo = _find_edge_combobox(
+            main_win,
+            label_keywords=("color", "colour"),
+            item_keywords=("black and white", "grayscale", "monochrome", "color", "colour"),
         )
         if color_combo is not None:
             targets = ("black and white", "grayscale", "monochrome") if settings.color == "bw" else ("color", "colour")
             _select_combobox_option(color_combo, targets)
 
         # Apply Orientation
-        layout_combo = _find_first_control(
-            main_win, control_type="ComboBox", name_substrings=("layout", "orientation"), timeout=1.5
+        layout_radio = _find_first_control(
+            main_win, control_type="RadioButton", name_substrings=(settings.orientation,), timeout=1.0
         )
-        if layout_combo is not None:
-            _select_combobox_option(layout_combo, [settings.orientation])
-        else:
-            layout_radio = _find_first_control(
-                main_win, control_type="RadioButton", name_substrings=(settings.orientation,), timeout=1.0
-            )
-            if layout_radio is not None:
+        if layout_radio is not None:
+            try:
+                layout_radio.select()
+            except Exception:
                 try:
                     layout_radio.click_input()
-                    time.sleep(0.15)
                 except Exception:
                     pass
+            time.sleep(0.15)
+        else:
+            layout_combo = _find_edge_combobox(main_win, label_keywords=("layout", "orientation"), item_keywords=("portrait", "landscape"))
+            if layout_combo is not None:
+                _select_combobox_option(layout_combo, [settings.orientation])
 
         # Apply Page Range if specified
         if settings.page_range:
-            pages_radio = _find_first_control(
-                main_win, control_type="RadioButton", name_substrings=("custom", "pages"), timeout=1.5
+            pages_radio = _find_first_control(main_win, control_type="RadioButton", auto_id="input51", timeout=1.0) or _find_first_control(
+                main_win, control_type="RadioButton", name_substrings=("custom", "pages"), timeout=1.0
             )
             if pages_radio is not None:
-                pages_radio.click_input()
+                try:
+                    pages_radio.select()
+                except Exception:
+                    try:
+                        pages_radio.click_input()
+                    except Exception:
+                        pass
                 time.sleep(0.15)
             pages_edit = _find_first_control(
-                main_win, control_type="Edit", name_substrings=("e.g.", "pages", "range"), timeout=1.5
+                main_win, control_type="Edit", name_substrings=("e.g.", "pages", "range"), timeout=1.0
             )
             if pages_edit is not None:
                 pages_edit.set_focus()
@@ -418,30 +519,65 @@ def _print_via_edge(file_path, exe_path, settings: PrintJobSettings, timeout=45.
 
         # Apply Paper Size
         if settings.paper_size:
-            paper_combo = _find_first_control(
-                main_win, control_type="ComboBox", name_substrings=("paper size", "media size"), timeout=1.5
+            paper_combo = _find_edge_combobox(
+                main_win,
+                label_keywords=("paper size", "media size"),
+                item_keywords=("a4", "letter", "a3", "legal"),
             )
             if paper_combo is not None:
                 _select_combobox_option(paper_combo, [settings.paper_size])
 
         # Apply Pages per Sheet (N-up)
         if int(settings.pages_per_sheet or 1) > 1:
-            nup_combo = _find_first_control(
-                main_win, control_type="ComboBox", name_substrings=("pages per sheet",), timeout=1.5
+            nup_combo = _find_edge_combobox(
+                main_win,
+                label_keywords=("pages per sheet",),
+                item_keywords=("1", "2", "4", "6", "9", "16"),
             )
             if nup_combo is not None:
                 _select_combobox_option(nup_combo, [str(settings.pages_per_sheet)])
 
+        # Apply Margins
+        if settings.margins and settings.margins != "default":
+            margins_combo = _find_edge_combobox(
+                main_win,
+                label_keywords=("margins",),
+                item_keywords=("default", "none", "minimum", "custom"),
+            )
+            if margins_combo is not None:
+                _select_combobox_option(margins_combo, [settings.margins])
+
+        # Apply Scale
+        if settings.scaling and settings.scaling != "fit":
+            scale_combo = _find_edge_combobox(
+                main_win,
+                label_keywords=("scale",),
+                item_keywords=("fit to printable area", "fit to page", "actual size", "custom"),
+            )
+            if scale_combo is not None:
+                if settings.scaling == "actual":
+                    _select_combobox_option(scale_combo, ("actual size", "100"))
+                elif settings.scaling == "custom":
+                    _select_combobox_option(scale_combo, ("custom",))
+                    time.sleep(0.2)
+                    scale_edit = _find_first_control(main_win, control_type="Edit", name_substrings=("scale", "%"), timeout=1.0)
+                    if scale_edit is not None:
+                        scale_edit.set_focus()
+                        send_keys("^a")
+                        send_keys(str(settings.scale_percent))
+
         # Apply Two-Sided / Duplex
         if settings.sides == "duplex":
-            duplex_combo = _find_first_control(
-                main_win, control_type="ComboBox", name_substrings=("two-sided", "duplex", "print on both sides"), timeout=1.2
+            duplex_combo = _find_edge_combobox(
+                main_win,
+                label_keywords=("two-sided", "duplex", "print on both sides"),
+                item_keywords=("flip on long edge", "long edge", "two-sided", "off"),
             )
             if duplex_combo is not None:
                 _select_combobox_option(duplex_combo, ("flip on long edge", "long edge", "two-sided", "on"))
             else:
                 duplex_chk = _find_first_control(
-                    main_win, control_type="CheckBox", name_substrings=("print on both sides", "two-sided", "duplex"), timeout=1.2
+                    main_win, control_type="CheckBox", name_substrings=("print on both sides", "two-sided", "duplex"), timeout=1.0
                 )
                 if duplex_chk is not None:
                     try:

@@ -108,9 +108,12 @@ class DesktopPrinterTests(unittest.TestCase):
         s_custom = VisualAgentRunner._build_job_settings(
             "Xerox-1",
             {},
-            {"settings": {"pageRange": "custom", "page_range_input": "2-5"}},
+            {"settings": {"pageRange": "custom", "page_range_input": "2-5", "scaling": "custom", "scalePercent": 85, "margins": "none"}},
         )
         self.assertEqual(s_custom.page_range, "2-5")
+        self.assertEqual(s_custom.scaling, "custom")
+        self.assertEqual(s_custom.scale_percent, 85)
+        self.assertEqual(s_custom.margins, "none")
 
 
 if __name__ == "__main__":

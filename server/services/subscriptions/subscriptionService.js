@@ -34,16 +34,26 @@ const SHARED_AGENT_METHODS = Object.freeze([
 const PLAN_CATALOG = Object.freeze([
   {
     name: 'Starter',
+    description: 'Essential cloud printing for single-station print shops.',
     priceMonthly: 99,
+    priceYearly: 990,
+    planType: 'monthly',
+    visibility: 'public',
     maxPrinters: 10,
+    maxAgents: 2,
     maxOrders: 300,
     maxPrintPages: null,
     commissionRate: 0.1
   },
   {
     name: 'Growth',
+    description: 'Multi-printer, WhatsApp support, and analytics for growing shops.',
     priceMonthly: 249,
+    priceYearly: 2490,
+    planType: 'monthly',
+    visibility: 'public',
     maxPrinters: 25,
+    maxAgents: 5,
     maxOrders: 1500,
     maxPrintPages: null,
     commissionRate: 0.1,
@@ -51,22 +61,33 @@ const PLAN_CATALOG = Object.freeze([
   },
   {
     name: 'Professional',
+    description: 'Zero commission, team accounts, and high-volume automation.',
     priceMonthly: 499,
+    priceYearly: 4990,
+    planType: 'monthly',
+    visibility: 'public',
     maxPrinters: 100,
+    maxAgents: 10,
     maxOrders: 5000,
     maxPrintPages: null,
     commissionRate: 0
   },
   {
     name: 'Business',
+    description: 'Unlimited-scale printing, custom branding, and multi-branch capacity.',
     priceMonthly: 999,
+    priceYearly: 9990,
+    planType: 'monthly',
+    visibility: 'public',
     maxPrinters: 999,
+    maxAgents: 25,
     maxOrders: 999999,
     maxPrintPages: null,
     commissionRate: 0
   }
 ].map(plan => Object.freeze({
   ...plan,
+  currency: 'INR',
   period: 'monthly',
   durationDays: 30,
   trialDays: 3,

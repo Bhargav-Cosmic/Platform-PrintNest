@@ -73,8 +73,23 @@ function webhookSignatureIsValid(rawBody, signature, secret) {
   return safeEqualHex(expected, signature);
 }
 
-function priceToPaise(plan) {
-  const price = plan?.priceMonthly;
+export function resolvePlatformRazorpayEnv(env = process.env) {
+  const keyId = String(env?.PLATFORM_RAZORPAY_KEY_ID || env?.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = String(env?.PLATFORM_RAZORPAY_KEY_SECRET || env?.RAZORPAY_KEY_SECRET || '').trim();
+  const webhookSecret = String(env?.PLATFORM_RAZORPAY_WEBHOOK_SECRET || env?.RAZORPAY_WEBHOOK_SECRET || '').trim();
+  const mode = String(env?.RAZORPAY_MODE || (keyId.startsWith('rzp_live_') ? 'live' : 'test')).trim().toLowerCase() === 'live' ? 'live' : 'test';
+  const missing = [];
+  if (!keyId) missing.push('PLATFORM_RAZORPAY_KEY_ID / RAZORPAY_KEY_ID');
+  if (!keySecret) missing.push('PLATFORM_RAZORPAY_KEY_SECRET / RAZORPAY_KEY_SECRET');
+  if (!webhookSecret) missing.push('PLATFORM_RAZORPAY_WEBHOOK_SECRET / RAZORPAY_WEBHOOK_SECRET');
+  return { keyId, keySecret, webhookSecret, mode, missing };
+}
+
+function priceToPaise(plan, billingCycle = 'monthly') {
+  const isYearly = String(billingCycle || 'monthly').toLowerCase() === 'yearly';
+  const price = isYearly
+    ? (typeof plan?.priceYearly === 'number' && plan.priceYearly > 0 ? plan.priceYearly : Number(plan?.priceMonthly || 0) * 10)
+    : plan?.priceMonthly;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
     fail('INVALID_PLAN_PRICE', 'The selected subscription plan has an invalid price.');
   }
@@ -143,13 +158,11 @@ export function createSubscriptionBillingService({
   env = process.env,
   clock = () => new Date()
 } = {}) {
-  const missing = REQUIRED_ENV.filter(name =>
-    typeof env?.[name] !== 'string' || env[name].trim() === ''
-  );
-  if (missing.length) {
+  const resolvedEnv = resolvePlatformRazorpayEnv(env);
+  if (resolvedEnv.missing.length) {
     const error = new SubscriptionBillingError(
       'MISSING_PLATFORM_RAZORPAY_CONFIG',
-      `Missing required platform Razorpay configuration: ${missing.join(', ')}.`
+      `Missing required platform Razorpay configuration: ${resolvedEnv.missing.join(', ')}.`
     );
     throw error;
   }
@@ -173,9 +186,7 @@ export function createSubscriptionBillingService({
     throw new TypeError('syncShopSubscription must be a function when provided');
   }
 
-  const keyId = env.PLATFORM_RAZORPAY_KEY_ID.trim();
-  const keySecret = env.PLATFORM_RAZORPAY_KEY_SECRET.trim();
-  const webhookSecret = env.PLATFORM_RAZORPAY_WEBHOOK_SECRET.trim();
+  const { keyId, keySecret, webhookSecret } = resolvedEnv;
 
   async function getStoredOrder(providerOrderId) {
     let order;
@@ -188,9 +199,10 @@ export function createSubscriptionBillingService({
   }
 
   return Object.freeze({
-    async createCheckoutOrder({ shopId, planName } = {}) {
+    async createCheckoutOrder({ shopId, planName, billingCycle = 'monthly' } = {}) {
       const cleanShopId = requiredText(shopId, 'shopId');
       const cleanPlanName = requiredText(planName, 'planName');
+      const cleanCycle = String(billingCycle || 'monthly').toLowerCase() === 'yearly' ? 'yearly' : 'monthly';
       let plan;
       try {
         plan = await repository.getPlan(cleanPlanName);
@@ -200,7 +212,7 @@ export function createSubscriptionBillingService({
       if (!plan || plan.name !== cleanPlanName || plan.isActive === false) {
         fail('PLAN_NOT_FOUND', 'The selected subscription plan is not available.');
       }
-      const amountPaise = priceToPaise(plan);
+      const amountPaise = priceToPaise(plan, cleanCycle);
       const receipt = `sub-${randomUUID()}`;
       let providerOrder;
       try {
@@ -210,7 +222,7 @@ export function createSubscriptionBillingService({
           amountPaise,
           currency: 'INR',
           receipt,
-          notes: { shop_id: cleanShopId, plan_name: cleanPlanName }
+          notes: { shop_id: cleanShopId, plan_name: cleanPlanName, billing_cycle: cleanCycle }
         });
       } catch {
         fail('PROVIDER_ERROR', 'Could not create the subscription checkout order.');
@@ -225,6 +237,7 @@ export function createSubscriptionBillingService({
       const record = {
         shopId: cleanShopId,
         planName: cleanPlanName,
+        billingCycle: cleanCycle,
         amountPaise,
         currency: 'INR',
         provider: 'razorpay',

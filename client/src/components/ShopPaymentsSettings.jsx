@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   CreditCard, CheckCircle2, AlertTriangle, XCircle,
-  Copy, Check, RefreshCw, Eye, EyeOff, Zap, RotateCcw, Unplug, ExternalLink, LogIn
+  Copy, Check, RefreshCw, Eye, EyeOff, Zap, RotateCcw, Unplug, ExternalLink, LogIn, BookOpen
 } from 'lucide-react';
+import RazorpaySetupGuide from './RazorpaySetupGuide';
 
 const STATUS_BADGES = {
   connected: { label: 'Connected & Live', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -46,6 +47,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
   const [refundReason, setRefundReason] = useState('Customer requested cancellation');
   const [issuingRefund, setIssuingRefund] = useState(false);
   const [txFilter, setTxFilter] = useState('all');
+  const [subTab, setSubTab] = useState('config'); // 'config' | 'guide'
 
   const fetchPaymentState = useCallback(async () => {
     try {
@@ -261,6 +263,27 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setSubTab('config')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition ${subTab === 'config' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}
+        >
+          Gateway Configuration
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('guide')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border transition inline-flex items-center gap-1.5 ${subTab === 'guide' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'}`}
+        >
+          <BookOpen className="w-3.5 h-3.5" /> Razorpay Setup Guide (Step-by-Step · తెలుగు / English)
+        </button>
+      </div>
+
+      {subTab === 'guide' ? (
+        <RazorpaySetupGuide shopId={shopId} authHeaders={authHeaders} onSaved={fetchPaymentState} />
+      ) : (
+        <>
       {/* Header + Summary */}
       <div className="p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -695,6 +718,8 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

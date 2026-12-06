@@ -4,7 +4,9 @@
   "description": "PrintNest - High-Concurrency Cloud Printing & Xerox SaaS Platform",
   "scripts": {
     "server": "npm --prefix server run dev",
-    "client": "npm --prefix client run dev",
+    "client": "node scripts/dev.mjs",
+    "client:only": "npm --prefix client run dev",
+    "dev": "node scripts/dev.mjs",
     "agent": "npm --prefix agent run start"
   }
 }

@@ -2,7 +2,7 @@
 
 ## Start the platform
 
-Run the API with `npm run server`, the web app with `npm run client`, and the Windows print agent with `npm run agent` from the repository root. Copy `.env.example` to `server/.env` when you need backend settings. The API stores shops and orders as local JSON data and uploaded PDFs in `server/uploads`; no AWS account is needed.
+Run `npm run dev` from the repository root to start the API first and then the web app after the API is listening. This avoids Vite proxy `ECONNREFUSED` errors during backend startup. Stop both with Ctrl+C. To run only one process, use `npm run server` for the API or `npm run client:only` for Vite; the standalone client requires an already running API. The Windows print agent can be run with `npm run agent`. Copy `.env.example` to `server/.env` when you need backend settings. The API stores shops and orders as local JSON data and uploaded PDFs in `server/uploads`; no AWS account is needed.
 
 The seeded shop is available at `/s/smart-printing`. The merchant dashboard is `/admin`. Each shop gets a customer URL at `/s/{shop-slug}` with navigation for printing, the shop QR, services, orders, shop supplies, payment history, and profile. A matching QR is also available in the merchant dashboard overview and Shop QR Poster page. The QR is generated from the public app URL plus that shop's slug; set `VITE_PUBLIC_APP_URL` in `client/.env` to a LAN-reachable address for phone testing or the deployed domain for production. New shop accounts are saved locally. Keep `.env` and runtime data out of source control; `.gitignore` excludes local credentials, customer uploads, and account/order files.
 

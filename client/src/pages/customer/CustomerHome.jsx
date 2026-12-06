@@ -30,6 +30,7 @@ export default function CustomerHome() {
   const [authModalMode, setAuthModalMode] = useState('login');
   const [isOnline, setIsOnline] = useState(true);
   const [shopNotFound, setShopNotFound] = useState(false);
+  const [offlineModalOpen, setOfflineModalOpen] = useState(false);
   const [trackOrderId, setTrackOrderId] = useState('');
   const [trackError, setTrackError] = useState('');
   const [lastOrder, setLastOrder] = useState(() => {
@@ -56,7 +57,11 @@ export default function CustomerHome() {
       .then((data) => {
         if (data?.success && data.data) {
           setShop(data.data);
-          setIsOnline(data.data.agent_online !== false);
+          const accepting = data.data.availability
+            ? Boolean(data.data.availability.open || data.data.availability.accepting_orders || data.data.availability.available)
+            : data.data.agent_online !== false;
+          setIsOnline(accepting);
+          if (!accepting) setOfflineModalOpen(true);
         }
       })
       .catch(console.error);
@@ -78,6 +83,10 @@ export default function CustomerHome() {
   const slug = shopSlug || 'smart-printing';
 
   const handleStartPrinting = () => {
+    if (shop && !isShopAccepting) {
+      setOfflineModalOpen(true);
+      return;
+    }
     navigate(`/shop/${slug}/upload`);
   };
 
@@ -575,6 +584,29 @@ export default function CustomerHome() {
           </p>
         </footer>
       </main>
+
+      {offlineModalOpen && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+              <Clock className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-black text-slate-900">Shop is Offline</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {shop?.availability?.reason || 'The print station is currently offline or no printer/Xerox device is active. Please try to come back again.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOfflineModalOpen(false)}
+              className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold hover:bg-slate-800"
+            >
+              OK, Got It
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,8 +1,49 @@
+import { getPrintExecutionMode } from './printAgentMethod.js';
+
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
+function resolveActiveDeviceCapabilities(shop) {
+  const mode = getPrintExecutionMode(shop);
+  const statusObj = mode === 'interactive'
+    ? (shop?.settings?.visual_agent?.status || {})
+    : (shop?.agent_status || {});
+
+  const hasDeviceTracking = Array.isArray(statusObj.selected_printers) || Array.isArray(statusObj.detected_printers);
+  const detected = Array.isArray(statusObj.detected_printers) ? statusObj.detected_printers : [];
+  const selected = Array.isArray(statusObj.selected_printers) ? statusObj.selected_printers : [];
+  const configs = statusObj.device_configs || {};
+
+  let printerCount = 0;
+  let xeroxCount = 0;
+
+  for (const name of selected) {
+    const det = detected.find(d => d.name === name);
+    if (det && (det.is_online === false || det.has_blocking_alert || ['offline', 'error'].includes(det.status?.state))) {
+      continue;
+    }
+    const role = configs[name]?.device_type || det?.device_type || (/xerox/i.test(name) ? 'xerox' : 'printer');
+    if (role === 'xerox') xeroxCount += 1;
+    else printerCount += 1;
+  }
+
+  return {
+    mode,
+    statusObj,
+    hasDeviceTracking,
+    device_capabilities: {
+      has_printer: hasDeviceTracking ? printerCount > 0 : true,
+      has_xerox: hasDeviceTracking ? xeroxCount > 0 : true,
+      printer_count: printerCount,
+      xerox_count: xeroxCount
+    }
+  };
+}
+
 export function getShopAvailability(shop, now = new Date()) {
-  if (!shop || shop.status !== 'active') return { available: false, reason: 'Shop is not active.' };
-  if (shop.settings?.accept_orders === false) return { available: false, reason: 'This shop is not accepting orders right now.', status: 'not_accepting_orders', status_banner: 'Not Accepting Orders' };
+  const { statusObj, hasDeviceTracking, device_capabilities } = resolveActiveDeviceCapabilities(shop);
+
+  if (!shop || shop.status !== 'active') return { available: false, reason: 'Shop is not active.', device_capabilities };
+  if (shop.settings?.accept_orders === false) return { available: false, reason: 'This shop is not accepting orders right now.', status: 'not_accepting_orders', status_banner: 'Not Accepting Orders', device_capabilities };
 
   if (shop.settings?.temporary_closure?.active) {
     const reason = shop.settings.temporary_closure.reason || 'Shop is temporarily closed.';
@@ -11,14 +52,33 @@ export function getShopAvailability(shop, now = new Date()) {
       reason,
       status: 'temporarily_closed',
       status_banner: 'Temporarily Closed',
-      reopens_at: shop.settings.temporary_closure.reopens_at || null
+      reopens_at: shop.settings.temporary_closure.reopens_at || null,
+      device_capabilities
     };
   }
 
-  const heartbeatAt = Date.parse(shop.agent_status?.last_seen || '');
+  const heartbeatAt = Date.parse(statusObj?.last_seen || '');
   const heartbeatTimeout = Number(shop.settings?.heartbeat_timeout_ms || 45_000);
-  const agentOnline = Boolean(shop.agent_status?.connected && Number.isFinite(heartbeatAt) && (now.getTime() - heartbeatAt <= heartbeatTimeout));
-  if (!agentOnline) return { available: false, reason: 'The print station is offline.', status: 'offline', status_banner: 'Printing Service Temporarily Unavailable' };
+  const agentOnline = Boolean(statusObj?.connected && Number.isFinite(heartbeatAt) && (now.getTime() - heartbeatAt <= heartbeatTimeout));
+  if (!agentOnline) {
+    return {
+      available: false,
+      reason: 'Shop is offline. Please try to come back again.',
+      status: 'offline',
+      status_banner: 'Shop Offline · Please Try Again Later',
+      device_capabilities: { ...device_capabilities, has_printer: false, has_xerox: false, printer_count: 0, xerox_count: 0 }
+    };
+  }
+
+  if (hasDeviceTracking && (device_capabilities.printer_count + device_capabilities.xerox_count) === 0) {
+    return {
+      available: false,
+      reason: 'Shop is offline (no printer or Xerox device is selected and online). Please try to come back again.',
+      status: 'no_devices',
+      status_banner: 'Shop Offline · No Active Printer',
+      device_capabilities
+    };
+  }
 
   const timeZone = shop.settings?.timezone || 'Asia/Kolkata';
   let localNow;
@@ -83,5 +143,5 @@ export function getShopAvailability(shop, now = new Date()) {
     };
   }
 
-  return { available: true, reason: null, status: 'open', status_banner: 'Open – Accepting Orders' };
+  return { available: true, reason: null, status: 'open', status_banner: 'Open – Accepting Orders', device_capabilities };
 }

@@ -40,6 +40,7 @@ router.get('/:slug', async (req, res) => {
     tagline: shop.tagline || shop.settings?.tagline || null,
     agent_online: availability.available,
     availability_reason: availability.reason,
+    device_capabilities: availability.device_capabilities || { has_printer: true, has_xerox: true, printer_count: 0, xerox_count: 0 },
     availability: {
       open: availability.open,
       available: availability.available,

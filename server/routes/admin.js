@@ -18,6 +18,8 @@ import { resolvePublicServerUrl } from '../services/publicUrl.js';
 import { subscriptionService } from '../services/subscriptions/index.js';
 import { dispatchMethodBJob, getPrintAgentMethod, getPrintExecutionMode } from '../services/printAgentMethod.js';
 import { ensureSubscription, settlePrintPageQuota } from '../services/subscriptions/orderQuota.js';
+import { subscriptionEntitlementService } from '../services/subscriptions/subscriptionEntitlementService.js';
+import { isSubscriptionSchemaMissing } from '../services/subscriptions/errors.js';
 import {
   getShopCoupons,
   validateAndNormalizeCouponInput,
@@ -612,10 +614,22 @@ router.get('/settings', (req, res) => {
   });
 });
 
-router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'agent-pairing-code' }), (req, res) => {
+async function checkEntitlementOrBypassSchema(shopId, featureKey) {
+  try {
+    await subscriptionEntitlementService.enforceFeatureAccess(shopId, featureKey);
+    return { allowed: true };
+  } catch (error) {
+    if (isSubscriptionSchemaMissing(error)) return { allowed: true };
+    return { allowed: false, statusCode: error.statusCode || 403, code: error.code || 'FEATURE_NOT_IN_PLAN', message: error.message };
+  }
+}
+
+router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'agent-pairing-code' }), async (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const gate = await checkEntitlementOrBypassSchema(shopId, 'print_agent');
+  if (!gate.allowed) return res.status(gate.statusCode).json({ success: false, code: gate.code, message: gate.message });
   const generated = createPairingCode(shopId);
   return res.json({
     success: true,
@@ -755,10 +769,12 @@ router.post('/agent/method', async (req, res) => {
  * Generate a 6-digit pairing code exclusively for Method B (Visual / Automated UI Agent)
  * POST /api/admin/visual-agent/pairing-code
  */
-router.post('/visual-agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'visual-agent-pairing-code' }), (req, res) => {
+router.post('/visual-agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30, keyPrefix: 'visual-agent-pairing-code' }), async (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
+  const gate = await checkEntitlementOrBypassSchema(shopId, 'print_agent');
+  if (!gate.allowed) return res.status(gate.statusCode).json({ success: false, code: gate.code, message: gate.message });
   const generated = createVisualPairingCode(shopId);
   return res.json({
     success: true,
@@ -803,6 +819,7 @@ router.get('/visual-agent/status', (req, res) => {
       available_readers: Array.isArray(status.available_readers) ? status.available_readers : [],
       detected_printers: printers,
       selected_printers: selectedPrinters,
+      device_configs: status.device_configs || {},
       default_printer: status.default_printer || selectedPrinters[0] || '',
       capabilities: status.capabilities || {},
       last_test_print: status.last_test_print || null,
@@ -829,11 +846,20 @@ router.post('/visual-agent/select-printer', async (req, res) => {
   const readerPreference = ['auto', 'sumatra', 'edge'].includes(String(req.body?.reader_preference || '').toLowerCase())
     ? String(req.body.reader_preference).toLowerCase()
     : (prevStatus.reader_preference || 'auto');
+  const incomingConfigs = req.body?.device_configs && typeof req.body.device_configs === 'object'
+    ? req.body.device_configs
+    : (prevStatus.device_configs || {});
+  const deviceConfigs = {};
+  for (const [name, cfg] of Object.entries(incomingConfigs)) {
+    const role = cfg?.device_type === 'xerox' ? 'xerox' : 'printer';
+    deviceConfigs[name] = { ...(prevStatus.device_configs?.[name] || {}), ...(cfg || {}), device_type: role };
+  }
 
   const nextStatus = {
     ...prevStatus,
     default_printer: defaultPrinter || selectedPrinters[0] || '',
     selected_printers: selectedPrinters,
+    device_configs: deviceConfigs,
     reader_preference: readerPreference
   };
   const nextSettings = {
@@ -848,6 +874,7 @@ router.post('/visual-agent/select-printer', async (req, res) => {
   req.app.get('io')?.to(`visual_agent_${shopId}`).emit('visual_agent:config_updated', {
     default_printer: nextStatus.default_printer,
     selected_printers: nextStatus.selected_printers,
+    device_configs: nextStatus.device_configs,
     reader_preference: nextStatus.reader_preference
   });
   return res.json({ success: true, data: nextStatus });
@@ -1367,6 +1394,10 @@ router.put('/settings', async (req, res) => {
     const digits = String(whatsapp_number || '').replace(/[^0-9]/g, '');
     if (digits && (digits.length < 10 || digits.length > 15)) {
       return res.status(400).json({ success: false, message: 'WhatsApp number must contain 10 to 15 digits.' });
+    }
+    if (digits) {
+      const gate = await checkEntitlementOrBypassSchema(shopId, 'whatsapp_integration');
+      if (!gate.allowed) return res.status(gate.statusCode).json({ success: false, code: gate.code, message: gate.message });
     }
   }
   if (settings !== undefined) {
