@@ -1,0 +1,52 @@
+[
+  {
+    "id": "SRV-MX1IY6Q9-6523",
+    "request_number": "SR-5924",
+    "shop_id": "shop_a6c227d0fb8b",
+    "customer_id": null,
+    "customer_name": "Sita Devi",
+    "customer_phone": "9898989898",
+    "customer_email": "",
+    "service_id": "srv_pan_new",
+    "service_name": "New PAN Card Registration",
+    "service_category": "PAN Card",
+    "template_key": "pan_new",
+    "price": 150,
+    "turnaround": "5-7 working days",
+    "payment_method": "counter",
+    "payment_status": "pay_at_counter",
+    "status": "received",
+    "form_data": {
+      "pan_category": "Individual (Indian Citizen)",
+      "date_of_birth": "1995-04-12",
+      "applicant_full_name": "Sita Devi",
+      "father_or_guardian_name": "Mohan Rao"
+    },
+    "documents": [
+      {
+        "id": "sdoc_d2120be7-f",
+        "mime_type": "application/pdf",
+        "size_bytes": 328,
+        "stored_name": "srv_doc_shop_a6c227d0fb8b_1795937721487_ad6506d3.pdf",
+        "uploaded_at": "2026-11-29T07:35:21.489Z",
+        "original_name": "id-proof.pdf",
+        "requirement_key": "id_proof"
+      }
+    ],
+    "customer_note": "",
+    "internal_notes": "",
+    "customer_update": "Request submitted to Shop Alpha mx1iy1w6. Counter review pending.",
+    "rejection_reason": "",
+    "status_history": [
+      {
+        "note": "Service request submitted by customer.",
+        "actor": "customer",
+        "status": "received",
+        "timestamp": "2026-11-29T07:35:21.489Z"
+      }
+    ],
+    "tracking_token": "b7f857d0b08275a77ef6c0e1a87ef43259b7c173cd2fa96d",
+    "created_at": "2026-11-29T07:35:21.489+00:00",
+    "updated_at": "2026-11-29T07:35:21.489+00:00"
+  }
+]
