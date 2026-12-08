@@ -1081,6 +1081,13 @@ router.post('/agent/test-print', (req, res) => {
   }
 
   const targetPrinter = targetPrinterObj.name;
+  const recentTest = shop.agent_status?.printer_test_results?.[targetPrinter] || shop.agent_status?.last_test_print;
+  if (recentTest && recentTest.printer_name === targetPrinter && ['spooling', 'printing'].includes(recentTest.status)) {
+    const ageMs = Date.now() - Date.parse(recentTest.timestamp || '');
+    if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 8000) {
+      return res.json({ success: true, data: recentTest, message: `Test print already in progress for "${targetPrinter}".` });
+    }
+  }
   const jobId = `TEST-${Date.now().toString(36).toUpperCase()}`;
   const testJob = {
     job_id: jobId,

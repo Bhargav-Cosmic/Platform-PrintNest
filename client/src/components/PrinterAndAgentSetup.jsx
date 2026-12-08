@@ -138,12 +138,15 @@ export default function PrinterAndAgentSetup({
         setPrinterTestResults(prev => ({ ...prev, [update.printer_name]: update }));
       }
       setTestPrintResult(update);
+      if (['spooling', 'printing'].includes(update.status)) {
+        return;
+      }
       setSendingTestPrint(false);
       setTestingPrinterName(null);
-      if (update.status === 'ready') {
-        setSuccessMsg(`Spooler accepted diagnostic test on "${update.printer_name || 'Printer'}" (physical output unverified until checked at desk).`);
+      if (update.status === 'ready' || update.status === 'printed') {
+        setSuccessMsg(`Spooler accepted diagnostic test on "${update.printer_name || 'Printer'}" (check paper at desk).`);
       } else if (update.status === 'submitted') {
-        setSuccessMsg(`Test PDF submitted to Windows spooler on "${update.printer_name || 'Printer'}".`);
+        setSuccessMsg(`Test PDF submitted to Windows spooler on "${update.printer_name || 'Printer'}" (check paper at desk).`);
       } else if (update.status === 'failed') {
         setError(`Test print failed on "${update.printer_name || 'Printer'}": ${update.error_message || 'Spooler error'}`);
       }
@@ -223,8 +226,9 @@ export default function PrinterAndAgentSetup({
   const activePhysicalPrinters = physicalPrinters.filter(p => selectedPrinters.includes(p.name));
   const onlineActivePhysical = activePhysicalPrinters.filter(p => p.is_online !== false && !p.has_blocking_alert);
   const defaultPrinterObj = physicalPrinters.find(p => p.name === selectedPrinter) || activePhysicalPrinters[0] || null;
-  const hasVerifiedTestPrint = activePhysicalPrinters.some(p => printerTestResults[p.name]?.status === 'ready')
-    || (testPrintResult?.status === 'ready' && physicalPrinters.some(p => p.name === testPrintResult?.printer_name));
+  const isTestPassStatus = (s) => ['ready', 'submitted', 'printed'].includes(s);
+  const hasVerifiedTestPrint = activePhysicalPrinters.some(p => isTestPassStatus(printerTestResults[p.name]?.status))
+    || (isTestPassStatus(testPrintResult?.status) && physicalPrinters.some(p => p.name === testPrintResult?.printer_name));
 
   const step1Complete = isAgentInstalled && isAgentConnected;
   const step2Complete = step1Complete && physicalPrinters.length > 0;
@@ -1159,7 +1163,13 @@ export default function PrinterAndAgentSetup({
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-slate-900 truncate">{p.name}</div>
                       <div className="text-[11px] text-slate-500">
-                        {res?.status === 'ready' ? 'Spooler Verified (check paper at desk)' : (res?.status === 'failed' ? `Failed: ${res.error_message}` : 'Not tested yet')}
+                        {(res?.status === 'ready' || res?.status === 'printed')
+                          ? 'Spooler Verified (check paper at desk)'
+                          : res?.status === 'submitted'
+                            ? 'Submitted to Spooler (check paper at desk)'
+                            : (res?.status === 'spooling' || res?.status === 'printing')
+                              ? 'Sending to printer spooler...'
+                              : (res?.status === 'failed' ? `Failed: ${res.error_message}` : 'Not tested yet')}
                       </div>
                     </div>
                     <button

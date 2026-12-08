@@ -1150,45 +1150,60 @@ if (process.platform === 'win32') {
 
 setupSocket();
 
+let isDrainingQueue = false;
+let rerunDrainQueue = false;
+
 async function drainJobQueue() {
   if (pendingExecutionMode) return;
-  const pendingJobs = jobQueue.getAllJobs().filter(item => item.status === 'pending');
-  if (pendingJobs.length === 0) return;
-  await refreshPrinterInventory(false);
-  for (const job of pendingJobs) {
-    if (pendingExecutionMode) return;
-    const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
-    if (!choice.printer) {
-      const previous = jobQueue.getJob?.(job.job_id) || job;
-      jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: choice.reason });
-      // Keep the server/customer tracker in sync while this job waits for a
-      // compatible selected device. Report only when the reason changes to
-      // avoid emitting a status update on every heartbeat.
-      if (socket?.connected && previous.wait_reason !== choice.reason) {
-        socket.emit('agent:job_update', {
-          job_id: job.job_id,
-          status: 'waiting_for_printer',
-          wait_reason: choice.reason,
-          requested_device: (job.print_config?.print_type === 'xerox' || job.print_config?.service_type === 'xerox') ? 'Xerox machine' : 'printer'
+  if (isDrainingQueue) {
+    rerunDrainQueue = true;
+    return;
+  }
+  isDrainingQueue = true;
+  try {
+    do {
+      rerunDrainQueue = false;
+      const pendingJobs = jobQueue.getAllJobs().filter(item => item.status === 'pending');
+      if (pendingJobs.length === 0) break;
+      await refreshPrinterInventory(false);
+      for (const job of pendingJobs) {
+        if (pendingExecutionMode) return;
+        const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
+        if (!choice.printer) {
+          const previous = jobQueue.getJob?.(job.job_id) || job;
+          jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: choice.reason });
+          // Keep the server/customer tracker in sync while this job waits for a
+          // compatible selected device. Report only when the reason changes to
+          // avoid emitting a status update on every heartbeat.
+          if (socket?.connected && previous.wait_reason !== choice.reason) {
+            socket.emit('agent:job_update', {
+              job_id: job.job_id,
+              status: 'waiting_for_printer',
+              wait_reason: choice.reason,
+              requested_device: (job.print_config?.print_type === 'xerox' || job.print_config?.service_type === 'xerox') ? 'Xerox machine' : 'printer'
+            });
+          }
+          if (!choice.waiting) failQueuedJob(job, choice.reason);
+          continue;
+        }
+        const printer = choice.printer;
+        if (!jobQueue.claim(job.job_id)) continue;
+        jobQueue.updateStatus(job.job_id, 'processing', { printer_name: printer.name, wait_reason: null });
+        busyPrinters.add(printer.name);
+        activePrintJobs += 1;
+        void processPrintJob(job, printer).finally(() => {
+          busyPrinters.delete(printer.name);
+          activePrintJobs = Math.max(0, activePrintJobs - 1);
+          if (activePrintJobs === 0 && pendingExecutionMode) {
+            void applyExecutionMode(pendingExecutionMode).finally(() => drainJobQueue());
+          } else {
+            void drainJobQueue();
+          }
         });
       }
-      if (!choice.waiting) failQueuedJob(job, choice.reason);
-      continue;
-    }
-    const printer = choice.printer;
-    if (!jobQueue.claim(job.job_id)) continue;
-    jobQueue.updateStatus(job.job_id, 'processing', { printer_name: printer.name, wait_reason: null });
-    busyPrinters.add(printer.name);
-    activePrintJobs += 1;
-    void processPrintJob(job, printer).finally(() => {
-      busyPrinters.delete(printer.name);
-      activePrintJobs = Math.max(0, activePrintJobs - 1);
-      if (activePrintJobs === 0 && pendingExecutionMode) {
-        void applyExecutionMode(pendingExecutionMode).finally(() => drainJobQueue());
-      } else {
-        void drainJobQueue();
-      }
-    });
+    } while (rerunDrainQueue);
+  } finally {
+    isDrainingQueue = false;
   }
 }
 
