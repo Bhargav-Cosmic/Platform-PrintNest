@@ -1,3 +1,0 @@
-# Install separately in a Windows build environment when producing the bundle.
--r requirements.txt
-pyinstaller>=6.0

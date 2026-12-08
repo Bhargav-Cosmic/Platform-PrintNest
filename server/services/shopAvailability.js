@@ -4,9 +4,7 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 function resolveActiveDeviceCapabilities(shop) {
   const mode = getPrintExecutionMode(shop);
-  const statusObj = mode === 'interactive'
-    ? (shop?.settings?.visual_agent?.status || {})
-    : (shop?.agent_status || {});
+  const statusObj = shop?.agent_status || {};
 
   const hasDeviceTracking = Array.isArray(statusObj.selected_printers) || Array.isArray(statusObj.detected_printers);
   const detected = Array.isArray(statusObj.detected_printers) ? statusObj.detected_printers : [];

@@ -32,5 +32,3 @@ export function createAgentPairingStore({ now = () => Date.now(), ttlMs = PAIRIN
 const pairingStore = createAgentPairingStore();
 export const createPairingCode = shopId => pairingStore.create(shopId, 'normal');
 export const consumePairingCode = code => pairingStore.consume(code, 'normal');
-export const createVisualPairingCode = shopId => pairingStore.create(shopId, 'visual_agent');
-export const consumeVisualPairingCode = code => pairingStore.consume(code, 'visual_agent');

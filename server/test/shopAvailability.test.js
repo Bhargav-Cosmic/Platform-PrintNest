@@ -28,14 +28,9 @@ test('merchant can disable ordering independently of printer heartbeat', () => {
   assert.equal(getShopAvailability(disabled, monday).available, false);
 });
 
-test('Method B availability requires online agent and at least one selected printer or xerox device', () => {
-  const baseVisual = (visualStatus) => shop({
-    agent_status: { connected: false, last_seen: null },
-    settings: {
-      ...shop().settings,
-      print_execution_mode: 'interactive',
-      visual_agent: { token: 'pn_vagent_1', status: visualStatus }
-    }
+test('Shop availability requires online agent and at least one selected printer or xerox device', () => {
+  const baseVisual = (agentStatus) => shop({
+    agent_status: agentStatus
   });
 
   // No selected devices -> offline

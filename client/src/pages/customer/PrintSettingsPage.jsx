@@ -1164,12 +1164,12 @@ export default function PrintSettingsPage() {
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 mb-0.5">Input Tray</label>
                       <select
-                        value={currentSettings.paperTray || 'default'}
+                        value={currentSettings.paperTray || 'auto'}
                         onChange={(e) => updateFileSetting(activeDocument, 'paperTray', e.target.value)}
                         className="w-full h-8 px-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none"
                       >
+                        <option value="auto">Automatic (By Size & Tray)</option>
                         <option value="default">Printer Default Tray</option>
-                        <option value="auto">Auto-Select Tray</option>
                         <option value="Tray 1">Tray 1 / Drawer 1</option>
                         <option value="Manual">Manual / Bypass Tray</option>
                       </select>

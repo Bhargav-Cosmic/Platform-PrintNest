@@ -35,7 +35,7 @@ export const OFFICE_EXTENSIONS = new Set([
   '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx',
   '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx',
   '.odt', '.ods', '.odp',
-  '.rtf', '.txt', '.csv', '.md', '.json', '.xml', '.log'
+  '.rtf', '.txt', '.csv', '.md', '.json', '.xml', '.log', '.html', '.htm'
 ]);
 
 const OFFICE_MIME_PREFIXES = [
@@ -816,7 +816,7 @@ export async function convertOfficeDocumentToPdf(filePath, originalName, outputD
     if (ext === '.rtf') {
       return await convertRtf(filePath, outputDir, originalName);
     }
-    if (['.txt', '.csv', '.md', '.json', '.xml', '.log'].includes(ext)) {
+    if (['.txt', '.csv', '.md', '.json', '.xml', '.log', '.html', '.htm'].includes(ext)) {
       return await convertTextOrCsv(filePath, outputDir, originalName);
     }
     // Fallback: extract ascii text

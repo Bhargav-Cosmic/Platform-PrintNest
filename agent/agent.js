@@ -979,10 +979,17 @@ function setupSocket() {
       void drainJobQueue();
     }, 30_000);
 
+    const runAutoUpdateCheck = async () => {
+      const checked = await updater.checkForUpdates();
+      if (checked?.status === 'update_available' && config.autoUpdate !== false) {
+        emitAgentLog('INFO', `New PrintNest Agent v${checked.latest_version} available; starting automatic in-app update...`, { source: 'updater' });
+        await updater.downloadAndApplyUpdate();
+      }
+    };
     if (updateTimer) clearInterval(updateTimer);
-    void updater.checkForUpdates();
+    void runAutoUpdateCheck();
     updateTimer = setInterval(() => {
-      void updater.checkForUpdates();
+      void runAutoUpdateCheck();
     }, 15 * 60 * 1000);
 
     // Flush recent logs on reconnect

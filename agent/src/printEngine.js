@@ -6,11 +6,141 @@ import https from 'https';
 import { spawn, execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
 import { preparePrintPdf } from './pdfLayout.js';
 import { isLocalOfficeExtension, convertOfficeFileLocally } from './localOfficeConverter.js';
 import { readSpoolerState } from './spoolerStatus.js';
+
+const printerLocks = new Map();
+
+function withPrinterLock(printerName, taskFn) {
+  const key = String(printerName || '__default__').toLowerCase();
+  const prev = printerLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => taskFn());
+  const tracked = next.catch(() => {}).finally(() => {
+    if (printerLocks.get(key) === tracked) {
+      printerLocks.delete(key);
+    }
+  });
+  printerLocks.set(key, tracked);
+  return next;
+}
+
+const SUPPORTED_RASTER_IMAGE_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.gif'
+]);
+
+async function normalizeImageToPngBuffer(inputPath) {
+  const rawBytes = fs.readFileSync(inputPath);
+  const sharpMod = await import('sharp').catch(() => null);
+  if (sharpMod?.default) {
+    return sharpMod.default(rawBytes)
+      .rotate()
+      .flatten({ background: '#ffffff' })
+      .png()
+      .toBuffer();
+  }
+
+  if (process.platform === 'win32') {
+    const tempPng = path.join(os.tmpdir(), `pn_img_${randomUUID()}.png`);
+    const escapedSrc = path.resolve(inputPath).replace(/'/g, "''");
+    const escapedDst = path.resolve(tempPng).replace(/'/g, "''");
+    const psScript = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile('${escapedSrc}')
+try {
+  $orientProp = $null
+  try { $orientProp = $img.GetPropertyItem(0x0112) } catch {}
+  if ($orientProp -and $orientProp.Value.Length -ge 2) {
+    $val = [BitConverter]::ToUInt16($orientProp.Value, 0)
+    switch ($val) {
+      2 { $img.RotateFlip([System.Drawing.RotateFlipType]::RotateNoneFlipX) }
+      3 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone) }
+      4 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipX) }
+      5 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipX) }
+      6 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone) }
+      7 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipX) }
+      8 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone) }
+    }
+  }
+  $bmp = New-Object System.Drawing.Bitmap($img.Width, $img.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $g.Clear([System.Drawing.Color]::White)
+      $g.DrawImage($img, 0, 0, $img.Width, $img.Height)
+    } finally { $g.Dispose() }
+    $bmp.Save('${escapedDst}', [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bmp.Dispose() }
+} finally { $img.Dispose() }`;
+    try {
+      await new Promise((resolve, reject) => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true, timeout: 15000 }, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+      if (fs.existsSync(tempPng) && fs.statSync(tempPng).size > 0) {
+        return fs.readFileSync(tempPng);
+      }
+    } finally {
+      try { if (fs.existsSync(tempPng)) fs.unlinkSync(tempPng); } catch (_) {}
+    }
+  }
+
+  return rawBytes;
+}
+
+function findGhostscriptExecutable(pathExists = fs.existsSync) {
+  const candidates = [];
+  if (process.env.GHOSTSCRIPT_PATH) candidates.push(process.env.GHOSTSCRIPT_PATH);
+  if (process.platform === 'win32') {
+    for (const baseDir of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)) {
+      const gsRoot = path.join(baseDir, 'gs');
+      if (pathExists(gsRoot)) {
+        try {
+          for (const entry of fs.readdirSync(gsRoot)) {
+            candidates.push(path.join(gsRoot, entry, 'bin', 'gswin64c.exe'));
+            candidates.push(path.join(gsRoot, entry, 'bin', 'gswin32c.exe'));
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  for (const dir of String(process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const bin of process.platform === 'win32' ? ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'] : ['gs']) {
+      candidates.push(path.join(dir, bin));
+    }
+  }
+  return candidates.find(c => c && pathExists(c)) || null;
+}
+
+async function convertPdfToGrayscale(inputPdfPath, outputPdfPath, timeoutMs = 45000) {
+  const gsBin = findGhostscriptExecutable();
+  if (!gsBin) return { converted: false, path: inputPdfPath };
+  await new Promise((resolve, reject) => {
+    execFile(gsBin, [
+      '-sDEVICE=pdfwrite',
+      '-sColorConversionStrategy=Gray',
+      '-dProcessColorModel=/DeviceGray',
+      '-dPDFUseOldCMS=false',
+      '-dNOPAUSE',
+      '-dBATCH',
+      '-dQUIET',
+      `-sOutputFile=${outputPdfPath}`,
+      inputPdfPath
+    ], { windowsHide: true, timeout: timeoutMs }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+  if (fs.existsSync(outputPdfPath) && fs.statSync(outputPdfPath).size > 0) {
+    return { converted: true, path: outputPdfPath };
+  }
+  return { converted: false, path: inputPdfPath };
+}
 
 export class PrintDownloadError extends Error {
   constructor(message, { statusCode = null, url = '', code = 'DOWNLOAD_FAILED', cause = null } = {}) {
@@ -114,10 +244,17 @@ export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://lo
 export async function ensurePrintablePdf(filePath) {
   const ext = path.extname(filePath).toLowerCase();
 
-  const wrapImageBufferToPdf = async (imageBytes, isPng) => {
+  const wrapNormalizedImageToPdf = async (sourcePath) => {
+    const pngBytes = await normalizeImageToPngBuffer(sourcePath);
     const pdfDoc = await PDFDocument.create();
-    const img = isPng ? await pdfDoc.embedPng(imageBytes) : await pdfDoc.embedJpg(imageBytes);
+    let img;
+    try {
+      img = await pdfDoc.embedPng(pngBytes);
+    } catch (_) {
+      img = await pdfDoc.embedJpg(pngBytes);
+    }
     const page = pdfDoc.addPage([img.width, img.height]);
+    page.drawRectangle({ x: 0, y: 0, width: img.width, height: img.height, color: rgb(1, 1, 1) });
     page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
     const pdfBytes = await pdfDoc.save();
     const pdfPath = filePath.replace(/\.[^/.]+$/, '.pdf');
@@ -130,15 +267,18 @@ export async function ensurePrintablePdf(filePath) {
 
   if (ext === '.pdf') {
     const descriptor = fs.openSync(filePath, 'r');
-    const header = Buffer.alloc(8);
-    try { fs.readSync(descriptor, header, 0, 8, 0); } finally { fs.closeSync(descriptor); }
+    const header = Buffer.alloc(12);
+    try { fs.readSync(descriptor, header, 0, 12, 0); } finally { fs.closeSync(descriptor); }
 
-    // Detect image bytes even when temporary download path used a .pdf extension
-    if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) {
-      return wrapImageBufferToPdf(fs.readFileSync(filePath), true);
-    }
-    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
-      return wrapImageBufferToPdf(fs.readFileSync(filePath), false);
+    const isPng = header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
+    const isJpg = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+    const isGif = header.subarray(0, 4).toString('ascii') === 'GIF8';
+    const isBmp = header.subarray(0, 2).toString('ascii') === 'BM';
+    const isWebp = header.subarray(0, 4).toString('ascii') === 'RIFF' && header.subarray(8, 12).toString('ascii') === 'WEBP';
+    const isTiff = (header[0] === 0x49 && header[1] === 0x49 && header[2] === 0x2a && header[3] === 0x00)
+      || (header[0] === 0x4d && header[1] === 0x4d && header[2] === 0x00 && header[3] === 0x2a);
+    if (isPng || isJpg || isGif || isBmp || isWebp || isTiff) {
+      return wrapNormalizedImageToPdf(filePath);
     }
 
     if (header.subarray(0, 5).toString('ascii') !== '%PDF-') {
@@ -150,16 +290,34 @@ export async function ensurePrintablePdf(filePath) {
       if (parsed.getPageCount() < 1) {
         throw new Error('PDF contains zero pages.');
       }
+      if (parsed.isEncrypted) {
+        try {
+          const probe = await PDFDocument.create();
+          await probe.embedPdf(parsed, [0]);
+        } catch (_) {
+          throw new PrintExecutionError('This PDF is password-protected. Please upload an unlocked PDF.', {
+            code: 'ENCRYPTED_PDF_NOT_SUPPORTED',
+            submitted: false
+          });
+        }
+      }
     } catch (parseErr) {
+      if (parseErr?.code === 'ENCRYPTED_PDF_NOT_SUPPORTED') throw parseErr;
+      if (/encrypted|password/i.test(parseErr?.message || '')) {
+        throw new PrintExecutionError('This PDF is password-protected. Please upload an unlocked PDF.', {
+          code: 'ENCRYPTED_PDF_NOT_SUPPORTED',
+          submitted: false,
+          cause: parseErr
+        });
+      }
       throw new Error(`PDF validation failed: ${parseErr.message}`);
     }
     return filePath;
   }
 
-  // If image, convert to PDF using pure JS pdf-lib
-  if (['.jpg', '.jpeg', '.png'].includes(ext)) {
-    const imageBytes = fs.readFileSync(filePath);
-    return wrapImageBufferToPdf(imageBytes, ext === '.png');
+  // If raster image, normalize EXIF + flatten transparency onto white + convert to PDF
+  if (SUPPORTED_RASTER_IMAGE_EXTENSIONS.has(ext)) {
+    return wrapNormalizedImageToPdf(filePath);
   }
 
   // Fallback: convert local Word, Excel, PowerPoint, ODF, or RTF files when delivered raw to the agent
@@ -570,27 +728,41 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     const targetCollate = printConfig.collate === false ? '$false' : '$true';
     const rawPaper = String(mapping.summary.paperSize || 'A4').trim();
     const safePaper = /^(A3|A4|A5|Letter|Legal|Tabloid|Ledger)$/i.test(rawPaper) ? rawPaper : '';
+    const rawTray = String(mapping.summary.tray || '').trim();
+    const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
+    const safeTray = (!isAutoTray && /^[A-Za-z0-9 _.-]{1,64}$/.test(rawTray)) ? rawTray.replace(/'/g, "''") : '';
     const script = [
-      "$ErrorActionPreference = 'SilentlyContinue'",
+      "$ErrorActionPreference = 'Stop'",
       `$p = '${escaped}'`,
       '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
       '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
       'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
-      '$existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID)',
-      '$orig = Get-PrintConfiguration -PrinterName $p',
+      '$existingJobs = @(); try { $existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID) } catch {}',
+      '$warnings = @()',
+      '$orig = $null; try { $orig = Get-PrintConfiguration -PrinterName $p } catch {}',
       'if ($orig) {',
       '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs }',
-      `  if ([string]$orig.DuplexingMode -ne '${targetDuplex}') { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null }`,
-      `  if ([bool]$orig.Color -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null }`,
-      `  if ([bool]$orig.Collate -ne ${targetCollate}) { Set-PrintConfiguration -PrinterName $p -Collate ${targetCollate} | Out-Null }`,
-      safePaper ? `  if ([string]$orig.PaperSize -ne '${safePaper}') { Set-PrintConfiguration -PrinterName $p -PaperSize '${safePaper}' | Out-Null }` : '',
+      `  try { if ([string]$orig.DuplexingMode -ne '${targetDuplex}') { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null } } catch { $warnings += "Duplex DEVMODE skipped: $($_.Exception.Message)" }`,
+      `  try { if ([bool]$orig.Color -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null } } catch { $warnings += "Color DEVMODE skipped: $($_.Exception.Message)" }`,
+      `  try { if ([bool]$orig.Collate -ne ${targetCollate}) { Set-PrintConfiguration -PrinterName $p -Collate ${targetCollate} | Out-Null } } catch { $warnings += "Collate DEVMODE skipped: $($_.Exception.Message)" }`,
+      safePaper ? `  try { if ([string]$orig.PaperSize -ne '${safePaper}') { Set-PrintConfiguration -PrinterName $p -PaperSize '${safePaper}' | Out-Null } } catch { $warnings += "PaperSize DEVMODE skipped: $($_.Exception.Message)" }` : '',
+      safeTray ? `  try { Set-PrintConfiguration -PrinterName $p -PaperSource '${safeTray}' | Out-Null } catch { $warnings += "PaperSource '${safeTray}' rejected by driver; falling back to default tray." }` : '',
+      '  $saved.warnings = $warnings',
       '  $saved | ConvertTo-Json -Compress',
       '} else {',
-      '  @{ existingJobs = $existingJobs } | ConvertTo-Json -Compress',
+      '  @{ existingJobs = $existingJobs; warnings = $warnings } | ConvertTo-Json -Compress',
       '}'
     ].filter(Boolean).join('; ');
-    const res = await runPsConfig(script);
-    try { return res.stdout ? JSON.parse(res.stdout) : null; } catch { return null; }
+    try {
+      const res = await runPsConfig(script);
+      const parsed = res.stdout ? JSON.parse(res.stdout) : null;
+      if (Array.isArray(parsed?.warnings)) {
+        for (const w of parsed.warnings) mapping.warnings.push(w);
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
   };
 
   const restoreDriverConfig = async (saved) => {
@@ -598,21 +770,21 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     const escaped = printerName.replace(/'/g, "''");
     const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
     if (saved.origDuplex && /^(OneSided|TwoSidedLongEdge|TwoSidedShortEdge)$/.test(saved.origDuplex)) {
-      cmds.push(`Set-PrintConfiguration -PrinterName $p -DuplexingMode '${saved.origDuplex}' | Out-Null`);
+      cmds.push(`try { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${saved.origDuplex}' | Out-Null } catch {}`);
     }
     if (typeof saved.origColor === 'boolean') {
-      cmds.push(`Set-PrintConfiguration -PrinterName $p -Color ${saved.origColor ? '$true' : '$false'} | Out-Null`);
+      cmds.push(`try { Set-PrintConfiguration -PrinterName $p -Color ${saved.origColor ? '$true' : '$false'} | Out-Null } catch {}`);
     }
     if (typeof saved.origCollate === 'boolean') {
-      cmds.push(`Set-PrintConfiguration -PrinterName $p -Collate ${saved.origCollate ? '$true' : '$false'} | Out-Null`);
+      cmds.push(`try { Set-PrintConfiguration -PrinterName $p -Collate ${saved.origCollate ? '$true' : '$false'} | Out-Null } catch {}`);
     }
     if (saved.origPaper && /^[A-Za-z0-9]+$/.test(saved.origPaper)) {
-      cmds.push(`Set-PrintConfiguration -PrinterName $p -PaperSize '${saved.origPaper}' | Out-Null`);
+      cmds.push(`try { Set-PrintConfiguration -PrinterName $p -PaperSize '${saved.origPaper}' | Out-Null } catch {}`);
     }
-    if (cmds.length > 2) await runPsConfig(cmds.join('; '));
+    if (cmds.length > 2) await runPsConfig(cmds.join('; ')).catch(() => {});
   };
 
-  return new Promise((resolve, reject) => {
+  return withPrinterLock(printerName, () => new Promise((resolve, reject) => {
     let child;
     let spawned = false;
     let settled = false;
@@ -753,36 +925,55 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         }));
       }, timeout);
     })();
-  });
+  }));
 }
 
-/** Applies N-up/margins/custom scale in a temporary PDF, then invokes Sumatra. */
+/** Applies N-up/margins/custom scale in a temporary PDF, converts to grayscale if requested and Ghostscript is available, then invokes Sumatra. */
 export async function printPdfWithSettings(filePath, printConfig = {}, options = {}) {
   const ext = path.extname(filePath);
-  const preparedPath = path.join(options.tempDirectory || path.dirname(filePath), `${path.basename(filePath, ext)}_${randomUUID()}_layout.pdf`);
+  const baseDir = options.tempDirectory || path.dirname(filePath);
+  const preparedPath = path.join(baseDir, `${path.basename(filePath, ext)}_${randomUUID()}_layout.pdf`);
+  const grayPath = path.join(baseDir, `${path.basename(filePath, ext)}_${randomUUID()}_gray.pdf`);
   let prepared;
+  let grayGenerated = false;
   try {
     prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
+    let finalPrintPath = prepared.path;
+    const isBw = ['bw', 'black_and_white', 'monochrome'].includes(String(printConfig.color_mode || 'bw').toLowerCase());
+    if (isBw && !options.mockSpooler) {
+      try {
+        const grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
+        if (grayRes.converted) {
+          finalPrintPath = grayRes.path;
+          grayGenerated = true;
+        }
+      } catch (_) {
+        // Fall back cleanly to prepared PDF + monochrome driver/CLI flags
+      }
+    }
     const execOpts = {
       ...options,
       layoutApplied: prepared.layoutApplied,
       pageRangeApplied: prepared.pageRangeApplied
     };
     try {
-      return await executeSumatraPrint(prepared.path, printConfig, execOpts);
+      return await executeSumatraPrint(finalPrintPath, printConfig, execOpts);
     } catch (nativeErr) {
       // If PrintNestPrinter.exe failed before submitting to Windows spooler (e.g., WinRT/COM issue on older Windows),
       // fall back automatically to SumatraPDF.exe when no blocking offline/policy error occurred.
-      const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND'].includes(nativeErr?.code)
-        || /does not support|not supported|not installed|offline/i.test(nativeErr?.message || '');
+      const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND', 'ENCRYPTED_PDF_NOT_SUPPORTED'].includes(nativeErr?.code)
+        || /does not support|not supported|not installed|offline|password-protected/i.test(nativeErr?.message || '');
       if (!execOpts.engine && !isDriverOrPolicyBlock && process.platform === 'win32' && !options.mockSpooler && !options.outputFile) {
-        return await executeSumatraPrint(prepared.path, printConfig, { ...execOpts, engine: 'sumatra' });
+        return await executeSumatraPrint(finalPrintPath, printConfig, { ...execOpts, engine: 'sumatra' });
       }
       throw nativeErr;
     }
   } finally {
     if (prepared?.generated && fs.existsSync(prepared.path)) {
       try { fs.unlinkSync(prepared.path); } catch (_) { /* best-effort cleanup of generated temporary output */ }
+    }
+    if (grayGenerated && fs.existsSync(grayPath)) {
+      try { fs.unlinkSync(grayPath); } catch (_) { /* best-effort cleanup of temporary grayscale output */ }
     }
   }
 }

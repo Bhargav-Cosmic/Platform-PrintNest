@@ -1,3 +1,5 @@
+import { getRecommendedDuplexSide } from '../../client/src/utils/printLayoutGeometry.js';
+
 export const SUPPORTED_PAPER_SIZES = ['A4', 'A3', 'A5', 'Letter', 'Legal', 'Tabloid', 'Ledger'];
 export const SUPPORTED_NUP = [1, 2, 4, 6, 8, 9, 16];
 export const PRINT_SETTING_TOKEN_HELP = 'SumatraPDF & Win32 DEVMODE printer mapping; N-up, custom ranges, margins, and custom scale are prepared into the PDF before printing.';
@@ -72,10 +74,18 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
   if (colorCaps.state === 'unknown') warnings.push('Printer colour capability is unknown; the requested mode is being sent to the driver.');
   settingsTokens.push(isColor ? 'color' : 'monochrome');
 
+  const orientation = String(printConfig.orientation || 'portrait').toLowerCase();
+  if (!['portrait', 'landscape'].includes(orientation)) throw new Error(`Unsupported orientation "${orientation}".`);
+  const pagesPerSheet = Number(printConfig.pages_per_sheet ?? printConfig.pagesPerSheet ?? 1);
+  if (!SUPPORTED_NUP.includes(pagesPerSheet)) throw new Error(`Pages per sheet must be one of ${SUPPORTED_NUP.join(', ')}.`);
+
   const sides = String(printConfig.sides || 'single').toLowerCase();
   if (!allowedSides.has(sides)) throw new Error(`Unsupported print sides "${sides}".`);
-  const duplexMode = sides === 'double_short' ? 'short' : 'long';
   const isDuplex = ['double', 'double_long', 'double_short'].includes(sides);
+  const resolvedDuplexSide = sides === 'double'
+    ? getRecommendedDuplexSide(orientation, pagesPerSheet)
+    : sides;
+  const duplexMode = resolvedDuplexSide === 'double_short' ? 'short' : 'long';
   const duplexCaps = settingsFor(printerCapabilities, 'duplex');
   if (isDuplex && duplexCaps.state === 'unsupported') throw new Error(`Selected printer "${printerName}" does not support duplex printing.`);
   if (isDuplex && duplexCaps.state === 'unknown') warnings.push('Printer duplex capability is unknown; the requested mode is being sent to the driver.');
@@ -88,16 +98,16 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
   if (unknownPaper) warnings.push(`Paper size support for "${paperSize}" is unknown; the requested size is being sent to the driver.`);
   settingsTokens.push(`paper=${paperSize}`);
 
-  const orientation = String(printConfig.orientation || 'portrait').toLowerCase();
-  if (!['portrait', 'landscape'].includes(orientation)) throw new Error(`Unsupported orientation "${orientation}".`);
   // When pdfLayout has already formatted physical sheet pages (e.g. [841.89, 595.28] for landscape),
   // sending "landscape" again to SumatraPDF causes double-rotation on Windows print drivers.
   if (!options.layoutApplied || orientation === 'portrait') {
     settingsTokens.push(orientation);
   }
 
-  const tray = String(printConfig.paper_tray ?? printConfig.paperTray ?? 'default').trim();
-  if (tray && !['default', 'auto', 'automatic'].includes(tray.toLowerCase())) {
+  const AUTO_TRAY_VALUES = new Set(['', 'auto', 'automatic', 'default', 'any', 'printer_auto']);
+  const tray = String(printConfig.paper_tray ?? printConfig.paperTray ?? 'auto').trim();
+  const isAutoTray = AUTO_TRAY_VALUES.has(tray.toLowerCase());
+  if (!isAutoTray) {
     const trays = settingsFor(printerCapabilities, 'trays');
     const records = Array.isArray(printerCapabilities.tray_records) ? printerCapabilities.tray_records : [];
     const matchedRecord = records.find(r =>
@@ -113,10 +123,6 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
     if (unknownTray) throw new Error(`Input tray "${tray}" was requested, but this printer's tray capabilities are unknown.`);
     if (effectiveBinName.includes(',')) throw new Error('Input tray names containing commas cannot be represented safely in Sumatra settings.');
     settingsTokens.push(`bin=${effectiveBinName}`);
-  } else if (['auto', 'automatic'].includes(tray.toLowerCase())) {
-    const trays = settingsFor(printerCapabilities, 'trays');
-    if (trays.state !== 'detected') throw new Error('Automatic tray selection was requested, but tray capabilities are unknown.');
-    settingsTokens.push('bin=auto');
   }
 
   const pageRange = String(printConfig.page_range || printConfig.page_range_input || '').trim();
@@ -133,10 +139,11 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
       throw new Error(`Scaling mode "${scaling}" must be applied to the PDF before invoking Sumatra.`);
     }
     settingsTokens.push(scaling === 'actual' ? 'noscale' : 'fit');
+  } else {
+    // Always pass noscale when layout/margins/scale/N-up are already baked into the PDF
+    settingsTokens.push('noscale');
   }
 
-  const pagesPerSheet = Number(printConfig.pages_per_sheet ?? printConfig.pagesPerSheet ?? 1);
-  if (!SUPPORTED_NUP.includes(pagesPerSheet)) throw new Error(`Pages per sheet must be one of ${SUPPORTED_NUP.join(', ')}.`);
   if (pagesPerSheet > 1 && !options.layoutApplied) throw new Error('N-up layout must be imposed into the PDF before invoking Sumatra.');
 
   if (settingsTokens.length) cliArgs.push('-print-settings', settingsTokens.join(','));
@@ -153,7 +160,7 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
     '--scale', options.layoutApplied && scalingArg === 'custom' ? 'actual' : scalingArg,
     '--collate', printConfig.collate === false ? 'false' : 'true'
   ];
-  if (tray && !['default', 'auto', 'automatic'].includes(tray.toLowerCase())) {
+  if (!isAutoTray) {
     nativeArgs.push('--tray', tray);
   }
   if (scaling === 'custom' && !options.layoutApplied) {
@@ -165,6 +172,6 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
     nativeArgs,
     settingsTokens,
     warnings,
-    summary: { printer: printerName, copies, color: isColor ? 'color' : 'bw', sides, paperSize, orientation, scaling, pagesPerSheet, tray }
+    summary: { printer: printerName, copies, color: isColor ? 'color' : 'bw', sides: isDuplex ? resolvedDuplexSide : 'single', paperSize, orientation, scaling, pagesPerSheet, tray }
   };
 }

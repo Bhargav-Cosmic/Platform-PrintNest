@@ -28,7 +28,7 @@ import paymentsRoutes from './routes/payments.js';
 import webhooksRoutes from './routes/webhooks.js';
 import subscriptionsRoutes from './routes/subscriptions.js';
 import subscriptionWebhooksRoutes from './routes/subscriptionWebhooks.js';
-import { dispatchMethodBJob, getPrintExecutionMode } from './services/printAgentMethod.js';
+import { dispatchActiveAgentJob, getPrintExecutionMode } from './services/printAgentMethod.js';
 import { consumeAgentFileGrant, consumeAgentFileGrantAsync, createAgentJobPayload, revokeAgentOrderGrants } from './services/fileAccess.js';
 import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
 import { localFileStorage } from './services/storage/localFileStorage.js';
@@ -316,7 +316,7 @@ io.on('connection', (socket) => {
     if (getPrintExecutionMode(latestShop) === 'normal') {
       for (const order of shopOrders.filter(item => item.status === 'queued' && item.payment?.status === 'paid')) {
         if (order.type === 'print' || (Array.isArray(order.files) && order.files.length > 0)) {
-          dispatchMethodBJob(socket, latestShop, createAgentJobPayload(order), { direct: true });
+          dispatchActiveAgentJob(socket, latestShop, createAgentJobPayload(order), { direct: true });
         }
       }
     }
@@ -359,110 +359,7 @@ io.on('connection', (socket) => {
     io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
   });
 
-  // 1b. Method B (Visual / Automated Desktop UI Agent) Registration & Heartbeat
-  socket.on('visual_agent:register', async (data = {}) => {
-    const token = String(data.visual_agent_token || data.agent_token || '').trim();
-    const shop = token ? store.shops.find(s => s.settings?.visual_agent?.token === token) : null;
-    if (!shop) {
-      socket.emit('visual_agent:error', { message: 'Invalid Method B agent token. Re-pair in Method B setup.' });
-      return;
-    }
-
-    socket.shopId = shop.id;
-    socket.isAgent = true;
-    socket.isVisualAgent = true;
-    socket.join(`visual_agent_${shop.id}`);
-
-    const prevVisual = shop.settings?.visual_agent || {};
-    const prevStatus = prevVisual.status || {};
-    const printers = Array.isArray(data.printers) ? data.printers : (prevStatus.detected_printers || []);
-    const selectedPrinters = Array.isArray(prevStatus.selected_printers) && prevStatus.selected_printers.length > 0
-      ? prevStatus.selected_printers
-      : (prevStatus.default_printer ? [prevStatus.default_printer] : []);
-
-    const nextStatus = {
-      ...prevStatus,
-      connected: true,
-      device_name: data.device_name || prevStatus.device_name || 'Windows Desktop',
-      version: data.version || prevStatus.version || '1.0.0',
-      last_seen: new Date().toISOString(),
-      desktop_unlocked: typeof data.desktop_unlocked === 'boolean' ? data.desktop_unlocked : prevStatus.desktop_unlocked ?? null,
-      available_readers: Array.isArray(data.available_readers) ? data.available_readers : (prevStatus.available_readers || []),
-      reader_preference: prevStatus.reader_preference || data.reader_preference || 'auto',
-      detected_printers: printers,
-      selected_printers: selectedPrinters,
-      default_printer: prevStatus.default_printer || selectedPrinters[0] || (printers[0]?.name || ''),
-      capabilities: data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : (prevStatus.capabilities || {})
-    };
-    const nextSettings = {
-      ...(shop.settings || {}),
-      visual_agent: { ...prevVisual, status: nextStatus }
-    };
-    store.updateShop(shop.id, { settings: nextSettings }, { skipDatabaseSync: true });
-    await store._syncShopUpdateToDb?.(shop.id, { settings: nextSettings });
-
-    const connectLog = appendShopAgentLog(shop.id, {
-      level: 'SUCCESS',
-      message: `Method B Automated UI Agent v${nextStatus.version} connected from ${nextStatus.device_name}.`,
-      source: 'visual_agent'
-    });
-    if (connectLog) io.to(`shop_${shop.id}`).emit('AGENT_LOG_ENTRY', connectLog);
-
-    socket.emit('visual_agent:authenticated', {
-      success: true,
-      shop_id: shop.id,
-      shop_name: shop.name,
-      active: getPrintExecutionMode(shop) === 'interactive',
-      default_printer: nextStatus.default_printer,
-      selected_printers: nextStatus.selected_printers,
-      device_configs: nextStatus.device_configs || {},
-      reader_preference: nextStatus.reader_preference
-    });
-
-    const latestShop = store.getShopById(shop.id);
-    if (getPrintExecutionMode(latestShop) === 'interactive') {
-      let shopOrders = store.getOrdersByShopId(shop.id);
-      try {
-        const dbOrders = await orderRepository.getByShopId(shop.id);
-        if (Array.isArray(dbOrders) && dbOrders.length > 0) {
-          const seen = new Set(shopOrders.map(o => o.id));
-          for (const dbOrder of dbOrders) {
-            if (!seen.has(dbOrder.id)) shopOrders.push(dbOrder);
-          }
-        }
-      } catch (_) {}
-      for (const order of shopOrders.filter(item => item.status === 'queued' && item.payment?.status === 'paid')) {
-        if (order.type === 'print' || (Array.isArray(order.files) && order.files.length > 0)) {
-          dispatchMethodBJob(socket, latestShop, createAgentJobPayload(order), { direct: true });
-        }
-      }
-    }
-    io.to(`shop_${shop.id}`).emit('VISUAL_AGENT_STATUS_CHANGED', nextStatus);
-  });
-
-  socket.on('visual_agent:heartbeat', async (data = {}) => {
-    if (!socket.isVisualAgent || !socket.shopId) return;
-    const shop = store.getShopById(socket.shopId);
-    if (!shop) return;
-    const prevVisual = shop.settings?.visual_agent || {};
-    const prevStatus = prevVisual.status || {};
-    const nextStatus = {
-      ...prevStatus,
-      connected: true,
-      last_seen: new Date().toISOString(),
-      ...(Array.isArray(data.printers) ? { detected_printers: data.printers } : {}),
-      ...(typeof data.desktop_unlocked === 'boolean' ? { desktop_unlocked: data.desktop_unlocked } : {}),
-      ...(Array.isArray(data.available_readers) ? { available_readers: data.available_readers } : {}),
-      ...(data.version ? { version: data.version } : {}),
-      ...(data.capabilities && typeof data.capabilities === 'object' ? { capabilities: data.capabilities } : {})
-    };
-    const nextSettings = {
-      ...(shop.settings || {}),
-      visual_agent: { ...prevVisual, status: nextStatus }
-    };
-    store.updateShop(socket.shopId, { settings: nextSettings }, { skipDatabaseSync: true });
-    io.to(`shop_${socket.shopId}`).emit('VISUAL_AGENT_STATUS_CHANGED', nextStatus);
-  });
+  // 1b. Method B (Visual / Automated Desktop UI Agent) removed — Method A only.
 
   socket.on('agent:mode_updated', (data = {}) => {
     if (!socket.isAgent || !socket.shopId) return;
@@ -540,29 +437,10 @@ io.on('connection', (socket) => {
     const { job_id, status, error_message } = data || {};
     console.log(`[Agent] Job update: ${job_id} -> ${status}`);
 
-    // Handle Hardware Test Prints (Method A or Method B)
-    if (job_id && (job_id.startsWith('TEST-') || job_id.startsWith('vtest_') || data.is_test)) {
+    // Handle Hardware Test Prints (Method A)
+    if (job_id && (job_id.startsWith('TEST-') || data.is_test)) {
       if (!socket.isAgent || !socket.shopId) return;
       const shop = store.getShopById(socket.shopId);
-      if (shop && (socket.isVisualAgent || job_id.startsWith('vtest_'))) {
-        const prevVisual = shop.settings?.visual_agent || {};
-        const prevStatus = prevVisual.status || {};
-        const printerName = data.printer_name || prevStatus.last_test_print?.printer_name || prevStatus.default_printer || null;
-        const testUpdate = {
-          job_id,
-          status,
-          printer_name: printerName,
-          error_message: error_message || null,
-          timestamp: new Date().toISOString()
-        };
-        const nextStatus = { ...prevStatus, last_test_print: testUpdate };
-        const nextSettings = { ...(shop.settings || {}), visual_agent: { ...prevVisual, status: nextStatus } };
-        store.updateShop(socket.shopId, { settings: nextSettings }, { skipDatabaseSync: true });
-        await store._syncShopUpdateToDb?.(socket.shopId, { settings: nextSettings });
-        io.to(`shop_${socket.shopId}`).emit('VISUAL_AGENT_TEST_PRINT_UPDATE', testUpdate);
-        io.to(`shop_${socket.shopId}`).emit('VISUAL_AGENT_STATUS_CHANGED', nextStatus);
-        return;
-      }
       if (shop) {
         const printerName = data.printer_name || shop.agent_status?.last_test_print?.printer_name || null;
         const spoolerCompletion = data.spooler_completion || (status === 'ready' ? 'confirmed' : (status === 'submitted' ? 'submitted' : 'failed'));
@@ -713,23 +591,6 @@ io.on('connection', (socket) => {
   // Disconnection handler
   socket.on('disconnect', () => {
     console.log(`[Socket] Disconnected: ${socket.id}`);
-    if (socket.isVisualAgent && socket.shopId) {
-      console.log(`[VisualAgent] Disconnected for shop: ${socket.shopId}`);
-      const shop = store.getShopById(socket.shopId);
-      if (shop) {
-        const prevVisual = shop.settings?.visual_agent || {};
-        const nextStatus = {
-          ...(prevVisual.status || {}),
-          connected: false,
-          last_seen: new Date().toISOString()
-        };
-        store.updateShop(socket.shopId, {
-          settings: { ...(shop.settings || {}), visual_agent: { ...prevVisual, status: nextStatus } }
-        }, { skipDatabaseSync: true });
-        io.to(`shop_${socket.shopId}`).emit('VISUAL_AGENT_STATUS_CHANGED', nextStatus);
-      }
-      return;
-    }
     if (socket.isAgent && socket.shopId) {
       console.log(`[Agent] Agent disconnected for shop: ${socket.shopId}`);
       store.updateShop(socket.shopId, {

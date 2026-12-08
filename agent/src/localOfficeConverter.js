@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 const execFileAsync = promisify(execFile);
 
@@ -11,7 +11,8 @@ export const LOCAL_OFFICE_EXTENSIONS = new Set([
   '.doc', '.docx', '.dot', '.dotx', '.docm',
   '.xls', '.xlsx', '.xlsm', '.xlsb', '.xlt', '.xltx',
   '.ppt', '.pptx', '.pptm', '.pot', '.potx', '.pps', '.ppsx',
-  '.odt', '.ods', '.odp', '.rtf'
+  '.odt', '.ods', '.odp', '.rtf',
+  '.html', '.htm', '.txt', '.csv'
 ]);
 
 export function isLocalOfficeExtension(filePath = '') {
@@ -143,6 +144,47 @@ try {
         await PDFDocument.load(fs.readFileSync(outputPdf), { ignoreEncryption: true });
         return outputPdf;
       }
+    }
+    if (['.html', '.htm', '.txt', '.csv'].includes(ext)) {
+      const rawText = fs.readFileSync(filePath, 'utf8');
+      const plainText = ['.html', '.htm'].includes(ext)
+        ? rawText
+            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<(br|p|div|li|tr|h[1-6])[^>]*>/gi, '\n')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+        : rawText;
+      const pdfDoc = await PDFDocument.create();
+      const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      const fontSize = 10;
+      const lineHeight = 14;
+      const margin = 40;
+      const pageW = 595.28;
+      const pageH = 841.89;
+      const maxChars = 90;
+      const wrappedLines = [];
+      for (const rawLine of plainText.replace(/\r\n?/g, '\n').split('\n')) {
+        const clean = rawLine.replace(/[^\x20-\x7E\t]/g, ' ').replace(/\t/g, '  ');
+        if (!clean.length) { wrappedLines.push(''); continue; }
+        for (let i = 0; i < clean.length; i += maxChars) wrappedLines.push(clean.slice(i, i + maxChars));
+      }
+      if (!wrappedLines.length) wrappedLines.push(path.basename(filePath));
+      let page = pdfDoc.addPage([pageW, pageH]);
+      let y = pageH - margin;
+      for (const line of wrappedLines) {
+        if (y < margin) {
+          page = pdfDoc.addPage([pageW, pageH]);
+          y = pageH - margin;
+        }
+        if (line) page.drawText(line, { x: margin, y, size: fontSize, font, color: rgb(0.1, 0.1, 0.1) });
+        y -= lineHeight;
+      }
+      fs.writeFileSync(outputPdf, await pdfDoc.save());
+      return outputPdf;
     }
   }
 

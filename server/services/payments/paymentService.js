@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { store, publicOrder, customerOrder } from '../../data/store.js';
 import { createAgentJobPayload } from '../fileAccess.js';
-import { dispatchMethodBJob } from '../printAgentMethod.js';
+import { dispatchActiveAgentJob } from '../printAgentMethod.js';
 import { orderRepository, activeDatabaseMode } from '../../repositories/index.js';
 import {
   defaultRazorpayProvider,
@@ -77,7 +77,7 @@ export async function dispatchPaidPrintOrder(order, io = null) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(order));
     io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(order));
     const payload = createAgentJobPayload(order);
-    dispatchMethodBJob(io, store.getShopById(order.shop_id), payload);
+    dispatchActiveAgentJob(io, store.getShopById(order.shop_id), payload);
   } else if (io) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(order));
   }

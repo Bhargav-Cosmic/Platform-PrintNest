@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 import { randomBytes, createHash } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { store } from '../data/store.js';
-import { consumePairingCode, consumeVisualPairingCode } from '../services/agentPairing.js';
+import { consumePairingCode } from '../services/agentPairing.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { orderRepository } from '../repositories/index.js';
 import { createAgentJobPayload } from '../services/fileAccess.js';
@@ -181,34 +181,6 @@ router.head('/download', (req, res) => {
 router.get('/download/installer', (req, res) => res.redirect('/api/agent/download'));
 
 /**
- * Download standalone Windows Desktop UI Agent (.exe) for Method B
- * GET /api/agent/visual/download
- */
-router.get('/visual/download', (req, res) => {
-  const exePath = path.join(__dirname, '../public/downloads/PrintNest-MethodB-Agent.exe');
-  if (!fs.existsSync(exePath)) {
-    return res.status(404).json({ success: false, message: 'Method B Windows executable is not published yet.' });
-  }
-  res.setHeader('Cache-Control', 'no-cache');
-  return res.download(exePath, 'PrintNest-MethodB-Agent.exe', (err) => {
-    if (err && !res.headersSent) {
-      return res.status(500).json({ success: false, message: 'Failed to download Method B agent.' });
-    }
-  });
-});
-
-router.head('/visual/download', (req, res) => {
-  const exePath = path.join(__dirname, '../public/downloads/PrintNest-MethodB-Agent.exe');
-  if (!fs.existsSync(exePath)) return res.status(404).end();
-  const stat = fs.statSync(exePath);
-  res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
-  res.setHeader('Content-Disposition', 'attachment; filename="PrintNest-MethodB-Agent.exe"');
-  res.setHeader('Content-Length', stat.size);
-  res.setHeader('Cache-Control', 'no-cache');
-  return res.status(200).end();
-});
-
-/**
  * Generate a dynamic Test Page PDF for hardware printer verification
  * GET /api/agent/test-page.pdf
  */
@@ -240,9 +212,7 @@ router.post('/jobs/:jobId/refresh-grants', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, private');
   const auth = req.get('authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : (req.get('x-agent-token') || '').trim();
-  const shop = token
-    ? (store.getShopByAgentToken(token) || store.shops.find(s => s.settings?.visual_agent?.token === token) || null)
-    : null;
+  const shop = token ? store.getShopByAgentToken(token) : null;
   if (!shop) {
     return res.status(401).json({ success: false, message: 'Invalid or missing agent authentication token.' });
   }
@@ -287,36 +257,6 @@ router.post('/pair', rateLimit({ windowMs: 15 * 60 * 1000, max: 12, keyPrefix: '
   res.setHeader('Cache-Control', 'no-store, private');
   req.app.get('io')?.in(`agent_${shopId}`).disconnectSockets(true);
   return res.json({ success: true, data: { agent_token: token, shop_id: shop.id, shop_name: shop.name } });
-});
-
-router.post('/visual/pair', rateLimit({ windowMs: 15 * 60 * 1000, max: 12, keyPrefix: 'visual-agent-pair' }), async (req, res) => {
-  const code = String(req.body?.code || '').trim();
-  if (!/^\d{6}$/.test(code)) return res.status(400).json({ success: false, message: 'Enter the six-digit Method B pairing code from the shop dashboard.' });
-
-  const shopId = consumeVisualPairingCode(code);
-  if (!shopId) return res.status(401).json({ success: false, message: 'That Method B pairing code is invalid, expired, or already used.' });
-  const shop = store.getShopById(shopId);
-  if (!shop) return res.status(404).json({ success: false, message: 'Shop no longer exists.' });
-
-  const token = `pn_vagent_${randomBytes(32).toString('hex')}`;
-  const prevVisual = shop.settings?.visual_agent || {};
-  const nextSettings = {
-    ...(shop.settings || {}),
-    visual_agent: {
-      ...prevVisual,
-      token,
-      status: {
-        ...(prevVisual.status || {}),
-        connected: false,
-        last_seen: null
-      }
-    }
-  };
-  store.updateShop(shopId, { settings: nextSettings }, { skipDatabaseSync: true });
-  await store._syncShopUpdateToDb?.(shopId, { settings: nextSettings });
-  res.setHeader('Cache-Control', 'no-store, private');
-  req.app.get('io')?.in(`visual_agent_${shopId}`).disconnectSockets(true);
-  return res.json({ success: true, data: { visual_agent_token: token, shop_id: shop.id, shop_name: shop.name } });
 });
 
 export default router;

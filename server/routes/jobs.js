@@ -11,7 +11,7 @@ import { localFileStorage } from '../services/storage/localFileStorage.js';
 import { calculateOrderQuote } from './orders.js';
 import { persistOrder } from '../services/orderPersistence.js';
 import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
-import { dispatchMethodBJob } from '../services/printAgentMethod.js';
+import { dispatchActiveAgentJob } from '../services/printAgentMethod.js';
 
 const router = express.Router();
 
@@ -304,7 +304,7 @@ async function handleOrderSubmission(req, res, paymentStatus) {
     // 2. Dispatch to Desktop Print Agent room ONLY once payment is completed (paid)
     if (newOrder.payment.status === 'paid') {
       const payload = createAgentJobPayload(newOrder);
-      dispatchMethodBJob(io, shop, payload);
+      dispatchActiveAgentJob(io, shop, payload);
     }
   }
 

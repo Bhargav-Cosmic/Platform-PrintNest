@@ -32,11 +32,9 @@ test('Shared layout geometry resolves N-up uniformly for both Printer and Xerox 
 
 test('Duplex binding follows orientation and pages per sheet', () => {
   for (const pagesPerSheet of SUPPORTED_NUP) {
-    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), 'double_long');
-    assert.equal(
-      getRecommendedDuplexSide('landscape', pagesPerSheet),
-      pagesPerSheet === 1 ? 'double_long' : 'double_short'
-    );
+    const inverted = [2, 6, 8].includes(pagesPerSheet);
+    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), inverted ? 'double_short' : 'double_long');
+    assert.equal(getRecommendedDuplexSide('landscape', pagesPerSheet), inverted ? 'double_long' : 'double_short');
   }
 });
 

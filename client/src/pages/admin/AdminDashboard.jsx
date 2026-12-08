@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createSocket } from '../../utils/socket';
 import { QRCodeSVG } from 'qrcode.react';
 import PrinterAndAgentSetup from '../../components/PrinterAndAgentSetup';
-import MethodBVisualAgentSetup from '../../components/MethodBVisualAgentSetup';
 import SubscriptionBillingSettings from '../../components/SubscriptionBillingSettings';
 import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
 import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
@@ -101,7 +100,6 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [pairingCode, setPairingCode] = useState(null);
-  const [visualAgentConnected, setVisualAgentConnected] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [successToast, setSuccessToast] = useState('');
 
@@ -184,10 +182,6 @@ export default function AdminDashboard() {
       if (isManual) setRefreshing(true);
       const data = await apiRequest('/api/admin/overview', { headers: authHeaders });
       setOverview(data);
-      setVisualAgentConnected(Boolean(
-        data?.shop_info?.visual_agent_connected
-        ?? data?.shop?.settings?.visual_agent?.status?.connected
-      ));
       setOrders(data.recent_orders || []);
       
       try {
@@ -240,28 +234,6 @@ export default function AdminDashboard() {
 
     socket.on('SHOP_UPDATED', () => {
       fetchData();
-    });
-
-    socket.on('VISUAL_AGENT_STATUS_CHANGED', (nextVisualStatus) => {
-      setVisualAgentConnected(Boolean(nextVisualStatus?.connected));
-      setOverview(prev => prev ? {
-        ...prev,
-        shop_info: {
-          ...(prev.shop_info || {}),
-          visual_agent_connected: Boolean(nextVisualStatus?.connected),
-          visual_agent_status: nextVisualStatus
-        },
-        shop: {
-          ...(prev.shop || {}),
-          settings: {
-            ...(prev.shop?.settings || {}),
-            visual_agent: {
-              ...(prev.shop?.settings?.visual_agent || {}),
-              status: nextVisualStatus
-            }
-          }
-        }
-      } : prev);
     });
 
     const handleIncomingOrder = (newOrder) => {
@@ -1057,21 +1029,8 @@ export default function AdminDashboard() {
                 }`}
               >
                 <Printer className="w-4 h-4 shrink-0" />
-                <span>Method A · Normal Agent</span>
+                <span>Print Agent Setup</span>
                 <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${hw.agent_connected ? 'bg-emerald-500 shadow-xs' : 'bg-red-500 animate-pulse'}`}></span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('automated_agent')}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
-                  activeTab === 'automated_agent'
-                    ? 'bg-indigo-600 text-white font-bold shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Zap className="w-4 h-4 shrink-0" />
-                <span>Method B · Automated UI</span>
-                <span className={`w-2.5 h-2.5 rounded-full ml-auto shrink-0 ${(visualAgentConnected || shopInfo?.visual_agent_connected || shopInfo?.settings?.visual_agent?.status?.connected) ? 'bg-emerald-500 shadow-xs' : 'bg-red-500'}`}></span>
               </button>
 
               <button
@@ -1407,44 +1366,17 @@ export default function AdminDashboard() {
 
         {/* Desktop Header */}
         {(() => {
-          const isMethodB = ['method_b', 'visual_agent', 'interactive'].includes(
-            String(
-              shopInfo?.print_execution_mode
-              || shopInfo?.print_agent_method
-              || shopInfo?.settings?.print_execution_mode
-              || shopInfo?.settings?.print_agent_method
-              || ''
-            ).toLowerCase()
-          );
-          const visualStatus = shopInfo?.visual_agent_status || shopInfo?.settings?.visual_agent?.status || {};
-          const activeConnected = isMethodB
-            ? Boolean(visualAgentConnected || shopInfo?.visual_agent_connected || visualStatus?.connected)
-            : Boolean(hw.agent_connected);
-          const hasOnlineDevice = isMethodB
-            ? (() => {
-                const sel = Array.isArray(visualStatus?.selected_printers) ? visualStatus.selected_printers : [];
-                const det = Array.isArray(visualStatus?.detected_printers) ? visualStatus.detected_printers : [];
-                if (sel.length === 0) return false;
-                return sel.some(name => {
-                  const d = det.find(p => p.name === name);
-                  return !d || d.is_online !== false;
-                });
-              })()
-            : (() => {
-                const det = Array.isArray(hw.detected_printers) ? hw.detected_printers : [];
-                const sel = Array.isArray(hw.selected_printers) ? hw.selected_printers : [];
-                if (sel.length > 0) {
-                  return sel.some(name => {
-                    const d = det.find(p => p.name === name);
-                    return !d || (d.is_online !== false && !d.has_blocking_alert);
-                  });
-                }
-                return det.some(d => d.is_online !== false && !d.has_blocking_alert);
-              })();
+          const activeConnected = Boolean(hw.agent_connected);
+          const det = Array.isArray(hw.detected_printers) ? hw.detected_printers : [];
+          const sel = Array.isArray(hw.selected_printers) ? hw.selected_printers : [];
+          const hasOnlineDevice = sel.length > 0
+            ? sel.some(name => {
+                const d = det.find(p => p.name === name);
+                return !d || (d.is_online !== false && !d.has_blocking_alert);
+              })
+            : det.some(d => d.is_online !== false && !d.has_blocking_alert);
           const shopOnline = activeConnected && hasOnlineDevice;
-          const label = isMethodB
-            ? (activeConnected ? 'Method B Online' : 'Method B Offline')
-            : (activeConnected ? 'Agent Online' : 'Agent Offline');
+          const label = activeConnected ? 'Agent Online' : 'Agent Offline';
 
           return (
             <header className="hidden md:flex h-16 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm px-6 items-center justify-between sticky top-0 z-20">
@@ -1467,7 +1399,7 @@ export default function AdminDashboard() {
 
               <div className="flex items-center gap-2.5">
                 <button
-                  onClick={() => setActiveTab(isMethodB ? 'automated_agent' : 'agent')}
+                  onClick={() => setActiveTab('agent')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
                     shopOnline
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -2735,17 +2667,6 @@ export default function AdminDashboard() {
                   } : prev);
                   fetchData();
                 }}
-              />
-            </div>
-          )}
-
-          {activeTab === 'automated_agent' && (
-            <div className="max-w-4xl">
-              <MethodBVisualAgentSetup
-                shopId={currentShopId}
-                authHeaders={authHeaders}
-                socket={dashboardSocket}
-                onMethodChanged={() => fetchData()}
               />
             </div>
           )}

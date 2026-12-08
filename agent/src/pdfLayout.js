@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, degrees } from 'pdf-lib';
 import { SUPPORTED_NUP } from './capabilityMapper.js';
 import {
   computeSheetLayoutSpec,
@@ -46,6 +46,55 @@ function getScale(printConfig) {
   return { mode, percent };
 }
 
+function getVisualPageMetrics(page) {
+  const rawW = page.getWidth();
+  const rawH = page.getHeight();
+  const rawAngle = ((page.getRotation()?.angle ?? 0) % 360 + 360) % 360;
+  const angle = [0, 90, 180, 270].includes(rawAngle) ? rawAngle : 0;
+  const swapped = angle === 90 || angle === 270;
+  return {
+    width: swapped ? rawH : rawW,
+    height: swapped ? rawW : rawH,
+    angle
+  };
+}
+
+function drawNormalizedPage(targetPage, embeddedPage, placement, angle) {
+  const { pdfXPt, pdfYPt, drawWidthPt, drawHeightPt } = placement;
+  if (angle === 90) {
+    targetPage.drawPage(embeddedPage, {
+      x: pdfXPt,
+      y: pdfYPt + drawHeightPt,
+      width: drawHeightPt,
+      height: drawWidthPt,
+      rotate: degrees(-90)
+    });
+  } else if (angle === 180) {
+    targetPage.drawPage(embeddedPage, {
+      x: pdfXPt + drawWidthPt,
+      y: pdfYPt + drawHeightPt,
+      width: drawWidthPt,
+      height: drawHeightPt,
+      rotate: degrees(180)
+    });
+  } else if (angle === 270) {
+    targetPage.drawPage(embeddedPage, {
+      x: pdfXPt + drawWidthPt,
+      y: pdfYPt,
+      width: drawHeightPt,
+      height: drawWidthPt,
+      rotate: degrees(90)
+    });
+  } else {
+    targetPage.drawPage(embeddedPage, {
+      x: pdfXPt,
+      y: pdfYPt,
+      width: drawWidthPt,
+      height: drawHeightPt
+    });
+  }
+}
+
 /** Creates a print-only transformed PDF when ranges, orientation, margins, custom/actual scale, or N-up require layout work. */
 export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const pagesPerSheet = Number(printConfig.pages_per_sheet ?? printConfig.pagesPerSheet ?? 1);
@@ -62,18 +111,26 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
   const baseNeedsLayout = pagesPerSheet > 1 || Boolean(pageRange) || reverseOrder || targetOrientation === 'landscape' || ['minimum', 'custom', 'none'].includes(marginsMode) || ['custom', 'fill', 'actual'].includes(scalingMode);
 
   const sourceBytes = fs.readFileSync(inputPath);
-  const source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  let source;
+  try {
+    source = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  } catch (err) {
+    if (/encrypted|password/i.test(err?.message || '')) {
+      throw Object.assign(new Error('This PDF is password-protected. Please upload an unlocked PDF.'), { code: 'ENCRYPTED_PDF_NOT_SUPPORTED' });
+    }
+    throw err;
+  }
   let needsPaperOrOrientSync = false;
   if (!baseNeedsLayout && (explicitPaperSize || explicitOrientation)) {
-    const firstPage = source.getPage(0);
+    const firstMetrics = getVisualPageMetrics(source.getPage(0));
     const targetSpec = computeSheetLayoutSpec({
       paper_size: explicitPaperSize || 'A4',
       orientation: targetOrientation,
       pages_per_sheet: 1,
-    }, { width: firstPage.getWidth(), height: firstPage.getHeight() });
+    }, { width: firstMetrics.width, height: firstMetrics.height });
     for (let i = 0; i < source.getPageCount(); i += 1) {
-      const sp = source.getPage(i);
-      if (Math.abs(sp.getWidth() - targetSpec.sheetWidthPt) > 2 || Math.abs(sp.getHeight() - targetSpec.sheetHeightPt) > 2) {
+      const spMetrics = getVisualPageMetrics(source.getPage(i));
+      if (spMetrics.angle !== 0 || Math.abs(spMetrics.width - targetSpec.sheetWidthPt) > 2 || Math.abs(spMetrics.height - targetSpec.sheetHeightPt) > 2) {
         needsPaperOrOrientSync = true;
         break;
       }
@@ -93,7 +150,15 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
     }
   }
   const output = await PDFDocument.create();
-  const embeddedPages = await output.embedPdf(source, indices);
+  let embeddedPages;
+  try {
+    embeddedPages = await output.embedPdf(source, indices);
+  } catch (err) {
+    if (source.isEncrypted || /encrypted|password/i.test(err?.message || '')) {
+      throw Object.assign(new Error('This PDF is password-protected. Please upload an unlocked PDF.'), { code: 'ENCRYPTED_PDF_NOT_SUPPORTED' });
+    }
+    throw err;
+  }
 
   const hasExplicitSheet = Boolean(printConfig.paper_size || printConfig.paperSize || printConfig.orientation);
   const normalizedConfig = {
@@ -106,8 +171,8 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
 
   if (pagesPerSheet === 1) {
     for (let index = 0; index < embeddedPages.length; index += 1) {
-      const sourcePage = source.getPage(indices[index]);
-      const srcSize = { width: sourcePage.getWidth(), height: sourcePage.getHeight() };
+      const srcMetrics = getVisualPageMetrics(source.getPage(indices[index]));
+      const srcSize = { width: srcMetrics.width, height: srcMetrics.height };
       const layout = computeSheetLayoutSpec(
         hasExplicitSheet ? normalizedConfig : { ...normalizedConfig, paper_size: '__SOURCE__' },
         srcSize
@@ -128,40 +193,36 @@ export async function preparePrintPdf(inputPath, outputPath, printConfig = {}) {
         1
       );
       const page = output.addPage([sheetW, sheetH]);
-      page.drawPage(embeddedPages[index], {
-        x: placement.pdfXPt,
-        y: placement.pdfYPt,
-        width: placement.drawWidthPt,
-        height: placement.drawHeightPt,
-      });
+      drawNormalizedPage(page, embeddedPages[index], placement, srcMetrics.angle);
     }
   } else {
-    const firstSource = source.getPage(indices[0] ?? 0);
+    let maxW = 0;
+    let maxH = 0;
+    for (const idx of indices) {
+      const m = getVisualPageMetrics(source.getPage(idx));
+      if (m.width > maxW) maxW = m.width;
+      if (m.height > maxH) maxH = m.height;
+    }
     const layout = computeSheetLayoutSpec(normalizedConfig, {
-      width: firstSource.getWidth(),
-      height: firstSource.getHeight(),
+      width: maxW || 595.28,
+      height: maxH || 841.89,
     });
     for (let offset = 0; offset < embeddedPages.length; offset += pagesPerSheet) {
       const sheet = output.addPage([layout.sheetWidthPt, layout.sheetHeightPt]);
       const sheetPages = embeddedPages.slice(offset, offset + pagesPerSheet);
       for (let cellIndex = 0; cellIndex < sheetPages.length; cellIndex += 1) {
-        const sourcePage = source.getPage(indices[offset + cellIndex]);
+        const srcMetrics = getVisualPageMetrics(source.getPage(indices[offset + cellIndex]));
         const slot = layout.slots[cellIndex];
         const placement = computeSlotContentPlacementPt(
-          sourcePage.getWidth(),
-          sourcePage.getHeight(),
+          srcMetrics.width,
+          srcMetrics.height,
           slot,
           layout.marginPt,
           scalingMode,
           percent,
           pagesPerSheet
         );
-        sheet.drawPage(sheetPages[cellIndex], {
-          x: placement.pdfXPt,
-          y: placement.pdfYPt,
-          width: placement.drawWidthPt,
-          height: placement.drawHeightPt,
-        });
+        drawNormalizedPage(sheet, sheetPages[cellIndex], placement, srcMetrics.angle);
       }
     }
   }

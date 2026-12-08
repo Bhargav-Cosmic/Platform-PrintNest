@@ -22,7 +22,7 @@ import { prepareProductOrder } from './products.js';
 import { customerOwnsOrder, customerOrderQueryMatches } from '../services/orderAccess.js';
 import { persistOrder } from '../services/orderPersistence.js';
 import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
-import { dispatchMethodBJob } from '../services/printAgentMethod.js';
+import { dispatchActiveAgentJob } from '../services/printAgentMethod.js';
 
 const router = express.Router();
 
@@ -852,7 +852,7 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
       const payload = createAgentJobPayload(newOrder);
       newOrder.dispatched_to_agent_at = new Date().toISOString();
       await persistOrder(newOrder);
-      dispatchMethodBJob(io, shop, payload);
+      dispatchActiveAgentJob(io, shop, payload);
     }
   }
 
@@ -978,7 +978,7 @@ router.post('/:id/simulate-payment', async (req, res) => {
   if (io) {
       io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updated));
-    dispatchMethodBJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updated));
+    dispatchActiveAgentJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updated));
   }
 
   return res.json({
@@ -1314,7 +1314,7 @@ router.post('/:id/pay', async (req, res) => {
   if (io) {
     io.to(`shop_${order.shop_id}`).emit('ORDER_PAID', publicOrder(updatedOrder));
     if (updatedOrder.type === 'print' && updatedOrder.payment?.status === 'paid') {
-      dispatchMethodBJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updatedOrder));
+      dispatchActiveAgentJob(io, store.getShopById(order.shop_id), createAgentJobPayload(updatedOrder));
     }
   }
 
