@@ -70,8 +70,11 @@ export function normalizeOrientation(orientation) {
 }
 
 export function getRecommendedDuplexSide(orientation, pagesPerSheet) {
+  const nup = Number(pagesPerSheet) || 1;
+  if (nup <= 1) {
+    return 'double_long';
+  }
   const isLandscape = normalizeOrientation(orientation) === 'landscape';
-  const nup = Number(pagesPerSheet);
   if ([2, 6, 8].includes(nup)) {
     return isLandscape ? 'double_long' : 'double_short';
   }

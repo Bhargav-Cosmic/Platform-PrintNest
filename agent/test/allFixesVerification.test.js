@@ -33,14 +33,57 @@ test('Fix 1: Auto tray values omit bin= while explicit trays emit bin=', () => {
   assert.ok(explicit.settingsTokens.includes('bin=Bypass Tray'));
 });
 
-test('Fix 5: Duplex edge math inverts for 2, 6, 8 pages per sheet', () => {
+test('Fix 5: Duplex edge math gives double_long for 1-up landscape and inverts for 2, 6, 8 pages per sheet', () => {
+  assert.equal(getRecommendedDuplexSide('portrait', 1), 'double_long');
+  assert.equal(getRecommendedDuplexSide('landscape', 1), 'double_long');
   for (const nup of [2, 6, 8]) {
     assert.equal(getRecommendedDuplexSide('landscape', nup), 'double_long');
     assert.equal(getRecommendedDuplexSide('portrait', nup), 'double_short');
   }
-  for (const nup of [1, 4, 9, 16]) {
+  for (const nup of [4, 9, 16]) {
     assert.equal(getRecommendedDuplexSide('landscape', nup), 'double_short');
     assert.equal(getRecommendedDuplexSide('portrait', nup), 'double_long');
+  }
+});
+
+test('Regression: 9-up landscape passes landscape+fit and custom range 1-4,5 extracts 5 pages', async () => {
+  const cap = {
+    name: 'EPSON L3150 Series',
+    is_online: true,
+    capabilities: {
+      color: { state: 'detected', values: ['color', 'bw'] },
+      duplex: { state: 'detected', values: ['single', 'double_long', 'double_short'] },
+      paper_sizes: { state: 'detected', values: ['A4'] }
+    }
+  };
+  const mapped = mapPrintSettingsToCli({
+    printer_name: 'EPSON L3150 Series',
+    pages_per_sheet: 9,
+    orientation: 'landscape',
+    scaling: 'fit',
+    paper_size: 'A4'
+  }, cap, { layoutApplied: true });
+  assert.ok(mapped.settingsTokens.includes('landscape'));
+  assert.ok(mapped.settingsTokens.includes('fit'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-range-'));
+  try {
+    const src = await PDFDocument.create();
+    for (let i = 0; i < 8; i += 1) src.addPage([595.28, 841.89]);
+    const inPath = path.join(tmpDir, 'in.pdf');
+    const outPath = path.join(tmpDir, 'out.pdf');
+    fs.writeFileSync(inPath, await src.save());
+    const res = await preparePrintPdf(inPath, outPath, {
+      page_range: '1-4, 5,',
+      pages_per_sheet: 1,
+      orientation: 'portrait',
+      paper_size: 'A4'
+    });
+    assert.equal(res.pageRangeApplied, true);
+    const outDoc = await PDFDocument.load(fs.readFileSync(outPath));
+    assert.equal(outDoc.getPageCount(), 5);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

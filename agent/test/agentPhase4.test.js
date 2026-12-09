@@ -51,7 +51,7 @@ test('Sumatra mappings use documented copies, color, sides, paper, orientation, 
   assert.ok(mapPrintSettingsToCli({ ...config, sides: 'double_long' }, capPrinter).settingsTokens.includes('duplexlong'));
   assert.ok(mapPrintSettingsToCli({ ...config, scaling: 'fit' }, capPrinter).settingsTokens.includes('fit'));
   const preLaidOutLandscape = mapPrintSettingsToCli({ ...config, pages_per_sheet: 8, orientation: 'landscape' }, capPrinter, { layoutApplied: true });
-  assert.equal(preLaidOutLandscape.settingsTokens.includes('landscape'), false, 'Pre-formatted landscape PDF must not pass duplicate landscape token to Sumatra');
+  assert.equal(preLaidOutLandscape.settingsTokens.includes('landscape'), true, 'Pre-formatted landscape PDF must pass landscape token so printer driver switches paper orientation');
 });
 
 test('Rejects unknown, unsupported and invalid driver settings instead of silently ignoring', () => {

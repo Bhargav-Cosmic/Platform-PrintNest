@@ -766,9 +766,11 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
       scale_percent: Number(primarySettings.scalePercent ?? primarySettings.scale_percent ?? 100),
       margins: primarySettings.margins || 'default',
       paper_tray: primarySettings.paperTray || primarySettings.paper_tray || 'default',
-      page_range: primarySettings.pageRange === 'custom'
-        ? (primarySettings.pageRangeInput || primarySettings.page_range || '')
-        : (primarySettings.pageRange === 'current' ? '1' : ''),
+      page_range: (primarySettings.pageRange || primarySettings.page_selection) === 'custom'
+        ? (primarySettings.pageRangeInput || primarySettings.page_range_input || primarySettings.page_range || '')
+        : ((primarySettings.pageRange || primarySettings.page_selection) === 'current'
+          ? '1'
+          : (primarySettings.pageRangeInput || primarySettings.page_range_input || primarySettings.page_range || '')),
       print_order: (primarySettings.printOrder || primarySettings.print_order || 'normal').toLowerCase(),
       collate: primarySettings.collate !== false
     },

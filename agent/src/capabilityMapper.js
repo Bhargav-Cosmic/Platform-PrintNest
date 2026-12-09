@@ -98,11 +98,9 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
   if (unknownPaper) warnings.push(`Paper size support for "${paperSize}" is unknown; the requested size is being sent to the driver.`);
   settingsTokens.push(`paper=${paperSize}`);
 
-  // When pdfLayout has already formatted physical sheet pages (e.g. [841.89, 595.28] for landscape),
-  // sending "landscape" again to SumatraPDF causes double-rotation on Windows print drivers.
-  if (!options.layoutApplied || orientation === 'portrait') {
-    settingsTokens.push(orientation);
-  }
+  // Always pass orientation so Windows printer DEVMODE (dmOrientation) matches the sheet orientation
+  // (preventing landscape 9-up/1-up PDFs from shrinking onto a portrait driver feed).
+  settingsTokens.push(orientation);
 
   const AUTO_TRAY_VALUES = new Set(['', 'auto', 'automatic', 'default', 'any', 'printer_auto']);
   const tray = String(printConfig.paper_tray ?? printConfig.paperTray ?? 'auto').trim();
@@ -140,8 +138,9 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
     }
     settingsTokens.push(scaling === 'actual' ? 'noscale' : 'fit');
   } else {
-    // Always pass noscale when layout/margins/scale/N-up are already baked into the PDF
-    settingsTokens.push('noscale');
+    // Use fit for fit/fill so Sumatra respects hardware printable margins on the oriented sheet,
+    // and noscale for actual/custom so exact user percentages are preserved.
+    settingsTokens.push(scaling === 'fit' ? 'fit' : 'noscale');
   }
 
   if (pagesPerSheet > 1 && !options.layoutApplied) throw new Error('N-up layout must be imposed into the PDF before invoking Sumatra.');

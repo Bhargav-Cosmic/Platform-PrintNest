@@ -16,14 +16,15 @@ export function getNupGrid(pagesPerSheet, orientation = 'portrait') {
 }
 
 export function parseNumericPageRange(input, pageCount) {
-  const value = String(input || '').trim();
+  const value = String(input || '').trim().replace(/^,+|,+$/g, '').trim();
   if (!value) return Array.from({ length: pageCount }, (_, index) => index);
-  if (!/^\d+(?:\s*-\s*\d+)?(?:\s*,\s*\d+(?:\s*-\s*\d+)?)*$/.test(value)) {
+  const tokens = value.split(',').map(t => t.trim()).filter(Boolean);
+  if (tokens.length === 0 || tokens.some(t => !/^\d+(?:\s*-\s*\d+)?$/.test(t))) {
     throw new Error('Page range must contain numeric pages and ranges, such as 1-3,5.');
   }
   const selected = new Set();
-  for (const token of value.split(',')) {
-    const parts = token.trim().split('-').map(Number);
+  for (const token of tokens) {
+    const parts = token.split('-').map(Number);
     const start = parts[0];
     const end = parts.length === 1 ? start : parts[1];
     if (start < 1 || end < 1 || start > pageCount || end > pageCount) {
