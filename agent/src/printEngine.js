@@ -438,8 +438,9 @@ function runPrinterHelperJson(helperPath, args, timeoutMs = 5000) {
 
 async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 120000, onProgress = null } = {}) {
   const deadline = Date.now() + timeoutMs;
+  const findDeadline = Date.now() + Math.min(timeoutMs, 6000);
   let jobId = null;
-  while (Date.now() < deadline && jobId === null) {
+  while (Date.now() < findDeadline && jobId === null) {
     try {
       const found = await runPrinterHelperJson(helperPath, ['--find-job', '--printer', printerName, '--document', documentName]);
       if (Number.isInteger(Number(found.job_id)) && Number(found.job_id) > 0) jobId = Number(found.job_id);
