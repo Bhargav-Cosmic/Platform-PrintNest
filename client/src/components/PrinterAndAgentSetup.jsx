@@ -67,14 +67,29 @@ export default function PrinterAndAgentSetup({
     window.location.href = protocolConnectUrl;
   };
 
-  const safeJsonFetch = async (url, options = {}) => {
-    const res = await fetch(url, options);
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      const text = await res.text();
-      throw new Error(res.ok ? 'Invalid response format from server.' : `Server returned error (${res.status}): ${text.slice(0, 100)}`);
+  const safeJsonFetch = async (url, options = {}, retries = 2) => {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        const res = await fetch(url, options);
+        if ([502, 503, 504].includes(res.status) && attempt < retries) {
+          await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
+          continue;
+        }
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          const text = await res.text();
+          throw new Error(res.ok ? 'Invalid response format from server.' : `Server returned error (${res.status}): ${text.slice(0, 100)}`);
+        }
+        return await res.json();
+      } catch (err) {
+        const isNetworkErr = err?.name === 'TypeError' || /failed to fetch|network/i.test(err?.message || '');
+        if (isNetworkErr && attempt < retries) {
+          await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
     }
-    return await res.json();
   };
 
   const fetchStatus = async () => {

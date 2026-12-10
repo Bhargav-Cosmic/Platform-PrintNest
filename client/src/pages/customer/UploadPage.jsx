@@ -63,25 +63,50 @@ export default function UploadPage() {
     setActiveTab(searchParams.get('tab') === 'whatsapp' ? 'whatsapp' : 'upload');
   }, [searchParams]);
 
-  useEffect(() => {
-    setShop(null);
-    setErrorMessage('');
-    fetch(`/api/shops/${shopSlug || 'smart-printing'}`)
-      .then(async (res) => {
+  const fetchShopWithRetry = async (targetSlug, attempts = 3) => {
+    for (let i = 0; i < attempts; i += 1) {
+      try {
+        const res = await fetch(`/api/shops/${encodeURIComponent(targetSlug)}`);
         const ct = res.headers.get('content-type') || '';
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && i < attempts - 1) {
+          await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+          continue;
+        }
         if (!res.ok || !ct.includes('application/json')) {
           throw new Error('Unable to load this shop. Please verify the shop QR code and try again.');
         }
-        return res.json();
-      })
-      .then((data) => {
-        if (data?.success && data.data?.id) setShop(data.data);
-        else throw new Error(data?.message || 'Unable to load this shop.');
+        const data = await res.json();
+        if (data?.success && data.data?.id) return data.data;
+        throw new Error(data?.message || 'Unable to load this shop.');
+      } catch (err) {
+        if (i < attempts - 1) {
+          await new Promise(r => setTimeout(r, 1500 * (i + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Unable to load this shop.');
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setShop(null);
+    setErrorMessage('');
+    fetchShopWithRetry(shopSlug || 'smart-printing')
+      .then((loadedShop) => {
+        if (!cancelled) {
+          setShop(loadedShop);
+          setErrorMessage('');
+        }
       })
       .catch((error) => {
-        console.error('Shop lookup error:', error);
-        setErrorMessage(error.message || 'Unable to load this shop.');
+        if (!cancelled) {
+          console.error('Shop lookup error:', error);
+          setErrorMessage(error.message || 'Unable to load this shop.');
+        }
       });
+    return () => { cancelled = true; };
   }, [shopSlug]);
 
   useEffect(() => {
@@ -92,7 +117,8 @@ export default function UploadPage() {
     };
   }, []);
 
-  const activeShop = shop?.slug === (shopSlug || 'smart-printing') ? shop : null;
+  const targetSlugLower = String(shopSlug || 'smart-printing').toLowerCase();
+  const activeShop = shop?.slug && String(shop.slug).toLowerCase() === targetSlugLower ? shop : null;
   const isShopOffline = Boolean(
     activeShop && activeShop.availability && !activeShop.availability.available && !activeShop.availability.accepting_orders
   );
@@ -233,7 +259,14 @@ export default function UploadPage() {
       setErrorMessage('Please select at least one document to proceed.');
       return;
     }
-    if (!activeShop?.id) {
+    let resolvedShop = activeShop;
+    if (!resolvedShop?.id) {
+      try {
+        resolvedShop = await fetchShopWithRetry(shopSlug || 'smart-printing', 2);
+        if (resolvedShop?.id) setShop(resolvedShop);
+      } catch (_) {}
+    }
+    if (!resolvedShop?.id) {
       setErrorMessage('Shop details are unavailable. Please reload this shop QR page before uploading.');
       return;
     }
@@ -242,7 +275,7 @@ export default function UploadPage() {
     setErrorMessage('');
 
     const formData = new FormData();
-    formData.append('shopId', activeShop.id);
+    formData.append('shopId', resolvedShop.id);
     files.forEach((f) => {
       if (f.fileInstance) {
         formData.append('documents', f.fileInstance);
