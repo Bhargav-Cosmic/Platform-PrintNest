@@ -655,12 +655,14 @@ export default function AdminDashboard() {
     hasNewAgentRelease &&
     (agentUpdateInProgress || dismissedUpdateVersion !== latestAgentVer)
   );
-  const planCards = subscriptionPlans.length ? subscriptionPlans : [
-    { name: 'Starter', priceMonthly: 99, maxPrinters: 10, maxOrders: 300, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] },
-    { name: 'Growth', priceMonthly: 249, maxPrinters: 25, maxOrders: 1500, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'], popular: true },
-    { name: 'Professional', priceMonthly: 499, maxPrinters: 100, maxOrders: 5000, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] },
-    { name: 'Business', priceMonthly: 999, maxPrinters: 999, maxOrders: 999999, maxPrintPages: null, durationDays: 30, trialDays: 3, allowedAgentTypes: ['A', 'B'] }
-  ];
+  const planCards = (subscriptionPlans.length
+    ? subscriptionPlans.filter(p => p.name !== 'Business')
+    : [
+        { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 0, maxOrders: 999999, maxPrintPages: null, durationDays: 30 },
+        { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 1, maxOrders: 999999, maxPrintPages: null, durationDays: 30, popular: true },
+        { name: 'Professional', priceMonthly: 499, maxPrinters: 999, maxXerox: 999, maxOrders: 999999, maxPrintPages: null, durationDays: 30 }
+      ]
+  ).sort((a, b) => (Number(a.priceMonthly) || 0) - (Number(b.priceMonthly) || 0));
 
   const handleGlobalUpdateNow = async () => {
     setTriggeringGlobalUpdate(true);
@@ -2318,7 +2320,7 @@ export default function AdminDashboard() {
                     <p className="text-xs text-slate-400 mt-1">Click "Add New Product" above to create your first item.</p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {productsData
                       .filter(p => {
                         if (productCategoryFilter !== 'All' && p.category !== productCategoryFilter) return false;
@@ -2333,25 +2335,25 @@ export default function AdminDashboard() {
                         return true;
                       })
                       .map((prod) => (
-                        <div key={prod.id} className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-blue-200 hover:shadow-md">
-                          <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-slate-50 p-2 sm:aspect-square sm:p-4">
+                        <div key={prod.id} className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-slate-300 hover:shadow-md">
+                          <div className="relative flex h-36 w-full items-center justify-center overflow-hidden bg-slate-50/80 p-3 border-b border-slate-100">
                             <ProductCardImage product={prod} />
-                            <span className="absolute left-2 top-2 max-w-[calc(100%-1rem)] truncate rounded-full border border-blue-100 bg-white/95 px-2 py-1 text-[9px] font-bold text-blue-700 shadow-xs sm:left-3 sm:top-3 sm:text-[10px]">
+                            <span className="absolute left-2.5 top-2.5 max-w-[calc(100%-1.25rem)] truncate rounded-full border border-slate-200 bg-white/95 px-2.5 py-0.5 text-[10px] font-bold text-slate-700 shadow-xs">
                               {prod.category}
                             </span>
                           </div>
-                          <div className="flex min-h-[150px] flex-1 flex-col p-2.5 sm:min-h-[175px] sm:p-4">
-                            <span className="line-clamp-2 min-h-[2.5em] text-[11px] font-bold leading-snug text-slate-900 sm:text-sm">{prod.name}</span>
-                            {prod.description && <p className="mt-1 line-clamp-2 text-[10px] leading-snug text-slate-500 sm:text-xs">{prod.description}</p>}
-                            <div className="mt-3 flex items-end justify-between gap-2">
-                              <span className="text-sm font-black text-slate-900 sm:text-lg">₹{prod.price}</span>
-                              <span className={`rounded-full px-2 py-1 text-[9px] font-bold ${prod.available !== false && prod.stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                                {prod.available !== false && prod.stock > 0 ? `${prod.stock} in stock` : 'Unavailable'}
+                          <div className="flex flex-1 flex-col p-3.5">
+                            <h4 className="line-clamp-2 min-h-[2.4em] text-xs font-bold leading-snug text-slate-900 sm:text-sm">{prod.name}</h4>
+                            {prod.description && <p className="mt-1 line-clamp-1 text-[11px] text-slate-500">{prod.description}</p>}
+                            <div className="mt-2.5 flex items-center justify-between gap-2">
+                              <span className="text-base font-black text-slate-900 font-mono">₹{prod.price}</span>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${prod.available !== false && prod.stock > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-rose-50 text-rose-700 border border-rose-200/70'}`}>
+                                {prod.available !== false && prod.stock > 0 ? `${prod.stock} in stock` : 'Out of stock'}
                               </span>
                             </div>
 
-                          {/* Actions: Live Toggle, Available Toggle, Edit, Delete */}
-                          <div className="mt-auto flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
+                          {/* Actions: Live Toggle, Edit, Delete */}
+                          <div className="mt-3 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
                             {/* Live Toggle */}
                             <button
                               type="button"
@@ -3085,137 +3087,122 @@ export default function AdminDashboard() {
                   </div>
                 </div>
                 <div className="text-[11px] font-bold text-slate-600 bg-white px-3 py-1 rounded-xl border border-slate-200 self-start sm:self-auto">
-                  Active Hardware: <strong>{hw?.selected_printers?.length || (hw?.default_printer ? 1 : 0)}</strong> / {({ Starter: 1, Growth: 2, Professional: 5, Business: 'Unlimited' }[shopInfo?.subscription_plan || 'Starter'] || 1)} allowed
+                  Active Devices: <strong>{hw?.selected_printers?.length || (hw?.default_printer ? 1 : 0)}</strong> / {({ Starter: 1, Growth: 3, Professional: 'Unlimited' }[shopInfo?.subscription_plan || 'Starter'] || 1)} allowed
                 </div>
               </div>
 
-              {/* 4-TIER HARDWARE & CAPACITY PRICING CARDS */}
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {/* 3-TIER CHATGPT-STYLE MONTHLY PLANS */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 {planCards.map((plan) => {
                   const isCurrent = shopInfo?.subscription_plan === plan.name;
                   const isPaidCurrent = isCurrent && shopInfo?.subscription_status === 'active' && !isTrialExpired;
-                  const orderLimit = plan.maxOrders == null ? 'Unlimited' : Number(plan.maxOrders).toLocaleString();
-                  const printerLimit = plan.maxPrinters == null ? 'Unlimited' : Number(plan.maxPrinters).toLocaleString();
-                  const pageLimit = plan.maxPrintPages == null ? 'No page cap' : `${Number(plan.maxPrintPages).toLocaleString()} pages`;
-                  const agentTypes = Array.isArray(plan.allowedAgentTypes) ? plan.allowedAgentTypes.join(' + ') : 'None';
-                  const capabilities = Object.entries(plan.capabilities || {})
-                    .filter(([, enabled]) => Boolean(enabled))
-                    .map(([name]) => name.replace(/([A-Z])/g, ' $1').replace(/^./, value => value.toUpperCase()));
+                  const isFeatured = Boolean(plan.popular);
+                  const deviceLabel = plan.name === 'Professional' || Number(plan.maxPrinters) >= 999
+                    ? 'Unlimited Printers & Unlimited Xerox'
+                    : plan.name === 'Growth'
+                      ? '2 Printers + 1 Xerox Machine'
+                      : '1 Printer Access';
+                  const planFeatures = plan.name === 'Professional'
+                    ? [
+                        'Unlimited Printers & Unlimited Xerox',
+                        'Unlimited print jobs & pages',
+                        'Everything in Growth (₹299)',
+                        'Team accounts & 0% commission',
+                        'All PrintNest features unlocked'
+                      ]
+                    : plan.name === 'Growth'
+                      ? [
+                          '2 Printers + 1 Xerox Machine',
+                          'Unlimited print jobs & pages',
+                          'Everything in Starter (₹99)',
+                          'WhatsApp support & Stationery store',
+                          'Advanced reports & Custom branding'
+                        ]
+                      : [
+                          '1 Printer Access',
+                          'Unlimited print jobs & pages',
+                          'Silent Print Agent (PDF, Office, Images)',
+                          'Online Razorpay & Counter Cash',
+                          'Order history & Sales analytics'
+                        ];
 
                   return (
                     <div
                       key={plan.name}
-                      className={`relative p-5 rounded-3xl border flex flex-col justify-between transition-all duration-200 ${
-                        plan.popular
-                          ? 'border-2 border-blue-600 bg-gradient-to-b from-blue-50/60 to-white shadow-xl shadow-blue-500/10'
-                          : 'border-slate-200 bg-white hover:border-slate-300 shadow-sm'
+                      className={`relative p-6 rounded-3xl flex flex-col justify-between transition-all ${
+                        isFeatured
+                          ? 'bg-slate-900 text-white shadow-xl ring-1 ring-slate-900'
+                          : 'bg-white text-slate-900 border border-slate-200 shadow-xs'
                       }`}
                     >
-                      {/* POPULAR BADGE */}
-                      {plan.popular && (
-                        <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-                          <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider text-white bg-blue-600 shadow-md inline-flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-amber-300" />
-                            Most Popular
-                          </span>
-                        </div>
-                      )}
-
                       <div>
-                        {/* Header info */}
                         <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            {plan.popular ? 'Recommended' : `${plan.durationDays || 30}-day billing`}
+                          <span className={`text-[10px] font-black uppercase tracking-wider ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>
+                            Monthly Plan
                           </span>
-                          {isPaidCurrent && (
+                          {isFeatured && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white/15 text-white border border-white/20 inline-flex items-center gap-1">
+                              <Sparkles className="w-3 h-3" /> Popular
+                            </span>
+                          )}
+                          {!isFeatured && isPaidCurrent && (
                             <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                              Current Plan
+                              Current
                             </span>
                           )}
                         </div>
 
-                        <h3 className="text-lg font-black text-slate-900">{plan.name}</h3>
-                        <p className="text-[11px] text-slate-500 mt-1 leading-snug min-h-[32px]">
-                          Plan entitlements and limits for this shop.
+                        <h3 className="text-lg font-black">{plan.name}</h3>
+                        <p className={`text-xs mt-1 ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>
+                          {deviceLabel}
                         </p>
 
-                        {/* Price Display */}
-                        <div className="my-4 pt-3 border-t border-slate-100">
+                        <div className={`my-4 pt-3 border-t ${isFeatured ? 'border-white/10' : 'border-slate-100'}`}>
                           <div className="flex items-baseline gap-1">
-                            <span className="text-3xl font-black text-slate-900 tracking-tight font-mono">
+                            <span className="text-3xl font-black tracking-tight font-mono">
                               ₹{Number(plan.priceMonthly).toLocaleString('en-IN')}
                             </span>
-                            <span className="text-xs text-slate-500 font-bold">/{plan.durationDays || 30} days</span>
-                          </div>
-                          <span className="text-[10px] text-slate-400 block mt-0.5">Secure platform checkout</span>
-                        </div>
-
-                        {/* Hardware & Quota Highlights */}
-                        <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 mb-4 space-y-1.5 text-xs">
-                          <div className="flex items-start gap-1.5">
-                            <Printer className="w-3.5 h-3.5 text-blue-600 mt-0.5 shrink-0" />
-                            <div>
-                              <strong className="text-slate-900 font-bold block leading-tight">{printerLimit} printers</strong>
-                              <span className="text-[10px] text-slate-500">Maximum connected print devices</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
-                            <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                            <strong className="text-slate-800">{orderLimit} orders / month</strong>
-                          </div>
-                          <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60 text-[11px]">
-                            <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                            <strong className="text-slate-800">{pageLimit} / month</strong>
+                            <span className={`text-xs font-semibold ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>/ month</span>
                           </div>
                         </div>
 
-                        {/* Feature Checklist */}
-                        <div className="space-y-2 text-xs">
-                          <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                            Included Capabilities
-                          </span>
-                          <ul className="space-y-1.5">
-                            {[
-                              ...capabilities,
-                              `Agent methods: ${agentTypes}`,
-                              plan.maxStaffAccounts == null ? 'Unlimited staff accounts' : `${plan.maxStaffAccounts} staff accounts`,
-                              plan.trialDays ? `${plan.trialDays}-day trial for new shops` : 'No free trial'
-                            ].map((feat, i) => (
-                              <li key={i} className="flex items-start gap-2 text-[11px] text-slate-700 leading-tight">
-                                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                                <span>{feat}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                        <ul className="space-y-2 text-xs">
+                          {planFeatures.map((feat, i) => (
+                            <li key={i} className="flex items-start gap-2 text-xs leading-snug">
+                              <Check className={`w-4 h-4 shrink-0 mt-0.5 ${isFeatured ? 'text-emerald-400' : 'text-slate-900'}`} />
+                              <span className={isFeatured ? 'text-slate-200' : 'text-slate-700'}>{feat}</span>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
 
-                      {/* Card Action Button */}
-                      <div className="mt-5 pt-4 border-t border-slate-100">
+                      <div className="mt-6 pt-4">
                         {isPaidCurrent ? (
-                          <div className="w-full py-2.5 rounded-2xl text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-300 text-center flex items-center justify-center gap-1.5">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            <span>Active Plan</span>
+                          <div className={`w-full py-2.5 rounded-xl text-xs font-black text-center flex items-center justify-center gap-1.5 ${
+                            isFeatured ? 'bg-white/15 text-white' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          }`}>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Your Current Plan</span>
                           </div>
                         ) : (
                           <button
                             type="button"
                             onClick={() => handleActivatePlan(plan.name)}
                             disabled={activatingPlan}
-                            className={`w-full py-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 ${
-                              plan.popular
-                                ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/25'
-                                : 'bg-slate-900 hover:bg-black text-white'
-                            } disabled:opacity-50 disabled:cursor-not-allowed`}
+                            className={`w-full py-2.5 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                              isFeatured
+                                ? 'bg-white text-slate-900 hover:bg-slate-100'
+                                : 'bg-slate-900 text-white hover:bg-slate-800'
+                            }`}
                           >
                             {activatingPlan ? (
                               <>
                                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                <span>Activating...</span>
+                                <span>Processing...</span>
                               </>
                             ) : (
                               <>
-                                <span>{isCurrent ? 'Renew' : 'Select'} {plan.name}</span>
+                                <span>{isCurrent ? 'Renew' : 'Choose'} {plan.name}</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
                               </>
                             )}

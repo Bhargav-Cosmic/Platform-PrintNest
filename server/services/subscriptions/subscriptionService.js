@@ -272,7 +272,14 @@ export function createSubscriptionService({
   async function listPlans() {
     if (typeof plansRepository?.listPlans === 'function') {
       const plans = await plansRepository.listPlans();
-      return plans.filter(plan => plan.isActive !== false).map(copyPlan);
+      const catalogByName = new Map(PLAN_CATALOG.map(p => [p.name, p]));
+      const active = plans
+        .filter(plan => plan.isActive !== false && plan.name !== 'Business')
+        .map(plan => {
+          const override = catalogByName.get(plan.name);
+          return copyPlan(override ? { ...plan, ...override, id: plan.id } : plan);
+        });
+      return active.sort((a, b) => (Number(a.priceMonthly) || 0) - (Number(b.priceMonthly) || 0));
     }
     return getDefaultPlanCatalog();
   }

@@ -77,7 +77,7 @@ async function ensureSeededShopAdmins() {
 }
 void ensureSeededShopAdmins();
 const sessions = new Map();
-const ACCESS_TTL_MS = 15 * 60 * 1000;
+const ACCESS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days admin session
 
 function membershipsFor(account) {
   if (Array.isArray(account.shop_memberships)) return account.shop_memberships;
