@@ -1,4 +1,4 @@
-const DEFAULT_PRODUCTION_URL = 'https://printnest-a56o.onrender.com';
+const DEFAULT_PRODUCTION_URL = 'https://printnest-gc3z.onrender.com';
 
 const LOCAL_HOST_RE = /^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1|\[::1\])$/i;
 
