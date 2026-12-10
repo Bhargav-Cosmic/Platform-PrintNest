@@ -140,14 +140,13 @@ function fixture(now = '2026-11-30T06:00:00.000Z') {
 test('exposes the established monthly plan pricing and quota limits', async () => {
   const { service } = fixture();
   assert.deepEqual(
-    (await service.listPlans()).map(({ name, priceMonthly, maxPrinters, maxOrders, commissionRate }) => ({
-      name, priceMonthly, maxPrinters, maxOrders, commissionRate
+    (await service.listPlans()).map(({ name, priceMonthly, maxPrinters, maxXerox, maxOrders, commissionRate }) => ({
+      name, priceMonthly, maxPrinters, maxXerox, maxOrders, commissionRate
     })),
     [
-      { name: 'Starter', priceMonthly: 99, maxPrinters: 10, maxOrders: 300, commissionRate: 0.1 },
-      { name: 'Growth', priceMonthly: 249, maxPrinters: 25, maxOrders: 1500, commissionRate: 0.1 },
-      { name: 'Professional', priceMonthly: 499, maxPrinters: 100, maxOrders: 5000, commissionRate: 0 },
-      { name: 'Business', priceMonthly: 999, maxPrinters: 999, maxOrders: 999999, commissionRate: 0 }
+      { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 0, maxOrders: 999999, commissionRate: 0.1 },
+      { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 1, maxOrders: 999999, commissionRate: 0.05 },
+      { name: 'Professional', priceMonthly: 499, maxPrinters: 999, maxXerox: 999, maxOrders: 999999, commissionRate: 0 }
     ]
   );
 });
@@ -205,10 +204,10 @@ test('reserves order quota atomically with idempotent retries and rejects concur
   await service.startTrial({ shopId: 'shop-3', planName: 'Starter' });
 
   const first = await service.reserveQuota({
-    shopId: 'shop-3', quotaType: 'orders', quantity: 200, idempotencyKey: 'order-batch-1'
+    shopId: 'shop-3', quotaType: 'orders', quantity: 700000, idempotencyKey: 'order-batch-1'
   });
   const replay = await service.reserveQuota({
-    shopId: 'shop-3', quotaType: 'orders', quantity: 200, idempotencyKey: 'order-batch-1'
+    shopId: 'shop-3', quotaType: 'orders', quantity: 700000, idempotencyKey: 'order-batch-1'
   });
   assert.equal(first.allowed, true);
   assert.equal(replay.alreadyReserved, true);
@@ -216,19 +215,19 @@ test('reserves order quota atomically with idempotent retries and rejects concur
   assert.equal(first.scopeKey, '2026-11');
 
   const attempts = await Promise.all([
-    service.reserveQuota({ shopId: 'shop-3', quotaType: 'orders', quantity: 60, idempotencyKey: 'batch-2' }),
-    service.reserveQuota({ shopId: 'shop-3', quotaType: 'orders', quantity: 60, idempotencyKey: 'batch-3' })
+    service.reserveQuota({ shopId: 'shop-3', quotaType: 'orders', quantity: 200000, idempotencyKey: 'batch-2' }),
+    service.reserveQuota({ shopId: 'shop-3', quotaType: 'orders', quantity: 200000, idempotencyKey: 'batch-3' })
   ]);
   assert.equal(attempts.filter(result => result.allowed).length, 1);
   assert.equal(attempts.filter(result => result.reason === 'quota_exceeded').length, 1);
 
   await service.setStatus('shop-3', 'SUSPENDED');
   const replayAfterSuspension = await service.reserveQuota({
-    shopId: 'shop-3', quotaType: 'orders', quantity: 200, idempotencyKey: 'order-batch-1'
+    shopId: 'shop-3', quotaType: 'orders', quantity: 700000, idempotencyKey: 'order-batch-1'
   });
   assert.equal(replayAfterSuspension.alreadyReserved, true);
   assert.equal((await service.reserveQuota({
-    shopId: 'shop-3', quotaType: 'orders', quantity: 201, idempotencyKey: 'order-batch-1'
+    shopId: 'shop-3', quotaType: 'orders', quantity: 700001, idempotencyKey: 'order-batch-1'
   })).reason, 'idempotency_conflict');
   assert.equal((await service.reserveQuota({
     shopId: 'shop-3', quotaType: 'orders', quantity: 1, idempotencyKey: 'new-while-suspended'
@@ -243,40 +242,40 @@ test('validates quota inputs and releases reservations through the repository co
     quantity: 1,
     idempotencyKey: 'not-subscribed'
   })).reason, 'subscription_inactive');
-  await service.startTrial({ shopId: 'shop-4', planName: 'Starter' });
+  await service.startTrial({ shopId: 'shop-5', planName: 'Growth' });
   await assert.rejects(
-    service.reserveQuota({ shopId: 'shop-4', quotaType: 'orders', quantity: 1 }),
+    service.reserveQuota({ shopId: 'shop-5', quotaType: 'orders', quantity: 1 }),
     /idempotencyKey is required/
   );
   await assert.rejects(
-    service.reserveQuota({ shopId: 'shop-4', quotaType: 'printers', quantity: 0, idempotencyKey: 'bad' }),
+    service.reserveQuota({ shopId: 'shop-5', quotaType: 'printers', quantity: 0, idempotencyKey: 'bad' }),
     /quantity must be a positive integer/
   );
 
   const reservation = await service.reserveQuota({
-    shopId: 'shop-4', quotaType: 'printers', quantity: 1, idempotencyKey: 'printer-1'
+    shopId: 'shop-5', quotaType: 'printers', quantity: 1, idempotencyKey: 'printer-1'
   });
   const committedReservation = await service.reserveQuota({
-    shopId: 'shop-4', quotaType: 'printers', quantity: 1, idempotencyKey: 'printer-2'
+    shopId: 'shop-5', quotaType: 'printers', quantity: 1, idempotencyKey: 'printer-2'
   });
   assert.equal(reservation.scopeKey, 'current');
   assert.deepEqual(await service.commitQuotaReservation({
-    shopId: 'shop-4', reservationId: committedReservation.reservationId
+    shopId: 'shop-5', reservationId: committedReservation.reservationId
   }), { committed: true, alreadyCommitted: false });
   assert.deepEqual(await service.commitQuotaReservation({
-    shopId: 'shop-4', reservationId: committedReservation.reservationId
+    shopId: 'shop-5', reservationId: committedReservation.reservationId
   }), { committed: true, alreadyCommitted: true });
   assert.deepEqual(await service.releaseQuotaReservation({
-    shopId: 'shop-4', reservationId: committedReservation.reservationId
+    shopId: 'shop-5', reservationId: committedReservation.reservationId
   }), { released: false });
   assert.deepEqual(await service.releaseQuotaReservation({
-    shopId: 'shop-4', reservationId: reservation.reservationId
+    shopId: 'shop-5', reservationId: reservation.reservationId
   }), { released: true });
   assert.deepEqual(await service.releaseQuotaReservation({
-    shopId: 'shop-4', reservationId: reservation.reservationId
+    shopId: 'shop-5', reservationId: reservation.reservationId
   }), { released: false });
   assert.equal((await service.reserveQuota({
-    shopId: 'shop-4',
+    shopId: 'shop-5',
     quotaType: 'printers',
     quantity: 1,
     idempotencyKey: 'printer-1'

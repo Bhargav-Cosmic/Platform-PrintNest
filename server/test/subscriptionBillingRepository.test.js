@@ -33,7 +33,7 @@ function checkoutRecord(overrides = {}) {
   return {
     shopId: 'shop-a',
     planName: 'Growth',
-    amountPaise: 24900,
+    amountPaise: 29900,
     currency: 'INR',
     provider: 'razorpay',
     providerOrderId: 'order-a',
@@ -49,7 +49,7 @@ function paymentInput(overrides = {}) {
     provider: 'razorpay',
     providerOrderId: 'order-a',
     providerPaymentId: 'payment-a',
-    amountPaise: 24900,
+    amountPaise: 29900,
     currency: 'INR',
     paidAt: '2026-11-30T06:00:00.000Z',
     ...overrides
@@ -97,7 +97,7 @@ test('local JSON persists checkout association and atomically activates the curr
   const plan = await repository.getPlan('Growth');
   assert.deepEqual(
     { name: plan.name, priceMonthly: plan.priceMonthly, durationDays: plan.durationDays },
-    { name: 'Growth', priceMonthly: 249, durationDays: 30 }
+    { name: 'Growth', priceMonthly: 299, durationDays: 30 }
   );
   assert.deepEqual(plan.allowedAgentTypes, ['A', 'B']);
   assert.ok(plan.allowedAgentMethods.includes('agent:heartbeat'));
@@ -163,7 +163,7 @@ test('local plan catalog returns the shared shape and preserves plan IDs on upse
     assert.ok(Object.hasOwn(starter, field), `missing ${field}`);
   }
   const catalog = await repository.listPlans();
-  assert.equal(catalog.length, 4);
+  assert.equal(catalog.length, 3);
 
   const created = await repository.upsertPlan({
     name: 'Custom',
@@ -332,7 +332,7 @@ test('PostgreSQL activation runs all payment and subscription writes in one tran
           provider: 'razorpay',
           providerOrderId: 'order-a',
           providerPaymentId: null,
-          amountPaise: '24900',
+          amountPaise: '29900',
           currency: 'INR',
           paymentStatus: 'pending',
           paymentRowId: 'pay-row'
@@ -481,7 +481,7 @@ test('Supabase captured activation and webhook processing use only atomic RPCs',
     'upsert_subscription_plan'
   ]);
   assert.equal(calls[0].args.p_shop_id, 'shop-a');
-  assert.equal(calls[0].args.p_amount_paise, 24900);
+  assert.equal(calls[0].args.p_amount_paise, 29900);
   assert.equal(calls[1].args.p_event_id, 'evt-1');
   assert.equal(calls[1].args.p_event_type, 'payment.failed');
   assert.equal(calls[2].args.p_plan.name, 'Catalog');

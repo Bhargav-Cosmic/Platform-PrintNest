@@ -700,7 +700,8 @@ router.get('/agent/status', (req, res) => {
       detected_printers: printers,
       selected_printers: selectedPrinters,
       device_configs: status.device_configs || {},
-      printer_limit: store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 10,
+      printer_limit: ({ Starter: 1, Growth: 2, Professional: 999 }[shop.subscription_plan] ?? store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers ?? 1),
+      xerox_limit: ({ Starter: 0, Growth: 1, Professional: 999 }[shop.subscription_plan] ?? 0),
       subscription_plan: shop.subscription_plan || 'Starter',
       default_printer: defaultPrinter,
       last_test_print: status.last_test_print || null,
@@ -758,7 +759,7 @@ router.post('/agent/method', async (req, res) => {
  * Select active printers / default printer / preserve device configs
  * POST /api/admin/agent/select-printer
  */
-router.post('/agent/select-printer', (req, res) => {
+router.post('/agent/select-printer', async (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -770,7 +771,18 @@ router.post('/agent/select-printer', (req, res) => {
   const printerNames = [...new Set(requestedRaw.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
   const deviceTypes = req.body?.device_types && typeof req.body.device_types === 'object' && !Array.isArray(req.body.device_types) ? req.body.device_types : {};
   const incomingConfigs = req.body?.device_configs && typeof req.body.device_configs === 'object' && !Array.isArray(req.body.device_configs) ? req.body.device_configs : {};
-  const printerLimit = store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers || 10;
+
+  let activePlan = null;
+  try {
+    const sub = await subscriptionService.getShopSubscription(shopId);
+    const planName = sub?.planName || shop.subscription_plan || 'Starter';
+    activePlan = await subscriptionService.getPlan(planName);
+  } catch (_) {}
+  if (!activePlan) {
+    activePlan = store.subscriptions.find(plan => plan.name === (shop.subscription_plan || 'Starter')) || { name: 'Starter', maxPrinters: 1, maxXerox: 0 };
+  }
+  const maxPrinters = Number(activePlan.maxPrinters ?? activePlan.max_printers ?? 1);
+  const maxXerox = Number(activePlan.maxXerox ?? activePlan.max_xerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
 
   if (printerNames.some(name => !available.some(printer => printer.name === name))) {
     return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });
@@ -779,8 +791,24 @@ router.post('/agent/select-printer', (req, res) => {
   if (virtualSelected && available.some(p => p.classification !== 'virtual')) {
     return res.status(400).json({ success: false, message: `Virtual printer "${virtualSelected}" cannot be activated for customer physical print jobs.` });
   }
-  if (printerNames.length > printerLimit) {
-    return res.status(403).json({ success: false, message: `Your ${shop.subscription_plan || 'current'} plan allows ${printerLimit} printer${printerLimit === 1 ? '' : 's'}.` });
+
+  let selectedPrinterCount = 0;
+  let selectedXeroxCount = 0;
+  const existingConfigs = shop.agent_status?.device_configs || {};
+  for (const name of printerNames) {
+    const detected = available.find(p => p.name === name);
+    const role = deviceTypes[name] === 'xerox' || deviceTypes[name] === 'printer'
+      ? deviceTypes[name]
+      : (incomingConfigs[name]?.device_type || existingConfigs[name]?.device_type || detected?.device_type || 'printer');
+    if (role === 'xerox') selectedXeroxCount += 1;
+    else selectedPrinterCount += 1;
+  }
+
+  if (selectedPrinterCount > maxPrinters || selectedXeroxCount > maxXerox) {
+    return res.status(403).json({
+      success: false,
+      message: `Your ${activePlan.name || shop.subscription_plan || 'Starter'} plan allows up to ${maxPrinters >= 999 ? 'unlimited' : maxPrinters} printer(s) and ${maxXerox >= 999 ? 'unlimited' : maxXerox} Xerox machine(s). Upgrade your plan in Subscription & Billing to activate more devices.`
+    });
   }
 
   const requestedDefault = typeof req.body?.default_printer === 'string' ? req.body.default_printer.trim() : '';
@@ -789,7 +817,6 @@ router.post('/agent/select-printer', (req, res) => {
     : (printerNames[0] || null);
 
   // Merge preserved device configs even when a device is deactivated
-  const existingConfigs = shop.agent_status?.device_configs || {};
   const mergedConfigs = { ...existingConfigs };
   for (const p of available) {
     const prev = mergedConfigs[p.name] || {};

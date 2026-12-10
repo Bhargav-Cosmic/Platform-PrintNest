@@ -43,7 +43,7 @@ const DEFAULT_PLAN_FEATURES = Object.freeze({
     online_payments: true,
     cash_at_counter: true,
     print_agent: true,
-    multiple_printers: true,
+    multiple_printers: false,
     printer_management: true,
     auto_printing: true,
     whatsapp_integration: false,
