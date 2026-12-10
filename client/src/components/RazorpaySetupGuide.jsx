@@ -435,7 +435,13 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
                 <input
                   type="text"
                   value={keyId}
-                  onChange={(e) => setKeyId(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setKeyId(val);
+                    const trimmed = val.trim();
+                    if (trimmed.startsWith('rzp_live_') && mode !== 'live') setMode('live');
+                    else if (trimmed.startsWith('rzp_test_') && mode !== 'test') setMode('test');
+                  }}
                   placeholder={mode === 'live' ? 'rzp_live_xxxxxxxxxxxx' : 'rzp_test_xxxxxxxxxxxx'}
                   className="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
                 />

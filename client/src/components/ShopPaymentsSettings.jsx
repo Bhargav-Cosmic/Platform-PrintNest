@@ -395,7 +395,13 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
               type="text"
               placeholder={`rzp_${mode}_xxxxxxxxxxxxxx`}
               value={keyId}
-              onChange={e => setKeyId(e.target.value)}
+              onChange={e => {
+                const val = e.target.value;
+                setKeyId(val);
+                const trimmed = val.trim();
+                if (trimmed.startsWith('rzp_live_') && mode !== 'live') setMode('live');
+                else if (trimmed.startsWith('rzp_test_') && mode !== 'test') setMode('test');
+              }}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-500"
             />
           </label>
