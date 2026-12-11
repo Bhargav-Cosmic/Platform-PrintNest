@@ -784,7 +784,7 @@ const updater = new AgentUpdater({
   },
   onBeforeExitForUpdate: async (targetVersion) => {
     emitAgentLog('INFO', `Handing off process for silent update to v${targetVersion}...`, { source: 'updater' });
-    setTimeout(() => process.exit(0), 500);
+    setTimeout(() => process.exit(0), 1500);
   },
   logger: console
 });

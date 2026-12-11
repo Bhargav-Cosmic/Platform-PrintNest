@@ -1,11 +1,11 @@
 {
   "version": "1.3.7",
   "download_url": "/api/agent/download",
-  "sha256": "6279b89c43c7e24e06c5788cd16d54ab30e1d501e93fd66fc070619ec7e9e0ce",
-  "size_bytes": 83310779,
+  "sha256": "da48d5ba93bf0758af821b6476ad043e7dddc93b07af70a2f513c602e01c6cc1",
+  "size_bytes": 83323107,
   "release_notes": "PrintNest Agent v1.3.7: bundled SumatraPDF 3.6.1 auto-provisioning, 404 retry grant recovery, honest diagnostics, and signed auto-updater.",
   "minimum_supported_version": "1.0.0",
-  "signed_at": "2026-12-11T14:01:08.077Z",
+  "signed_at": "2026-12-11T15:37:59.960Z",
   "algorithm": "ed25519",
-  "signature": "CCmLOvrWsxBJmSz809eCiEN8OLxVCjDS5eMeFXvswaEQEx7G9Ugn6bMC9OOJCoMQjWQ0vZ1R2SPqzyx+ZUIHDQ=="
+  "signature": "/kNQ/W+5Xh8IUMYZqMLnRsXq+iHgZ6CJJ/svpHKBJDN6M6OKYnn1FcTKbHpfPt3R59On1VqQwUiqA0JgAYdkBQ=="
 }

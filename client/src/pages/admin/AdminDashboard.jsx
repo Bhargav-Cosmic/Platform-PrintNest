@@ -2664,7 +2664,7 @@ export default function AdminDashboard() {
           {/* TAB: PRINTER & AGENT SETUP (PHASE 4 REDESIGN)             */}
           {/* ========================================================= */}
           {activeTab === 'agent' && (
-            <div className="max-w-4xl">
+            <div className="w-full max-w-6xl mx-auto">
               <PrinterAndAgentSetup
                 shopId={currentShopId}
                 authHeaders={authHeaders}

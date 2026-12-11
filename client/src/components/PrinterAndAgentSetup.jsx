@@ -654,28 +654,32 @@ export default function PrinterAndAgentSetup({
               <h3 className="text-base font-black text-slate-900">Step 1: Install &amp; Connect Windows Agent</h3>
               <p className="text-xs text-slate-500">Per-user installer bundles Node runtime and SumatraPDF 3.6.1 automatically with zero Admin prompts.</p>
             </div>
-            <span className={`px-3 py-1 rounded-full text-[11px] font-bold ${step1Complete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-              {step1Complete ? 'Connected & Authenticated' : 'Action Required'}
+            <span className={`px-3 py-1 rounded-full text-[11px] font-bold ${isAgentConnected ? 'bg-emerald-100 text-emerald-800' : (step1Complete ? 'bg-amber-100 text-amber-800' : 'bg-amber-100 text-amber-800')}`}>
+              {isAgentConnected ? 'Connected & Authenticated' : (step1Complete ? 'Paired · Agent Offline' : 'Action Required')}
             </span>
           </div>
 
           {step1Complete && (
-            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+            <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${isAgentConnected ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
               <div className="flex items-center gap-3">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+                <CheckCircle2 className={`w-6 h-6 shrink-0 ${isAgentConnected ? 'text-emerald-600' : 'text-amber-600'}`} />
                 <div>
-                  <div className="text-sm font-black text-emerald-900">
-                    Connected to {agentData?.device_name || 'Shop PC'} (v{agentData?.version || '1.2.0'})
+                  <div className={`text-sm font-black ${isAgentConnected ? 'text-emerald-900' : 'text-amber-900'}`}>
+                    {isAgentConnected
+                      ? `Connected to ${agentData?.device_name || 'Shop PC'} (v${agentData?.version || '1.3.7'})`
+                      : `Paired with ${agentData?.device_name || 'Shop PC'} (v${agentData?.version || '1.3.7'}) — Currently Offline`}
                   </div>
-                  <div className="text-xs text-emerald-700">
-                    {isSumatraPass ? `SumatraPDF v${sumatraHealth?.version || '3.6.1'} verified & available.` : 'Verifying SumatraPDF print engine...'} Click <strong>Next Step</strong> to pick printers.
+                  <div className={`text-xs ${isAgentConnected ? 'text-emerald-700' : 'text-amber-800'}`}>
+                    {isAgentConnected
+                      ? `${isSumatraPass ? `SumatraPDF v${sumatraHealth?.version || '3.6.1'} verified & available.` : 'Verifying SumatraPDF print engine...'} Click Next Step to pick printers.`
+                      : 'Your shop pairing is saved. Start PrintNest Agent on your counter PC (or wake it from sleep) to resume live printing.'}
                   </div>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveStep(2)}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 ${isAgentConnected ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'}`}
               >
                 Continue to Printers <ArrowRight className="w-3.5 h-3.5" />
               </button>

@@ -237,7 +237,7 @@ try {
     Restore-Rollback 'New runtime or entry file missing after installation.'
   }
 
-  $sumatraExe = Join-Path $AgentHome 'tools\SumatraPDF\SumatraPDF.exe'
+  $sumatraExe = Join-Path $AgentHome 'tools\\SumatraPDF\\SumatraPDF.exe'
   if (-not (Test-Path -LiteralPath $sumatraExe)) {
     Restore-Rollback 'Bundled SumatraPDF.exe missing after installation.'
   }
