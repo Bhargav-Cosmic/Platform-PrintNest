@@ -37,9 +37,8 @@ test('Duplex binding follows orientation and pages per sheet', () => {
       assert.equal(getRecommendedDuplexSide('landscape', 1), 'double_long');
       continue;
     }
-    const inverted = [2, 6, 8].includes(pagesPerSheet);
-    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), inverted ? 'double_short' : 'double_long');
-    assert.equal(getRecommendedDuplexSide('landscape', pagesPerSheet), inverted ? 'double_long' : 'double_short');
+    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), 'double_long');
+    assert.equal(getRecommendedDuplexSide('landscape', pagesPerSheet), 'double_short');
   }
 });
 

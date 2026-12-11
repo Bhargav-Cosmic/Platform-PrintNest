@@ -226,7 +226,11 @@ export default function PrintSettingsPage() {
           ...f.settings,
           [key]: value
         };
-        if (settings.printType === 'xerox' && ['double', 'double_long', 'double_short'].includes(settings.sides)) {
+        if (
+          settings.printType === 'xerox' &&
+          ['double', 'double_long', 'double_short'].includes(settings.sides) &&
+          (key === 'orientation' || key === 'pagesPerSheet' || (key === 'sides' && value === 'double'))
+        ) {
           settings.sides = getRecommendedDuplexSide(settings.orientation, settings.pagesPerSheet);
         }
         return {
@@ -875,7 +879,7 @@ export default function PrintSettingsPage() {
                   id="opt-sides-double"
                   indicator="radio"
                   selected={isDuplex}
-                  onClick={() => updateFileSetting(activeDocument, 'sides', currentSettings.sides === 'double_short' ? 'double_short' : 'double_long')}
+                  onClick={() => updateFileSetting(activeDocument, 'sides', getRecommendedDuplexSide(currentSettings.orientation, currentSettings.pagesPerSheet))}
                 >
                   <span className="ps-opt-icon"><Files className="w-4 h-4" /></span>
                   <strong>Double Side</strong>
