@@ -16,6 +16,7 @@ import { createSubscriptionSchemaError, isSubscriptionSchemaMissing, subscriptio
 import {
   requirePlatformAdmin,
   activeSuperAdminSessions,
+  createSignedSuperAdminSession,
   getSuperAdminToken,
   matchesSuperAdminToken,
   purgeExpiredSuperAdminSessions,
@@ -93,7 +94,7 @@ router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: '
   }
 
   purgeExpiredSuperAdminSessions();
-  const token = `satok_${randomBytes(24).toString('hex')}`;
+  const token = createSignedSuperAdminSession(SUPER_ADMIN_SESSION_TTL_MS) || `satok_${randomBytes(24).toString('hex')}`;
   activeSuperAdminSessions.set(token, Date.now() + SUPER_ADMIN_SESSION_TTL_MS);
 
   return res.json({

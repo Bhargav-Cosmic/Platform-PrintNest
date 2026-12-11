@@ -1,5 +1,5 @@
 import express from 'express';
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'crypto';
 import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
@@ -77,7 +77,38 @@ async function ensureSeededShopAdmins() {
 }
 void ensureSeededShopAdmins();
 const sessions = new Map();
-const ACCESS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days admin session
+const ACCESS_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days persistent admin session
+
+function getSessionSigningSecret() {
+  return process.env.SESSION_SECRET
+    || process.env.PAYMENT_ENCRYPTION_KEY
+    || process.env.SUPER_ADMIN_TOKEN
+    || 'printnest-persistent-session-secret-v1';
+}
+
+function signSessionPayload(payloadObj) {
+  const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getSessionSigningSecret()).update(encoded).digest('base64url');
+  return `pnsess.${encoded}.${sig}`;
+}
+
+function verifySignedSessionToken(token) {
+  if (!token || typeof token !== 'string' || !token.startsWith('pnsess.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  const expectedSig = createHmac('sha256', getSessionSigningSecret()).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload?.exp || payload.exp <= Date.now()) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
 
 function membershipsFor(account) {
   if (Array.isArray(account.shop_memberships)) return account.shop_memberships;
@@ -85,10 +116,37 @@ function membershipsFor(account) {
 }
 
 function findSessionAccount(token) {
+  if (!token) return null;
   const session = sessions.get(token);
-  if (!session) return null;
-  if (session.expiresAt <= Date.now()) { sessions.delete(token); return null; }
-  return [...accounts.values()].find(item => item.id === session.accountId) || null;
+  if (session) {
+    if (session.expiresAt <= Date.now()) {
+      sessions.delete(token);
+      return null;
+    }
+    const existing = [...accounts.values()].find(item => item.id === session.accountId);
+    if (existing) return existing;
+  }
+
+  // Stateless HMAC fallback so Render restarts/redeploys never log out active shop admins
+  const verified = verifySignedSessionToken(token);
+  if (!verified) return null;
+  const byId = [...accounts.values()].find(item => item.id === verified.accountId || item.email === verified.email);
+  if (byId) {
+    sessions.set(token, { accountId: byId.id, expiresAt: verified.exp });
+    return byId;
+  }
+  const hydrated = {
+    id: verified.accountId,
+    name: verified.name || verified.email || 'Shop Owner',
+    email: verified.email || '',
+    shop_id: verified.shop_id,
+    role: verified.role || 'shop_owner',
+    shop_memberships: Array.isArray(verified.memberships) && verified.memberships.length > 0
+      ? verified.memberships
+      : (verified.shop_id ? [{ shop_id: verified.shop_id, role: verified.role || 'shop_owner', status: 'active' }] : [])
+  };
+  sessions.set(token, { accountId: hydrated.id, expiresAt: verified.exp });
+  return hydrated;
 }
 
 export function isAuthorizedShopSession(token, shopId) {
@@ -165,8 +223,17 @@ export async function isPasswordUsedAnywhere(password, excludeAccountId = null) 
 function createSession(account) {
   const memberships = membershipsFor(account);
   const shop = store.getShopById(memberships[0]?.shop_id);
-  const sessionToken = randomBytes(32).toString('hex');
-  sessions.set(sessionToken, { accountId: account.id, expiresAt: Date.now() + ACCESS_TTL_MS });
+  const expiresAt = Date.now() + ACCESS_TTL_MS;
+  const sessionToken = signSessionPayload({
+    accountId: account.id,
+    name: account.name,
+    email: account.email,
+    shop_id: memberships[0]?.shop_id || account.shop_id || null,
+    role: account.role || 'shop_owner',
+    memberships,
+    exp: expiresAt
+  });
+  sessions.set(sessionToken, { accountId: account.id, expiresAt });
   return {
     session_token: sessionToken,
     expires_in: Math.floor(ACCESS_TTL_MS / 1000),

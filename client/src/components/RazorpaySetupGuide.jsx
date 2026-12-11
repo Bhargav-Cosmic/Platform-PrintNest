@@ -182,12 +182,12 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
     },
     {
       id: 2,
-      titleEn: 'Activate Your Account (KYC)',
-      titleTe: 'మీ అకౌంట్ Activate (KYC) చేయండి',
-      descEn: 'Complete business PAN, bank account, and website/app details in Account & Settings. Test Mode works right away; Live Mode requires Razorpay verification (typically up to 3 working days).',
-      descTe: 'Account & Settings లో మీ PAN, బ్యాంక్ అకౌంట్ మరియు వెబ్‌సైట్ వివరాలు ఇవ్వండి. Test Mode వెంటనే పనిచేస్తుంది; Live Mode కోసం KYC approval అవసరం.',
-      expectedEn: 'Test Mode is unlocked immediately; Live Mode unlocks after Razorpay approval.',
-      expectedTe: 'Test Mode వెంటనే సిద్ధంగా ఉంటుంది; KYC తర్వాత Live Mode వస్తుంది.',
+      titleEn: 'Activate Your Account (KYC) & Website Details',
+      titleTe: 'మీ అకౌంట్ Activate (KYC) & Website వివరాలు ఇవ్వండి',
+      descEn: `Complete PAN & bank account in Account & Settings. When Razorpay opens "Submit details for verification", select Website, enter ${window.location.origin} as your website link (never paste the webhook URL here), and choose "No" for login required.`,
+      descTe: `Account & Settings లో మీ PAN మరియు బ్యాంక్ అకౌంట్ ఇవ్వండి. "Submit details for verification" పాప్‌అప్‌లో Website ఎంచుకుని ${window.location.origin} లింక్ ఇవ్వండి (webhook URL ఇవ్వకూడదు) మరియు login required కు "No" ఎంచుకోండి.`,
+      expectedEn: 'Website verification is submitted cleanly and Test Mode is unlocked immediately.',
+      expectedTe: 'Website verification పూర్తవుతుంది మరియు Test Mode వెంటనే సిద్ధంగా ఉంటుంది.',
       link: { label: 'Razorpay API Keys Docs', url: 'https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/' }
     },
     {
@@ -213,8 +213,8 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
       id: 5,
       titleEn: 'Configure Shop Webhook in Razorpay',
       titleTe: 'Razorpay లో Webhook Setup చేయండి',
-      descEn: 'In Razorpay Dashboard → Accounts & Settings → Webhooks → + Add New Webhook. Paste your PrintNest Webhook URL below, set a Secret, and select payment.authorized, payment.captured, payment.failed, and order.paid.',
-      descTe: 'Razorpay Dashboard లో Accounts & Settings → Webhooks → + Add New Webhook click చేయండి. కింది PrintNest Webhook URL paste చేసి events select చేయండి.',
+      descEn: 'In Razorpay Dashboard → Account & Settings → Webhooks → + Add New Webhook: paste your PrintNest Webhook URL, enter a Secret, add your Alert Email, tick 3 Active Events (payment.captured, payment.failed, order.paid), and click Create Webhook.',
+      descTe: 'Razorpay Dashboard లో Account & Settings → Webhooks → + Add New Webhook click చేసి: Webhook URL, Secret, Alert Email ఎంటర్ చేయండి. Active Events లో payment.captured, payment.failed, order.paid ఎంచుకుని Create Webhook నొక్కండి.',
       expectedEn: 'Webhook is created & Enabled in Razorpay (Note: localhost URLs are rejected by Razorpay; use your live HTTPS domain).',
       expectedTe: 'Razorpay లో Webhook Enabled అవుతుంది (గమనిక: localhost URL పనిచేయదు, HTTPS domain కావాలి).',
       link: { label: 'Official Webhooks Docs', url: 'https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/' }

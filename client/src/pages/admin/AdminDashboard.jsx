@@ -111,6 +111,7 @@ export default function AdminDashboard() {
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
   const [activatingPlan, setActivatingPlan] = useState(false);
   const [subscriptionPlans, setSubscriptionPlans] = useState([]);
+  const [billingCycle, setBillingCycle] = useState('monthly'); // 'monthly' | 'yearly'
 
   // Global Print Agent Update Prompt State
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(null);
@@ -485,7 +486,7 @@ export default function AdminDashboard() {
       const res = await fetch('/api/subscriptions/checkout', {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ shop_id: currentShopId, plan_name: planName })
+        body: JSON.stringify({ shop_id: currentShopId, plan_name: planName, billing_cycle: billingCycle })
       });
       const checkoutData = await res.json();
       if (!res.ok || !checkoutData.success || !checkoutData.data?.orderId) {
@@ -500,7 +501,7 @@ export default function AdminDashboard() {
         amount: checkoutData.data.amount,
         currency: checkoutData.data.currency,
         name: 'PrintNest',
-        description: `${planName} monthly subscription`,
+        description: `${planName} ${billingCycle} subscription`,
         order_id: checkoutData.data.orderId,
         prefill: {
           name: shopInfo?.owner_name || '',
@@ -532,8 +533,11 @@ export default function AdminDashboard() {
               shop_info: {
                 ...previous.shop_info,
                 subscription_plan: verification.data.subscription?.planName || planName,
-                subscription_status: verification.data.subscription?.status || 'ACTIVE',
-                trial_days_left: 0
+                subscription_status: (verification.data.subscription?.status || 'ACTIVE').toLowerCase(),
+                billing_cycle: verification.data.subscription?.billingCycle || billingCycle,
+                plan_days_left: billingCycle === 'yearly' ? 365 : 30,
+                trial_days_left: 0,
+                trial_expired: false
               }
             } : previous);
             showToast(`${planName} subscription activated.`);
@@ -1127,9 +1131,13 @@ export default function AdminDashboard() {
             <div className="flex items-center justify-between text-xs">
               <span className="font-extrabold text-slate-800">{shopInfo.subscription_plan || 'Pro'} Plan</span>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                isTrialExpired ? 'bg-red-100 text-red-700' : 'bg-blue-50 text-blue-700'
+                isTrialExpired ? 'bg-red-100 text-red-700' : (shopInfo.subscription_status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700')
               }`}>
-                {isTrialExpired ? 'EXPIRED' : `${shopInfo.trial_days_left || 3}d trial`}
+                {isTrialExpired
+                  ? 'EXPIRED'
+                  : shopInfo.subscription_status === 'active'
+                    ? `${shopInfo.plan_days_left ?? (shopInfo.billing_cycle === 'yearly' ? 365 : 30)}d left`
+                    : `${shopInfo.trial_days_left ?? 3}d trial`}
               </span>
             </div>
             <button
@@ -3082,21 +3090,45 @@ export default function AdminDashboard() {
                     <span className="text-slate-500">Currently Active:</span>{' '}
                     <strong className="text-slate-900 font-extrabold">{shopInfo?.subscription_plan || 'Starter'} Plan</strong>{' '}
                     <span className="text-slate-500">
-                      ({shopInfo?.subscription_status === 'active' ? 'Active Paid License' : `${shopInfo?.trial_days_left ?? 3} Days Left in Free Trial`})
+                      ({shopInfo?.subscription_status === 'active'
+                        ? `Active (${shopInfo?.billing_cycle === 'yearly' ? 'Yearly' : 'Monthly'} · ${shopInfo?.plan_days_left ?? (shopInfo?.billing_cycle === 'yearly' ? 365 : 30)} days left)`
+                        : `${shopInfo?.trial_days_left ?? 3} Days Left in Free Trial`})
                     </span>
                   </div>
                 </div>
-                <div className="text-[11px] font-bold text-slate-600 bg-white px-3 py-1 rounded-xl border border-slate-200 self-start sm:self-auto">
-                  Active Devices: <strong>{hw?.selected_printers?.length || (hw?.default_printer ? 1 : 0)}</strong> / {({ Starter: 1, Growth: 3, Professional: 'Unlimited' }[shopInfo?.subscription_plan || 'Starter'] || 1)} allowed
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setBillingCycle('monthly')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-extrabold transition ${billingCycle === 'monthly' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+                    >
+                      Monthly (30d)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillingCycle('yearly')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-extrabold transition ${billingCycle === 'yearly' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+                    >
+                      Yearly (365d · Save 2mo)
+                    </button>
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-600 bg-white px-3 py-1.5 rounded-xl border border-slate-200">
+                    Active Devices: <strong>{hw?.selected_printers?.length || (hw?.default_printer ? 1 : 0)}</strong> / {({ Starter: 1, Growth: 3, Professional: 'Unlimited' }[shopInfo?.subscription_plan || 'Starter'] || 1)}
+                  </div>
                 </div>
               </div>
 
-              {/* 3-TIER CHATGPT-STYLE MONTHLY PLANS */}
+              {/* 3-TIER CHATGPT-STYLE PLANS */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 {planCards.map((plan) => {
                   const isCurrent = shopInfo?.subscription_plan === plan.name;
-                  const isPaidCurrent = isCurrent && shopInfo?.subscription_status === 'active' && !isTrialExpired;
+                  const isPaidCurrent = isCurrent && shopInfo?.subscription_status === 'active' && !isTrialExpired && (shopInfo?.billing_cycle || 'monthly') === billingCycle;
                   const isFeatured = Boolean(plan.popular);
+                  const displayPrice = billingCycle === 'yearly'
+                    ? (Number(plan.priceYearly) > 0 ? Number(plan.priceYearly) : Number(plan.priceMonthly) * 10)
+                    : Number(plan.priceMonthly);
+                  const planDays = billingCycle === 'yearly' ? 365 : (Number(plan.durationDays) || 30);
                   const deviceLabel = plan.name === 'Professional' || Number(plan.maxPrinters) >= 999
                     ? 'Unlimited Printers & Unlimited Xerox'
                     : plan.name === 'Growth'
@@ -3138,7 +3170,7 @@ export default function AdminDashboard() {
                       <div>
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <span className={`text-[10px] font-black uppercase tracking-wider ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>
-                            Monthly Plan
+                            {billingCycle === 'yearly' ? 'Yearly Plan · 365 Days' : 'Monthly Plan · 30 Days'}
                           </span>
                           {isFeatured && (
                             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white/15 text-white border border-white/20 inline-flex items-center gap-1">
@@ -3160,9 +3192,11 @@ export default function AdminDashboard() {
                         <div className={`my-4 pt-3 border-t ${isFeatured ? 'border-white/10' : 'border-slate-100'}`}>
                           <div className="flex items-baseline gap-1">
                             <span className="text-3xl font-black tracking-tight font-mono">
-                              ₹{Number(plan.priceMonthly).toLocaleString('en-IN')}
+                              ₹{displayPrice.toLocaleString('en-IN')}
                             </span>
-                            <span className={`text-xs font-semibold ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>/ month</span>
+                            <span className={`text-xs font-semibold ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>
+                              / {billingCycle === 'yearly' ? 'year' : 'month'} · {planDays} days
+                            </span>
                           </div>
                         </div>
 

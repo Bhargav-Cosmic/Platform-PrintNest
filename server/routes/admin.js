@@ -172,6 +172,10 @@ router.get('/overview', async (req, res) => {
       ? Math.max(0, Math.ceil((new Date(subscription.trialEndsAt).getTime() - Date.now()) / 86400000))
       : 0)
     : (shop.trial_days_left ?? 3);
+  const periodEndIso = subscription?.currentPeriodEnd || subscription?.periodEndsAt || subscription?.trialEndsAt || null;
+  const planDaysLeft = subscriptionStatus.toUpperCase() === 'ACTIVE' && periodEndIso
+    ? Math.max(0, Math.ceil((new Date(periodEndIso).getTime() - Date.now()) / 86400000))
+    : trialDaysLeft;
 
   return res.json({
     success: true,
@@ -183,6 +187,9 @@ router.get('/overview', async (req, res) => {
         owner_name: shop.owner_name,
         status: shop.status || 'active',
         trial_days_left: trialDaysLeft,
+        plan_days_left: planDaysLeft,
+        billing_cycle: subscription?.billingCycle || 'monthly',
+        current_period_end: periodEndIso,
         subscription_plan: subscription?.planName || shop.subscription_plan || 'Starter',
         subscription_status: subscriptionStatus.toLowerCase(),
         trial_expired: subscription

@@ -332,7 +332,7 @@ export default function SuperAdmin() {
 
         {superSection === 'subscriptions' && (
           <SuperAdminSubscriptionsTab
-            authHeaders={{ 'x-super-admin-token': localStorage.getItem('super_admin_token') || '' }}
+            authHeaders={{ Authorization: `Bearer ${token}` }}
           />
         )}
 
@@ -626,9 +626,13 @@ export default function SuperAdmin() {
                       </div>
                       <div className="text-right">
                         <p className="text-xs font-semibold text-slate-700">
-                          {shop.subscription_status === 'trial' ? `${shop.trial_days_left}d trial` : shop.plan || 'Growth'}
+                          {shop.subscription_status === 'trial'
+                            ? `Trial · ${shop.trial_days_left ?? 0}d left`
+                            : shop.subscription_status === 'active'
+                              ? `${shop.plan || 'Starter'} (${shop.billing_cycle === 'yearly' ? 'Yearly' : 'Monthly'})`
+                              : `${shop.plan || 'Starter'} · ${String(shop.subscription_status || 'expired').toUpperCase()}`}
                         </p>
-                        <p className="text-[10px] text-slate-500">Plan</p>
+                        <p className="text-[10px] text-slate-500">Subscription</p>
                       </div>
                     </div>
 
@@ -673,13 +677,25 @@ export default function SuperAdmin() {
 
                         {/* Trial Extension */}
                         <div>
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">Trial Extension</label>
+                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">Trial Extension (Current: {shop.trial_days_left ?? 0}d)</label>
                           <div className="flex gap-1.5">
                             {[3, 7, 14, 30].map(d => (
                               <button key={d} onClick={() => handleExtendTrial(shop.id, d)} disabled={data?.subscription_schema_ready === false} title={data?.subscription_schema_ready === false ? 'Apply subscription database migrations to enable trial changes.' : undefined} className="flex-1 h-9 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 transition disabled:cursor-not-allowed disabled:opacity-50">
                                 +{d}d
                               </button>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const raw = window.prompt(`Extend trial for "${shop.name}" by how many days?`, '10');
+                                const days = Number(raw);
+                                if (Number.isFinite(days) && days > 0) handleExtendTrial(shop.id, Math.round(days));
+                              }}
+                              disabled={data?.subscription_schema_ready === false}
+                              className="px-2.5 h-9 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition disabled:opacity-50"
+                            >
+                              Custom
+                            </button>
                           </div>
                         </div>
 
@@ -964,6 +980,42 @@ export default function SuperAdmin() {
           </div>
         </div>
       )}
+
+      {/* ─── SUPER ADMIN BOTTOM NAVBAR ─── */}
+      <nav className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-2 py-1.5 flex items-center justify-around shadow-lg" aria-label="Super Admin Bottom Navigation">
+        <button
+          type="button"
+          onClick={() => { setSuperSection('overview'); setActiveView('shops'); }}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition ${superSection === 'overview' && activeView === 'shops' ? 'text-indigo-700 bg-indigo-50' : 'text-slate-500 hover:text-slate-900'}`}
+        >
+          <Building2 className="w-4 h-4" />
+          <span>Shops</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSuperSection('subscriptions')}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition ${superSection === 'subscriptions' ? 'text-indigo-700 bg-indigo-50' : 'text-slate-500 hover:text-slate-900'}`}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          <span>Subscriptions</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => { setSuperSection('overview'); setActiveView('payments'); }}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition ${superSection === 'overview' && activeView === 'payments' ? 'text-indigo-700 bg-indigo-50' : 'text-slate-500 hover:text-slate-900'}`}
+        >
+          <CreditCard className="w-4 h-4" />
+          <span>Payments</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCreateShopModal(true)}
+          className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 transition"
+        >
+          <Plus className="w-4 h-4" />
+          <span>New Shop</span>
+        </button>
+      </nav>
     </div>
   );
 }

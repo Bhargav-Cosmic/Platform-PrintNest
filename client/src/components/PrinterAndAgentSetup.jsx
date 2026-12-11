@@ -245,7 +245,7 @@ export default function PrinterAndAgentSetup({
   const hasVerifiedTestPrint = activePhysicalPrinters.some(p => isTestPassStatus(printerTestResults[p.name]?.status))
     || (isTestPassStatus(testPrintResult?.status) && physicalPrinters.some(p => p.name === testPrintResult?.printer_name));
 
-  const step1Complete = isAgentInstalled && isAgentConnected;
+  const step1Complete = isAgentInstalled;
   const step2Complete = step1Complete && physicalPrinters.length > 0;
   const step3Complete = step2Complete && activePhysicalPrinters.length > 0;
   const step4Complete = step3Complete && isSumatraPass && hasVerifiedTestPrint;
@@ -255,11 +255,12 @@ export default function PrinterAndAgentSetup({
 
   const missingStepsSummary = (() => {
     const reasons = [];
-    if (!isAgentConnected) reasons.push('Step 1: Windows Print Agent is offline or unpaired.');
-    if (isAgentConnected && physicalPrinters.length === 0) reasons.push('Step 2: No physical printer/Xerox queue detected in Windows.');
+    if (!isAgentInstalled) reasons.push('Step 1: Windows Print Agent is not paired yet.');
+    else if (!isAgentConnected) reasons.push('Agent is currently sleeping or offline — it will reconnect automatically when the counter PC wakes up.');
+    if (isAgentInstalled && physicalPrinters.length === 0) reasons.push('Step 2: No physical printer/Xerox queue detected in Windows.');
     if (physicalPrinters.length > 0 && activePhysicalPrinters.length === 0) reasons.push('Step 3: Activate at least one printer or Xerox machine for customer orders.');
     if (activePhysicalPrinters.length > 0 && onlineActivePhysical.length === 0) reasons.push('Note: Activated machine(s) are currently powered off — jobs will queue and print automatically once powered on.');
-    if (isAgentConnected && !isSumatraPass) reasons.push(`Step 4: SumatraPDF engine check is ${sumatraHealth?.status || 'UNKNOWN'} (${sumatraHealth?.error || 'run executable verification'}).`);
+    if (isAgentInstalled && !isSumatraPass) reasons.push(`Step 4: SumatraPDF engine check is ${sumatraHealth?.status || 'UNKNOWN'} (${sumatraHealth?.error || 'run executable verification'}).`);
     if (activePhysicalPrinters.length > 0 && !hasVerifiedTestPrint) reasons.push('Step 4: Run a Test Print and confirm Windows Spooler acceptance.');
     return reasons;
   })();

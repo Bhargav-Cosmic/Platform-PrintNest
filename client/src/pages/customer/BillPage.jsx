@@ -39,6 +39,9 @@ export default function BillPage() {
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [submittingCash, setSubmittingCash] = useState(false);
+  const [submittingOnline, setSubmittingOnline] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
+  const [pendingConfirmMethod, setPendingConfirmMethod] = useState(null); // 'razorpay' | 'cash' | null
   const [customerName, setCustomerName] = useState(() => {
     try { return JSON.parse(localStorage.getItem('printonlineqr_customer'))?.name || ''; } catch { return ''; }
   });
@@ -364,24 +367,132 @@ export default function BillPage() {
     }
   };
 
-  const handleProceedToOnline = () => {
-    const paymentOrderData = {
-      shopId: shop?.id || shopSlug,
-      shopSlug: currentSlug,
-      jobId,
-      files: orderFiles,
-      products: selectedProductItems,
-      couponCode: appliedCoupon?.coupon?.code || '',
-      couponDiscount,
-      quote: serverQuote,
-      printingTotal: printingSubtotal,
-      productTotal: productSubtotal,
-      total: grandTotal,
-      totalPages: selectedPages,
-      customerName,
-      customerPhone
-    };
-    navigate(`/shop/${currentSlug}/payment`, { state: paymentOrderData });
+  const handleOnlineRazorpayOrder = async () => {
+    try {
+      setPaymentError('');
+      setSubmittingOnline(true);
+
+      if (typeof window.Razorpay !== 'function') {
+        throw new Error('Razorpay checkout script could not load. Please check your connection or use Cash at Counter.');
+      }
+
+      const savedCustomer = (() => {
+        try { return JSON.parse(localStorage.getItem('printonlineqr_customer')); } catch { return null; }
+      })();
+      const token = localStorage.getItem('printonlineqr_customer_token');
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const createRes = await fetch('/api/payments/checkout/create-order', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          shopId: shop?.id || shopSlug,
+          shopSlug: currentSlug,
+          jobId,
+          customer_name: customerName || savedCustomer?.name || 'Walk-in Customer',
+          customer_phone: customerPhone || savedCustomer?.phone || '',
+          customer_email: savedCustomer?.email || '',
+          customer_id: savedCustomer?.id || undefined,
+          paymentMethod: 'razorpay',
+          couponCode: appliedCoupon?.coupon?.code || '',
+          files: orderFiles.map((f) => ({
+            storedName: f.storedName,
+            originalName: f.originalName,
+            pages: f.pages,
+            settings: f.settings,
+          })),
+          products: selectedProductItems.map((p) => ({
+            id: p.id,
+            quantity: p.quantity,
+          })),
+        })
+      });
+      const createData = await createRes.json();
+      if (!createRes.ok || !createData.success) {
+        throw new Error(createData.message || 'Unable to start Razorpay checkout.');
+      }
+
+      const options = {
+        key: createData.keyId,
+        amount: createData.amountPaise,
+        currency: createData.currency || 'INR',
+        name: createData.shopName || shop?.name || 'PrintNest Shop',
+        description: `Print Order ${createData.orderNumber || createData.orderId}`,
+        order_id: createData.razorpayOrderId,
+        prefill: {
+          name: customerName || savedCustomer?.name || undefined,
+          contact: customerPhone || savedCustomer?.phone || undefined,
+          email: savedCustomer?.email || undefined
+        },
+        theme: { color: '#2563eb' },
+        handler: async (response) => {
+          try {
+            setSubmittingOnline(true);
+            const verifyRes = await fetch('/api/payments/checkout/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                orderId: createData.orderId,
+                shopId: createData.shopId || shop?.id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature
+              })
+            });
+            const verifyData = await verifyRes.json();
+            if (!verifyRes.ok || !verifyData.success) {
+              throw new Error(verifyData.message || 'Payment verification failed.');
+            }
+            const finalOrderId = verifyData.orderId || createData.orderId;
+            const trackingToken = verifyData.trackingToken || createData.trackingToken || '';
+            const orderSummary = {
+              cashPending: false,
+              paymentStatus: 'paid',
+              files: orderFiles,
+              products: selectedProductItems,
+              couponCode: appliedCoupon?.coupon?.code || null,
+              couponDiscount,
+              total: Number(createData.amountInr ?? grandTotal),
+              totalPages: Number(selectedPages),
+              jobId: finalOrderId,
+              orderNumber: verifyData.orderNumber || createData.orderNumber || finalOrderId,
+              trackingToken
+            };
+            try {
+              sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
+              sessionStorage.removeItem(`printnest_bill_cart_${currentSlug}`);
+              if (trackingToken && finalOrderId) {
+                sessionStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+                localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+              }
+            } catch (_) {}
+            navigate(`/shop/${currentSlug}/payment-success`, { state: orderSummary });
+          } catch (verifyErr) {
+            setPaymentError(verifyErr.message || 'Could not verify Razorpay signature.');
+            setSubmittingOnline(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setSubmittingOnline(false);
+            setPaymentError('Payment window was closed before completion. Your print job has not been queued.');
+          }
+        }
+      };
+
+      const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', (failEvent) => {
+        setSubmittingOnline(false);
+        const reason = failEvent?.error?.description || 'Transaction failed at Razorpay.';
+        setPaymentError(`${reason} Your documents have NOT been sent for printing.`);
+      });
+      rzp.open();
+    } catch (err) {
+      console.error('Online checkout error:', err);
+      setPaymentError(err.message || 'Unable to process online payment.');
+      setSubmittingOnline(false);
+    }
   };
 
   return (
@@ -832,6 +943,13 @@ export default function BillPage() {
               Choose how to pay
             </h2>
 
+            {paymentError && (
+              <div role="alert" className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{paymentError}</span>
+              </div>
+            )}
+
             {onlineAvailable && grandTotal > 0 && (
               <div className="p-4 rounded-2xl border-2 border-blue-200 bg-blue-50/40 hover:border-blue-600 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
                 <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -853,11 +971,24 @@ export default function BillPage() {
 
                 <button
                   type="button"
-                  onClick={handleProceedToOnline}
-                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0"
+                  disabled={submittingOnline || submittingCash}
+                  onClick={() => {
+                    setPaymentError('');
+                    setPendingConfirmMethod('razorpay');
+                  }}
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
                 >
-                  <span>Pay {formatCurrency(grandTotal)} Online</span>
-                  <ArrowRight className="w-4 h-4" />
+                  {submittingOnline ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Opening Razorpay…</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Pay {formatCurrency(grandTotal)} Online</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               </div>
             )}
@@ -883,8 +1014,11 @@ export default function BillPage() {
 
                 <button
                   type="button"
-                  disabled={submittingCash}
-                  onClick={handleCashOrder}
+                  disabled={submittingCash || submittingOnline}
+                  onClick={() => {
+                    setPaymentError('');
+                    setPendingConfirmMethod('cash');
+                  }}
                   className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
                 >
                   {submittingCash ? (
@@ -993,6 +1127,53 @@ export default function BillPage() {
             <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-white flex items-center justify-between gap-3">
               <div className="text-xs text-slate-600"><strong className="text-slate-900">{selectedProductItems.reduce((n, item) => n + item.quantity, 0)} items</strong><span className="mx-1">·</span>{formatCurrency(productSubtotal)}</div>
               <button type="button" onClick={() => setShowAllProducts(false)} className="px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold">Continue to Order</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingConfirmMethod && (
+        <div className="fixed inset-0 z-[90] bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Confirm payment method">
+          <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${pendingConfirmMethod === 'razorpay' ? 'bg-blue-50 text-blue-600 border border-blue-200' : 'bg-slate-100 text-slate-700 border border-slate-200'}`}>
+                {pendingConfirmMethod === 'razorpay' ? <CreditCard className="w-5 h-5" /> : <Banknote className="w-5 h-5" />}
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  {pendingConfirmMethod === 'razorpay' ? 'Continue with Online Payment?' : 'Continue with Cash at Counter?'}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  {pendingConfirmMethod === 'razorpay'
+                    ? `You will pay ${formatCurrency(grandTotal)} via Razorpay (UPI, Cards or NetBanking). Your print job starts immediately after payment.`
+                    : `Your print order (${formatCurrency(grandTotal)}) will be placed and you can pay in cash at the shop counter.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmMethod(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingConfirmMethod;
+                  setPendingConfirmMethod(null);
+                  if (chosen === 'razorpay') {
+                    void handleOnlineRazorpayOrder();
+                  } else {
+                    void handleCashOrder();
+                  }
+                }}
+                className={`px-5 py-2.5 rounded-xl text-xs font-extrabold text-white shadow-sm transition ${pendingConfirmMethod === 'razorpay' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-900 hover:bg-slate-800'}`}
+              >
+                Yes, Continue
+              </button>
             </div>
           </div>
         </div>

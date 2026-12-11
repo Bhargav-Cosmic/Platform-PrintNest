@@ -18,7 +18,9 @@ const packagedHome = process.env.PRINTNEST_AGENT_HOME || '';
 const __dirname = path.resolve(packagedHome || path.dirname(path.resolve(process.argv[1] || '.')));
 dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') });
 
-const AGENT_VERSION = '1.3.0';
+const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
+  ? __PRINTNEST_AGENT_VERSION__
+  : '1.3.7';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -915,7 +917,8 @@ function setupSocket() {
     reconnection: true,
     reconnectionAttempts: Infinity,
     reconnectionDelay: 1000,
-    reconnectionDelayMax: 10000
+    reconnectionDelayMax: 5000,
+    timeout: 10000
   });
 
   socket.on('connect', async () => {
@@ -991,6 +994,27 @@ function setupSocket() {
     updateTimer = setInterval(() => {
       void runAutoUpdateCheck();
     }, 15 * 60 * 1000);
+
+    // Detect Windows sleep/hibernation wake-up (clock jump > 25s on a 10s interval)
+    if (globalThis.__printnestWakeWatchdog) {
+      clearInterval(globalThis.__printnestWakeWatchdog);
+    }
+    let lastWakeTick = Date.now();
+    globalThis.__printnestWakeWatchdog = setInterval(async () => {
+      const now = Date.now();
+      const elapsed = now - lastWakeTick;
+      lastWakeTick = now;
+      if (elapsed > 25_000 && shopToken) {
+        emitAgentLog('INFO', `System wake-up detected (${Math.round(elapsed / 1000)}s pause); refreshing printers and reconnecting...`, { source: 'power' });
+        await refreshPrinterInventory(true).catch(() => {});
+        try {
+          if (socket) {
+            socket.disconnect();
+            socket.connect();
+          }
+        } catch (_) {}
+      }
+    }, 10_000);
 
     // Flush recent logs on reconnect
     if (agentLogs.length) {

@@ -44,6 +44,7 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyPlan, setBusyPlan] = useState('');
+  const [billingCycle, setBillingCycle] = useState('monthly'); // 'monthly' | 'yearly'
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -90,7 +91,7 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
       const res = await fetch('/api/subscriptions/checkout', {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ shop_id: shopId, plan_name: planName, billing_cycle: 'monthly', auto_renew: true })
+        body: JSON.stringify({ shop_id: shopId, plan_name: planName, billing_cycle: billingCycle, auto_renew: true })
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) throw new Error(json.message || 'Unable to start subscription checkout.');
@@ -111,7 +112,7 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
           amount: json.data.amount,
           currency: json.data.currency || 'INR',
           name: 'PrintNest',
-          description: `${planName} (Monthly Auto-Renew) subscription`,
+          description: `${planName} (${billingCycle === 'yearly' ? 'Yearly · 365d' : 'Monthly · 30d'} Auto-Renew) subscription`,
           order_id: json.data.orderId,
           handler: async (response) => {
             try {
@@ -124,7 +125,7 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
               if (!verifyRes.ok || !verifyJson.success) {
                 throw new Error(verifyJson.message || 'Payment verification failed.');
               }
-              setNotice(`${planName} monthly plan activated with automatic renewal.`);
+              setNotice(`${planName} ${billingCycle} plan activated (${billingCycle === 'yearly' ? '365 days' : '30 days'}).`);
               await loadAll();
               onSubscriptionChanged?.();
               resolve();
@@ -154,9 +155,11 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
 
   const sub = statusData?.subscription || {};
   const isExpired = !['TRIALING', 'ACTIVE'].includes(sub.status);
-  const renewsOn = sub.currentPeriodEnd
-    ? new Date(sub.currentPeriodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-    : (sub.trialEndAt ? new Date(sub.trialEndAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+  const periodEndIso = sub.currentPeriodEnd || sub.periodEndsAt || sub.trialEndAt || sub.trialEndsAt || null;
+  const daysRemaining = periodEndIso ? Math.max(0, Math.ceil((new Date(periodEndIso).getTime() - Date.now()) / 86400000)) : 0;
+  const renewsOn = periodEndIso
+    ? new Date(periodEndIso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : '—';
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -190,8 +193,8 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
           </div>
           <p className="text-xs text-slate-500">
             {isExpired
-              ? 'Your plan has expired. Choose a monthly plan below to resume accepting print orders.'
-              : `Monthly billing · Renews on ${renewsOn} · Razorpay auto-renew enabled`}
+              ? 'Your plan has expired. Choose a monthly or yearly plan below to resume accepting print orders.'
+              : `${(sub.billingCycle || 'monthly') === 'yearly' ? 'Yearly' : 'Monthly'} billing · ${daysRemaining} days left · Renews on ${renewsOn}`}
           </p>
         </div>
         <button
@@ -203,16 +206,42 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
         </button>
       </div>
 
-      {/* ChatGPT-style 3-Column Monthly Pricing Grid */}
-      <div className="space-y-3">
-        <div className="text-center space-y-1 py-1">
-          <h3 className="text-xl font-black tracking-tight text-slate-900">Simple Monthly Plans</h3>
-          <p className="text-xs text-slate-500">Unlimited prints on every plan. Upgrade or switch anytime via Razorpay.</p>
+      {/* ChatGPT-style 3-Column Pricing Grid with Monthly / Yearly Tabs */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-1">
+          <div>
+            <h3 className="text-xl font-black tracking-tight text-slate-900">Simple PrintNest Plans</h3>
+            <p className="text-xs text-slate-500">Unlimited prints on every plan. Switch between Monthly (30d) and Yearly (365d · Save 2 months).</p>
+          </div>
+          <div className="inline-flex rounded-2xl bg-slate-100 p-1 border border-slate-200 self-start" role="tablist" aria-label="Billing cycle">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={billingCycle === 'monthly'}
+              onClick={() => setBillingCycle('monthly')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition ${billingCycle === 'monthly' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+              Monthly (30 Days)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={billingCycle === 'yearly'}
+              onClick={() => setBillingCycle('yearly')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition ${billingCycle === 'yearly' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+              Yearly (365 Days · Save 17%)
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch">
           {plans.map((p) => {
-            const isCurrent = p.name === sub.planName && sub.status === 'ACTIVE';
+            const isCurrent = p.name === sub.planName && sub.status === 'ACTIVE' && (sub.billingCycle || 'monthly') === billingCycle;
+            const displayPrice = billingCycle === 'yearly'
+              ? (Number(p.priceYearly) > 0 ? Number(p.priceYearly) : Number(p.priceMonthly) * 10)
+              : Number(p.priceMonthly);
+            const planDays = billingCycle === 'yearly' ? 365 : (Number(p.durationDays) || 30);
             const meta = PLAN_PRESENTATION[p.name] || {
               subtitle: p.description || 'Monthly cloud printing plan',
               cta: `Choose ${p.name}`,
@@ -249,9 +278,9 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
                   </div>
 
                   <div className="flex items-baseline gap-1">
-                    <span className="text-3xl font-black tracking-tight">₹{p.priceMonthly}</span>
+                    <span className="text-3xl font-black tracking-tight">₹{displayPrice.toLocaleString('en-IN')}</span>
                     <span className={`text-xs font-semibold ${isFeatured ? 'text-slate-300' : 'text-slate-500'}`}>
-                      / month
+                      / {billingCycle === 'yearly' ? 'year' : 'month'} · {planDays} days
                     </span>
                   </div>
 

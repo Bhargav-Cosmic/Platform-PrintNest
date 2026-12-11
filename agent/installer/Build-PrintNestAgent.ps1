@@ -74,7 +74,8 @@ if (-not (Test-Path -LiteralPath $Esbuild)) { throw 'The locked esbuild executab
 $BundlePath = Join-Path $StageRoot 'PrintNestAgent.mjs'
 Write-Host 'Bundling the agent and its JavaScript dependencies...'
 $commonJsBridge = "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);"
-& $Esbuild (Join-Path $AgentRoot 'agent.js') '--bundle' '--minify' '--format=esm' '--platform=node' '--target=node24' "--banner:js=$commonJsBridge" "--outfile=$BundlePath"
+$agentVersionDefine = "--define:__PRINTNEST_AGENT_VERSION__=\`"$($agentPackage.version)\`""
+& $Esbuild (Join-Path $AgentRoot 'agent.js') '--bundle' '--minify' '--format=esm' '--platform=node' '--target=node24' $agentVersionDefine "--banner:js=$commonJsBridge" "--outfile=$BundlePath"
 if ($LASTEXITCODE -ne 0) { throw "Agent bundling failed with exit code $LASTEXITCODE." }
 
 $config = [ordered]@{

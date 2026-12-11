@@ -1,10 +1,38 @@
-import { timingSafeEqual } from 'crypto';
+import { createHmac, timingSafeEqual } from 'crypto';
 
 export const activeSuperAdminSessions = new Map();
-export const SUPER_ADMIN_SESSION_TTL_MS = 15 * 60 * 1000;
+export const SUPER_ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export function getSuperAdminToken() {
   return process.env.SUPER_ADMIN_TOKEN || '';
+}
+
+export function createSignedSuperAdminSession(ttlMs = SUPER_ADMIN_SESSION_TTL_MS) {
+  const secret = getSuperAdminToken();
+  const exp = Date.now() + ttlMs;
+  if (!secret) return null;
+  const payload = Buffer.from(JSON.stringify({ role: 'super_admin', exp }), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  const token = `satok.${payload}.${sig}`;
+  activeSuperAdminSessions.set(token, exp);
+  return token;
+}
+
+function verifySignedSuperAdminSession(token, secret = getSuperAdminToken()) {
+  if (!secret || !token || typeof token !== 'string' || !token.startsWith('satok.')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [, payload, sig] = parts;
+  const expectedSig = createHmac('sha256', secret).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return Boolean(parsed?.exp && parsed.exp > Date.now());
+  } catch {
+    return false;
+  }
 }
 
 export function matchesSuperAdminToken(supplied, expected = getSuperAdminToken()) {
@@ -40,7 +68,7 @@ export function requirePlatformAdmin(req, res, next) {
 
   const sessionExpiresAt = activeSuperAdminSessions.get(supplied);
 
-  if ((sessionExpiresAt && sessionExpiresAt > Date.now()) || matchesSuperAdminToken(supplied, configuredToken)) {
+  if ((sessionExpiresAt && sessionExpiresAt > Date.now()) || verifySignedSuperAdminSession(supplied, configuredToken) || matchesSuperAdminToken(supplied, configuredToken)) {
     return next();
   }
 
