@@ -722,7 +722,7 @@ namespace PrintNestNative
         private static void ApplyPerJobDevmode(PrinterSettings ps, PrintOptions opts, int driverCopies, out List<string> warnings)
         {
             warnings = new List<string>();
-            bool wantLandscape = opts.Orientation == "landscape";
+            bool wantLandscape = !string.IsNullOrWhiteSpace(opts.OutputFile) && opts.Orientation == "landscape";
             bool wantColor = opts.Color == "color" || opts.Color == "colour";
             short targetDuplex = NativeWin32.DMDUP_SIMPLEX;
             if (opts.Sides == "double_short") targetDuplex = NativeWin32.DMDUP_HORIZONTAL;
@@ -981,7 +981,7 @@ namespace PrintNestNative
                         qe.PageSettings.PaperSize = printDoc.DefaultPageSettings.PaperSize;
                     if (printDoc.DefaultPageSettings.PaperSource != null)
                         qe.PageSettings.PaperSource = printDoc.DefaultPageSettings.PaperSource;
-                    qe.PageSettings.Landscape = opts.Orientation == "landscape";
+                    qe.PageSettings.Landscape = !string.IsNullOrWhiteSpace(opts.OutputFile) && opts.Orientation == "landscape";
                 };
 
                 printDoc.PrintPage += (sender, pe) =>
@@ -1053,7 +1053,7 @@ namespace PrintNestNative
                             bool paperIsLandscape = pageWidthPt > pageHeightPt + 1.0f;
                             if (pdfIsLandscape != paperIsLandscape)
                             {
-                                finalBmp.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                                finalBmp.RotateFlip(RotateFlipType.Rotate270FlipNone);
                                 double tmpDim = pdfWidthPt;
                                 pdfWidthPt = pdfHeightPt;
                                 pdfHeightPt = tmpDim;
