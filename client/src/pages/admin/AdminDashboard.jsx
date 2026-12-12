@@ -215,8 +215,24 @@ export default function AdminDashboard() {
       socket.emit('shop:join', currentShopId);
     });
 
-    socket.on('AGENT_STATUS_CHANGED', () => {
-      fetchData();
+    socket.on('AGENT_STATUS_CHANGED', (status) => {
+      if (status && typeof status === 'object') {
+        setOverview(prev => prev ? {
+          ...prev,
+          hardware_status: {
+            ...(prev.hardware_status || {}),
+            agent_connected: status.connected !== undefined ? Boolean(status.connected) : prev.hardware_status?.agent_connected,
+            agent_version: status.version || prev.hardware_status?.agent_version,
+            agent_name: status.device_name || prev.hardware_status?.agent_name,
+            agent_update_status: status.update_status !== undefined ? status.update_status : prev.hardware_status?.agent_update_status,
+            detected_printers: Array.isArray(status.detected_printers) ? status.detected_printers : prev.hardware_status?.detected_printers,
+            selected_printers: Array.isArray(status.selected_printers) ? status.selected_printers : prev.hardware_status?.selected_printers,
+            last_seen: status.last_seen || prev.hardware_status?.last_seen
+          }
+        } : prev);
+      } else {
+        fetchData();
+      }
     });
 
     socket.on('AGENT_UPDATE_STATUS', (updateStatus) => {
@@ -652,8 +668,8 @@ export default function AdminDashboard() {
   const latestAgentVer = hw.latest_agent_version || null;
   const currentAgentVer = hw.agent_version || '1.0.0';
   const agentUpdateStatus = hw.agent_update_status || null;
-  const agentUpdateInProgress = ['downloading', 'verifying', 'waiting_for_idle_queue', 'installing'].includes(agentUpdateStatus?.status);
   const hasNewAgentRelease = Boolean(hw.agent_paired && hw.agent_connected && latestAgentVer && compareAgentSemver(latestAgentVer, currentAgentVer) > 0);
+  const agentUpdateInProgress = hasNewAgentRelease && ['downloading', 'verifying', 'waiting_for_idle_queue', 'installing'].includes(agentUpdateStatus?.status);
   const isLegacyPreOta = compareAgentSemver(currentAgentVer, '1.1.0') < 0;
   const showGlobalUpdateModal = Boolean(
     hasNewAgentRelease &&
@@ -2671,11 +2687,18 @@ export default function AdminDashboard() {
                 socket={dashboardSocket}
                 viewMode="normal"
                 onStatusChange={(status) => {
+                  if (!status || typeof status !== 'object') return;
                   setOverview(prev => prev ? {
                     ...prev,
-                    hardware_status: { ...(prev.hardware_status || {}), ...status }
+                    hardware_status: {
+                      ...(prev.hardware_status || {}),
+                      ...status,
+                      agent_connected: status.connected !== undefined ? Boolean(status.connected) : prev.hardware_status?.agent_connected,
+                      agent_version: status.version || prev.hardware_status?.agent_version,
+                      agent_name: status.device_name || prev.hardware_status?.agent_name,
+                      agent_update_status: status.update_status !== undefined ? status.update_status : prev.hardware_status?.agent_update_status
+                    }
                   } : prev);
-                  fetchData();
                 }}
               />
             </div>

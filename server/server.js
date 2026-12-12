@@ -589,22 +589,33 @@ io.on('connection', (socket) => {
   });
 
   // Disconnection handler
-  socket.on('disconnect', () => {
+  socket.on('disconnect', async () => {
     console.log(`[Socket] Disconnected: ${socket.id}`);
     if (socket.isAgent && socket.shopId) {
+      // If another live socket for this shop's agent is already connected (e.g., rapid reconnect or sleep/wake),
+      // do not mark the agent offline.
+      try {
+        const remaining = await io.in(`agent_${socket.shopId}`).fetchSockets();
+        if (remaining.length > 0) {
+          console.log(`[Agent] Ignoring stale socket disconnect for shop ${socket.shopId}; ${remaining.length} active socket(s) remain.`);
+          return;
+        }
+      } catch (_) {}
+
       console.log(`[Agent] Agent disconnected for shop: ${socket.shopId}`);
+      const nowIso = new Date().toISOString();
       store.updateShop(socket.shopId, {
         agent_status: {
           ...store.getShopById(socket.shopId)?.agent_status,
           connected: false,
-          last_seen: new Date().toISOString()
+          last_seen: nowIso
         }
       });
 
       // Notify shop dashboard
       io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', {
         connected: false,
-        last_seen: new Date().toISOString()
+        last_seen: nowIso
       });
     }
   });

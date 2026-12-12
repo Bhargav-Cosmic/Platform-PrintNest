@@ -325,6 +325,21 @@ export class AgentUpdater {
     try {
       if (fs.existsSync(this.statePath)) {
         const persisted = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+        const targetVer = persisted.target_version || persisted.latest_version;
+        const alreadyUpdated = Boolean(
+          targetVer && compareSemver(this.currentVersion, targetVer) >= 0
+        ) || (persisted.installed_version && compareSemver(this.currentVersion, persisted.installed_version) > 0);
+        if (alreadyUpdated) {
+          return {
+            ...base,
+            ...persisted,
+            installed_version: this.currentVersion,
+            latest_version: targetVer || this.currentVersion,
+            status: 'up_to_date',
+            progress: 100,
+            error: null
+          };
+        }
         return {
           ...base,
           ...persisted,
@@ -465,12 +480,17 @@ export class AgentUpdater {
       this.appendLog(`Prepared verified staged installer ${stagedExe}; launching silent upgrade runner.`);
 
       if (spawnRunner && process.platform === 'win32') {
-        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+        const vbsPath = path.join(this.agentHome, 'updates', 'apply-update.vbs');
+        const psCmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${scriptPath}""`;
+        fs.writeFileSync(vbsPath, `CreateObject("WScript.Shell").Run "${psCmd}", 0, False\r\n`, 'utf8');
+        const wscriptExe = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
+        const child = spawn(wscriptExe, [vbsPath], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true
         });
         child.unref();
+        await new Promise(r => setTimeout(r, 1200));
         await this.onBeforeExitForUpdate(manifest.version);
       }
 
