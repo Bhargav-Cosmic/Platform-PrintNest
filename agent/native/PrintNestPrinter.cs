@@ -977,11 +977,11 @@ namespace PrintNestNative
                 printDoc.QueryPageSettings += (sender, qe) =>
                 {
                     qe.PageSettings.Color = opts.Color == "color" || opts.Color == "colour";
-                    qe.PageSettings.Landscape = opts.Orientation == "landscape";
                     if (printDoc.DefaultPageSettings.PaperSize != null)
                         qe.PageSettings.PaperSize = printDoc.DefaultPageSettings.PaperSize;
                     if (printDoc.DefaultPageSettings.PaperSource != null)
                         qe.PageSettings.PaperSource = printDoc.DefaultPageSettings.PaperSource;
+                    qe.PageSettings.Landscape = opts.Orientation == "landscape";
                 };
 
                 printDoc.PrintPage += (sender, pe) =>
@@ -1045,6 +1045,19 @@ namespace PrintNestNative
                             float printableYPt = pe.PageSettings.PrintableArea.Top * 0.72f;
                             float printableWPt = pe.PageSettings.PrintableArea.Width * 0.72f;
                             float printableHPt = pe.PageSettings.PrintableArea.Height * 0.72f;
+
+                            // If the driver kept physical PageBounds in Portrait while the PDF is Landscape
+                            // (or vice-versa), rotate the rendered sheet bitmap 90 degrees so it fills the paper
+                            // cleanly instead of shrinking into the center of a mismatched sheet.
+                            bool pdfIsLandscape = pdfWidthPt > pdfHeightPt + 1.0;
+                            bool paperIsLandscape = pageWidthPt > pageHeightPt + 1.0f;
+                            if (pdfIsLandscape != paperIsLandscape)
+                            {
+                                finalBmp.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                                double tmpDim = pdfWidthPt;
+                                pdfWidthPt = pdfHeightPt;
+                                pdfHeightPt = tmpDim;
+                            }
 
                             // Translate origin so (0,0) aligns with physical top-left paper corner
                             g.TranslateTransform(-hardMarginXPt, -hardMarginYPt);

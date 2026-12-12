@@ -54,7 +54,16 @@ export default function PaymentSuccessPage() {
         localStorage.setItem(`printnest_track_${jobId}`, trackingToken);
       } catch (_) {}
     }
-  }, [trackingToken, jobId]);
+    if (jobId && !String(jobId).startsWith('ORD-') || trackingToken) {
+      const timer = setTimeout(() => {
+        navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+          replace: true,
+          state: { trackingToken }
+        });
+      }, 1200);
+      return () => clearTimeout(timer);
+    }
+  }, [trackingToken, jobId, shopSlug, navigate]);
 
   const files = Array.isArray(orderData?.files) ? orderData.files : [];
   const products = Array.isArray(orderData?.products) ? orderData.products : [];

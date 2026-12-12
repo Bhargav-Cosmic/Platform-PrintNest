@@ -183,7 +183,7 @@ export default function OrderTracker() {
       }
     });
 
-    const pollInterval = setInterval(fetchOrder, 10000);
+    const pollInterval = setInterval(fetchOrder, 4000);
 
     return () => {
       if (pollInterval) clearInterval(pollInterval);

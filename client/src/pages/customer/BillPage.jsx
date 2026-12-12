@@ -358,7 +358,9 @@ export default function BillPage() {
         }
       } catch (_) {}
 
-      navigate(`/shop/${currentSlug}/payment-success`, { state: orderSummary });
+      navigate(`/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+        state: { trackingToken, orderSummary }
+      });
     } catch (err) {
       console.error('Counter order error:', err);
       window.alert(err.message || 'Could not process cash order. Please try again.');
@@ -467,7 +469,9 @@ export default function BillPage() {
                 localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
               }
             } catch (_) {}
-            navigate(`/shop/${currentSlug}/payment-success`, { state: orderSummary });
+            navigate(`/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+        state: { trackingToken, orderSummary }
+      });
           } catch (verifyErr) {
             setPaymentError(verifyErr.message || 'Could not verify Razorpay signature.');
             setSubmittingOnline(false);

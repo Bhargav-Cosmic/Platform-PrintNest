@@ -514,7 +514,11 @@ io.on('connection', (socket) => {
     };
 
     // Map granular agent execution states to customer-facing order status cleanly
-    const orderStatus = status === 'waiting_for_printer' ? 'queued' : (['downloading', 'validating', 'spooling', 'submitted'].includes(status) ? 'printing' : (status === 'printed' ? 'ready' : status));
+    const orderStatus = status === 'waiting_for_printer'
+      ? 'queued'
+      : (['downloading', 'validating', 'spooling'].includes(status)
+        ? 'printing'
+        : (['printed', 'submitted'].includes(status) ? 'ready' : status));
     const updated = store.updateOrder(job_id, { status: orderStatus, print_agent: printAgent }) || { ...order, status: orderStatus, print_agent: printAgent };
     try {
       // The current PostgreSQL orders schema has no print_agent column. Keep
@@ -525,7 +529,7 @@ io.on('connection', (socket) => {
         summary: { ...(order.summary || {}), print_agent: printAgent }
       });
     } catch (_) {}
-    const quotaOutcome = ['ready', 'completed', 'printed'].includes(status)
+    const quotaOutcome = ['ready', 'completed', 'printed', 'submitted'].includes(status)
       ? 'printed'
       : (status === 'failed' && ['queued', 'downloading', 'validating', 'printing'].includes(order.status)
         ? 'failed'
