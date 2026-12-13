@@ -6,11 +6,51 @@ import https from 'https';
 import { spawn, execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, rgb, degrees } from 'pdf-lib';
 import { mapPrintSettingsToCli } from './capabilityMapper.js';
 import { preparePrintPdf } from './pdfLayout.js';
 import { isLocalOfficeExtension, convertOfficeFileLocally } from './localOfficeConverter.js';
 import { readSpoolerState } from './spoolerStatus.js';
+
+/**
+ * Rotates landscape PDF pages (width > height) 90° onto a standard Portrait sheet
+ * so SumatraPDF + physical GDI printer drivers (e.g. Epson L3150, Xerox, HP)
+ * never shrink landscape content upright into the center of a portrait feed.
+ */
+async function rotateLandscapePdfToPortraitSheet(inputPdfPath, outputPdfPath) {
+  const srcDoc = await PDFDocument.load(fs.readFileSync(inputPdfPath), { ignoreEncryption: true });
+  const indices = srcDoc.getPageIndices();
+  let hasLandscapePage = false;
+  for (const idx of indices) {
+    const { width, height } = srcDoc.getPage(idx).getSize();
+    if (width > height + 1) {
+      hasLandscapePage = true;
+      break;
+    }
+  }
+  if (!hasLandscapePage) return false;
+
+  const outDoc = await PDFDocument.create();
+  const embedded = await outDoc.embedPdf(srcDoc, indices);
+  for (let i = 0; i < embedded.length; i += 1) {
+    const { width, height } = srcDoc.getPage(indices[i]).getSize();
+    if (width > height + 1) {
+      const page = outDoc.addPage([height, width]);
+      page.drawPage(embedded[i], {
+        x: height,
+        y: 0,
+        width,
+        height,
+        rotate: degrees(90)
+      });
+    } else {
+      const page = outDoc.addPage([width, height]);
+      page.drawPage(embedded[i], { x: 0, y: 0, width, height });
+    }
+  }
+  fs.writeFileSync(outputPdfPath, await outDoc.save());
+  return true;
+}
 
 const printerLocks = new Map();
 
@@ -793,10 +833,14 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let stderr = '';
     let timer = null;
     let savedDriverConfig = null;
+    let sumatraRotatedPath = null;
     const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (sumatraRotatedPath && fs.existsSync(sumatraRotatedPath)) {
+        try { fs.unlinkSync(sumatraRotatedPath); } catch (_) {}
+      }
       if (savedDriverConfig && !savedDriverConfig.blockedOffline) {
         await restoreDriverConfig(savedDriverConfig).catch(() => {});
       }
@@ -829,7 +873,33 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       }
 
       const targetBinary = nativePrinterExe || resolvedExecutable;
-      try { child = spawnProcess(targetBinary, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+      let spawnArgs = args;
+      if (
+        !nativePrinterExe &&
+        spawnProcess === spawn &&
+        process.platform === 'win32' &&
+        !printerCapabilities?.is_virtual &&
+        !options.outputFile &&
+        mapping.summary.orientation === 'landscape'
+      ) {
+        try {
+          const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
+          const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
+          if (rotated) {
+            sumatraRotatedPath = rotCandidate;
+            spawnArgs = args.map((arg, idx) => {
+              if (idx === args.length - 1 && arg === filePath) return rotCandidate;
+              if (idx > 0 && args[idx - 1] === '-print-settings') {
+                return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
+              }
+              return arg;
+            });
+          }
+        } catch (_) {
+          // Fall back to original filePath + driver landscape if rotation fails
+        }
+      }
+      try { child = spawnProcess(targetBinary, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
         void finish(reject, new PrintExecutionError(`Could not start ${nativePrinterExe ? 'PrintNestPrinter' : 'SumatraPDF'}: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
         return;
