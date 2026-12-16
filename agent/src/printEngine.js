@@ -501,7 +501,7 @@ async function observeExactSpoolerJob(helperPath, printerName, documentName, { t
       return { status: 'failed', spoolerCompletion: 'failed', jobId, error: `Windows Spooler reported ${observed} for job ${jobId} on "${printerName}".` };
     }
     if (observed === 'not_found') return { status: 'submitted', spoolerCompletion: 'not_observable', jobId };
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    await new Promise(resolve => setTimeout(resolve, 600));
   }
   return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: observed };
 }
@@ -518,7 +518,7 @@ async function observeSpoolerJobId(helperPath, printerName, jobId, { timeoutMs =
       return { status: 'failed', spoolerCompletion: 'failed', jobId, error: `Windows Spooler reported ${lastState} for job ${jobId} on "${printerName}".` };
     }
     if (lastState === 'not_found') return { status: 'submitted', spoolerCompletion: 'not_observable', jobId };
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    await new Promise(resolve => setTimeout(resolve, 600));
   }
   return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: lastState };
 }

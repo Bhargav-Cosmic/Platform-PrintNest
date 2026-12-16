@@ -55,15 +55,29 @@ export function summarizeShopOrders(orders, now = new Date()) {
   const today = now.toISOString().split('T')[0];
   const todayOrders = orders.filter(order => toIsoString(order.created_at).startsWith(today));
   const paidToday = todayOrders.filter(order => order.payment?.status === 'paid');
+  const onlinePaidToday = paidToday.filter(order => String(order.payment?.method || '').toLowerCase() !== 'cash');
+  const cashCollectedToday = orders.filter(order => (
+    order.payment?.status === 'paid' &&
+    String(order.payment?.method || '').toLowerCase() === 'cash' &&
+    toIsoString(order.payment?.collected_at || order.created_at).startsWith(today)
+  ));
   const counterDue = orders.filter(order => order.payment?.status === 'pay_at_counter');
   const countPages = order => (order.files || []).reduce(
     (sum, file) => sum + (Number(file.page_count || file.pages) || 0) * (Number(order.print_config?.copies) || 1),
     0
   );
   const activeQueue = orders.filter(order => order.status === 'queued' || order.status === 'printing');
+  const todayOnlineRevenue = Number(onlinePaidToday.reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || order.payment?.amount || 0), 0).toFixed(2));
+  const todayCounterCashCollected = Number(cashCollectedToday.reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || order.payment?.amount || 0), 0).toFixed(2));
+  const todayCombinedIncome = Number((todayOnlineRevenue + todayCounterCashCollected).toFixed(2));
 
   return {
-    today_revenue: Math.round(paidToday.reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
+    today_revenue: Math.round(todayCombinedIncome),
+    today_combined_income: todayCombinedIncome,
+    today_online_revenue: todayOnlineRevenue,
+    today_online_orders_count: onlinePaidToday.length,
+    today_counter_cash_collected: todayCounterCashCollected,
+    today_counter_cash_collected_count: cashCollectedToday.length,
     today_counter_due: Math.round(todayOrders
       .filter(order => order.payment?.status === 'pay_at_counter')
       .reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
@@ -1306,11 +1320,28 @@ router.post('/subscription/activate', (req, res, next) => {
  * GET /api/admin/reports/daily-closing
  */
 router.get('/reports/daily-closing', verifyShopSession, async (req, res) => {
-  const shopId = req.query.shop_id || req.shopMembership?.shop_id || req.shop?.id || DEFAULT_SHOP_ID;
-  const targetDate = req.query.date || new Date().toISOString().split('T')[0];
+  const shopId = resolveShopId(req);
+  const todayStr = new Date().toISOString().split('T')[0];
+  const fromDate = String(req.query.from_date || req.query.fromDate || req.query.date || todayStr).slice(0, 10);
+  const toDate = String(req.query.to_date || req.query.toDate || req.query.date || fromDate).slice(0, 10);
+  const startDate = fromDate <= toDate ? fromDate : toDate;
+  const endDate = fromDate <= toDate ? toDate : fromDate;
 
-  const allOrders = store.getOrdersByShopId(shopId);
-  const dayOrders = allOrders.filter(order => toIsoString(order.created_at).startsWith(targetDate));
+  let dbOrders = [];
+  try {
+    dbOrders = await orderRepository.getByShopId(shopId);
+  } catch (_) {}
+  const memoryOrders = store.getOrdersByShopId(shopId);
+  const mergedMap = new Map();
+  for (const o of [...(Array.isArray(dbOrders) ? dbOrders : []), ...memoryOrders]) {
+    if (o?.id) mergedMap.set(o.id, o);
+  }
+  const allOrders = [...mergedMap.values()];
+
+  const dayOrders = allOrders.filter((order) => {
+    const dayKey = toIsoString(order.created_at).slice(0, 10);
+    return dayKey >= startDate && dayKey <= endDate;
+  });
 
   const status_breakdown = {
     pending: dayOrders.filter(o => o.status === 'pending' || o.status === 'queued').length,
@@ -1322,9 +1353,13 @@ router.get('/reports/daily-closing', verifyShopSession, async (req, res) => {
   };
 
   const paidOrders = dayOrders.filter(o => o.payment?.status === 'paid');
+  const onlinePaidOrders = paidOrders.filter(o => String(o.payment?.method || '').toLowerCase() !== 'cash');
+  const cashPaidOrders = paidOrders.filter(o => String(o.payment?.method || '').toLowerCase() === 'cash');
   const counterDueOrders = dayOrders.filter(o => o.payment?.status === 'pay_at_counter');
 
-  const paid_revenue = Number(paidOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const online_revenue = Number(onlinePaidOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const cash_collected = Number(cashPaidOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
+  const paid_revenue = Number((online_revenue + cash_collected).toFixed(2));
   const counter_payments_due = Number(counterDueOrders.reduce((acc, o) => acc + (o.pricing_breakdown?.total_amount || o.payment?.amount || 0), 0).toFixed(2));
   const total_collected = paid_revenue;
 
@@ -1343,20 +1378,35 @@ router.get('/reports/daily-closing', verifyShopSession, async (req, res) => {
   return res.json({
     success: true,
     data: {
-      date: targetDate,
+      date: startDate,
+      from_date: startDate,
+      to_date: endDate,
       shop_id: shopId,
       total_orders: dayOrders.length,
       status_breakdown,
       financials: {
+        online_revenue,
+        online_orders_count: onlinePaidOrders.length,
+        cash_collected,
+        cash_orders_count: cashPaidOrders.length,
         paid_revenue,
+        combined_income: paid_revenue,
         counter_payments_due,
         total_collected
       },
-      impressions: {
-        total_pages: totalImpressions
-      },
+      impressions: totalImpressions,
+      total_pages: totalImpressions,
       product_sales,
-      printing_sales
+      printing_sales,
+      orders: dayOrders.map(o => ({
+        id: o.order_number || o.id,
+        created_at: o.created_at,
+        customer_name: o.customer_name || 'Walk-in',
+        payment_method: o.payment?.method || 'cash',
+        payment_status: o.payment?.status || 'pending',
+        status: o.status,
+        total_amount: Number(o.pricing_breakdown?.total_amount || o.payment?.amount || 0)
+      }))
     }
   });
 });

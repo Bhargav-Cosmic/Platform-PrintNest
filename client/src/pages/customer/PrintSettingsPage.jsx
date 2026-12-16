@@ -273,7 +273,7 @@ export default function PrintSettingsPage() {
 
   useEffect(() => {
     if (!activeShop) return;
-    if (!hasXerox && hasPrinter) {
+    if ((!hasXerox && hasPrinter) || (!hasXerox && !hasPrinter)) {
       setFiles((prev) => prev.map((f) => (
         f.settings?.printType === 'xerox'
           ? normalizePrintDocument({ ...f, settings: { ...f.settings, printType: 'print', sides: 'single' } })
@@ -281,7 +281,7 @@ export default function PrintSettingsPage() {
       )));
     } else if (!hasPrinter && hasXerox) {
       setFiles((prev) => prev.map((f) => (
-        f.settings?.printType !== 'xerox'
+        f.settings?.printType !== 'xerox' || f.settings?.color !== 'bw'
           ? normalizePrintDocument({ ...f, settings: { ...f.settings, printType: 'xerox', color: 'bw', microXerox: 'normal' } })
           : f
       )));

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Check, AlertTriangle, CreditCard, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { Check, AlertTriangle, CreditCard, RefreshCw, ShieldCheck, Award } from 'lucide-react';
 
 const PLAN_PRESENTATION = {
   Starter: {
@@ -272,7 +272,7 @@ export default function SubscriptionBillingSettings({ shopId, authHeaders = {}, 
                     </div>
                     {meta.badge && (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white/15 text-white border border-white/20 shrink-0">
-                        <Sparkles className="w-3 h-3" /> {meta.badge}
+                        <Award className="w-3 h-3" /> {meta.badge}
                       </span>
                     )}
                   </div>

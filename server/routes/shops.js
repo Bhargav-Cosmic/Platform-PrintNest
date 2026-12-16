@@ -3,6 +3,7 @@ import { store } from '../data/store.js';
 import { getShopAvailability } from '../services/shopAvailability.js';
 import { getShopPublicPaymentSummary } from '../services/payments/paymentRepository.js';
 import { getPublicShopCoupons } from '../services/coupons.js';
+import { getWhatsAppConfig, isShopWhatsAppUploadEnabled } from '../services/whatsappService.js';
 import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
 
 const router = express.Router();
@@ -27,6 +28,8 @@ router.get('/:slug', async (req, res) => {
   // Return public-safe information (exclude internal tokens & secrets)
   const availability = getShopAvailability(shop);
   const paymentSummary = getShopPublicPaymentSummary(shop.id);
+  const waConfig = getWhatsAppConfig();
+  const waUploadEnabled = waConfig.centralEnabled ? await isShopWhatsAppUploadEnabled(shop.id) : Boolean(shop.whatsapp_number || shop.settings?.whatsapp_number);
   const publicData = {
     id: shop.id,
     name: shop.name,
@@ -35,6 +38,9 @@ router.get('/:slug', async (req, res) => {
     city: shop.city,
     phone: shop.phone,
     whatsapp_number: shop.whatsapp_number || shop.settings?.whatsapp_number || null,
+    whatsapp_bot_number: waConfig.businessNumber || shop.whatsapp_number || shop.settings?.whatsapp_number || null,
+    whatsapp_central_enabled: waConfig.centralEnabled,
+    whatsapp_upload_enabled: waUploadEnabled,
     email: shop.email || null,
     logo: shop.logo || shop.logo_url || null,
     tagline: shop.tagline || shop.settings?.tagline || null,

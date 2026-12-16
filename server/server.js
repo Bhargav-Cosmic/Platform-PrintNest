@@ -28,6 +28,7 @@ import paymentsRoutes from './routes/payments.js';
 import webhooksRoutes from './routes/webhooks.js';
 import subscriptionsRoutes from './routes/subscriptions.js';
 import subscriptionWebhooksRoutes from './routes/subscriptionWebhooks.js';
+import { createWhatsAppWebhookRouter, createWhatsAppSessionRouter } from './routes/whatsapp.js';
 import { dispatchActiveAgentJob, getPrintExecutionMode } from './services/printAgentMethod.js';
 import { consumeAgentFileGrant, consumeAgentFileGrantAsync, createAgentJobPayload, revokeAgentOrderGrants } from './services/fileAccess.js';
 import { cleanupExpiredOrderFiles } from './services/fileCleanup.js';
@@ -101,6 +102,7 @@ app.use(cors(corsOptions));
 // Webhooks MUST be mounted before express.json() so HMAC verification receives exact raw bytes
 app.use('/api/webhooks', webhooksRoutes);
 app.use('/api/webhooks', subscriptionWebhooksRoutes);
+app.use('/api/webhooks', createWhatsAppWebhookRouter());
 app.use(express.json());
 
 // Document privacy: Public static access to /uploads is removed.
@@ -118,6 +120,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/customer', customerRoutes);
 app.use('/api/products', productsRoutes);
+app.use('/api/whatsapp', createWhatsAppSessionRouter());
 
 
 app.get('/api/files/:token', async (req, res) => {

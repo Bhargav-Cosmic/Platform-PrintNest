@@ -58,6 +58,7 @@ export default function UploadPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [loadingWhatsApp, setLoadingWhatsApp] = useState(Boolean(searchParams.get('wa_session')));
 
   useEffect(() => {
     setActiveTab(searchParams.get('tab') === 'whatsapp' ? 'whatsapp' : 'upload');
@@ -117,18 +118,77 @@ export default function UploadPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const waSession = searchParams.get('wa_session');
+    if (!waSession) return;
+    let cancelled = false;
+    setLoadingWhatsApp(true);
+    setErrorMessage('');
+
+    fetch(`/api/whatsapp/session/${encodeURIComponent(waSession)}?shopSlug=${encodeURIComponent(shopSlug || '')}`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (data?.redirect_shop_slug && data.redirect_shop_slug !== shopSlug) {
+          navigate(`/shop/${data.redirect_shop_slug}/upload?wa_session=${encodeURIComponent(waSession)}`, { replace: true });
+          return;
+        }
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.message || 'Unable to load your WhatsApp documents.');
+        }
+        if (!Array.isArray(data.files) || data.files.length === 0) {
+          throw new Error('No files were found in this WhatsApp upload session yet. Please send your file in WhatsApp first.');
+        }
+
+        const processedFiles = data.files.map((serverFile, index) => ({
+          id: serverFile.storedName || `wa-file-${index}-${Date.now()}`,
+          storedName: serverFile.storedName,
+          originalName: serverFile.originalName || `Document-${index + 1}.pdf`,
+          size: Number(serverFile.size) || 0,
+          mimeType: serverFile.mimeType || 'application/pdf',
+          pages: Number(serverFile.pages) || 1,
+          preview: null,
+          settings: { ...createDefaultSettings() }
+        }));
+
+        try {
+          sessionStorage.setItem('printnest_upload_files', JSON.stringify(processedFiles));
+          sessionStorage.setItem('printnest_upload_job_id', data.jobId);
+        } catch (_) {}
+
+        if (!cancelled) {
+          navigate(`/shop/${data.shop_slug || shopSlug || 'smart-printing'}/settings`, {
+            replace: true,
+            state: { files: processedFiles, jobId: data.jobId, fromWhatsApp: true }
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(err.message || 'Unable to load WhatsApp files.');
+          setLoadingWhatsApp(false);
+        }
+      });
+
+    return () => { cancelled = true; };
+  }, [searchParams, shopSlug, navigate]);
+
   const targetSlugLower = String(shopSlug || 'smart-printing').toLowerCase();
   const activeShop = shop?.slug && String(shop.slug).toLowerCase() === targetSlugLower ? shop : null;
   const isShopOffline = Boolean(
     activeShop && activeShop.availability && !activeShop.availability.available && !activeShop.availability.accepting_orders
   );
-  const cleanWhatsapp = String(activeShop?.whatsapp_number || '').replace(/[^0-9]/g, '');
+  const waDisplayNumber = activeShop?.whatsapp_bot_number || activeShop?.whatsapp_number || '';
+  const cleanWhatsapp = String(waDisplayNumber).replace(/[^0-9]/g, '');
   const formattedWaPhone = cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp;
+  const waPrefillText = activeShop?.whatsapp_central_enabled && activeShop?.slug
+    ? `START SHOP ${activeShop.slug}`
+    : `Hi ${activeShop?.name || 'Smart Printing'}, I am sending documents for printing.`;
   const whatsappUrl = formattedWaPhone
-    ? `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent(
-        `Hi ${activeShop?.name || 'Smart Printing'}, I am sending documents for printing.`
-      )}`
+    ? `https://wa.me/${formattedWaPhone}?text=${encodeURIComponent(waPrefillText)}`
     : null;
+  const isCentralWaDisabledForShop = Boolean(
+    activeShop?.whatsapp_central_enabled && activeShop?.whatsapp_upload_enabled === false
+  );
 
   const processSelectedFiles = (selectedFiles) => {
     if (!selectedFiles || selectedFiles.length === 0) return;
@@ -246,9 +306,10 @@ export default function UploadPage() {
   };
 
   const handleCopyPhone = async () => {
-    if (!activeShop?.phone) return;
+    const numToCopy = waDisplayNumber || activeShop?.phone;
+    if (!numToCopy) return;
     try {
-      await navigator.clipboard.writeText(activeShop.phone);
+      await navigator.clipboard.writeText(numToCopy);
       setCopiedPhone(true);
       setTimeout(() => setCopiedPhone(false), 1800);
     } catch (_) {}
@@ -669,10 +730,10 @@ export default function UploadPage() {
               </div>
             </div>
 
-            {whatsappUrl && activeShop?.whatsapp_number && (
+            {whatsappUrl && waDisplayNumber && (
               <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                 <Phone className="w-4 h-4 text-emerald-600" />
-                <span className="text-sm font-black font-mono text-slate-900">{activeShop.whatsapp_number}</span>
+                <span className="text-sm font-black font-mono text-slate-900">{waDisplayNumber}</span>
                 <button
                   type="button"
                   onClick={handleCopyPhone}
@@ -684,11 +745,31 @@ export default function UploadPage() {
               </div>
             )}
 
+            {loadingWhatsApp && (
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+                Loading your documents from WhatsApp and redirecting to Print Settings...
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
               {[
-                { step: '1', title: 'Open WhatsApp chat', desc: 'Tap the button below to launch the shop WhatsApp thread.' },
-                { step: '2', title: 'Attach your files', desc: 'Send PDF, Office docs, or images and mention color, copies & sides.' },
-                { step: '3', title: 'Collect prints', desc: 'Pay by UPI or cash at the counter and pick up your prints.' }
+                {
+                  step: '1',
+                  title: 'Open WhatsApp & send message',
+                  desc: activeShop?.whatsapp_central_enabled
+                    ? `Tap below and hit Send so our bot connects you to ${activeShop?.name || 'this shop'}.`
+                    : 'Tap the button below to launch the shop WhatsApp thread.'
+                },
+                {
+                  step: '2',
+                  title: 'Send your documents',
+                  desc: 'Send PDF, Word, Excel, PowerPoint, or images in the WhatsApp chat.'
+                },
+                {
+                  step: '3',
+                  title: 'Tap the return link',
+                  desc: `Tap the link sent by our bot to return to ${activeShop?.name || 'this shop'}, pick settings & pay.`
+                }
               ].map((item) => (
                 <div key={item.step} className="p-3.5 rounded-2xl bg-emerald-50/45 border border-emerald-200/70">
                   <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center justify-center mb-2">
@@ -700,7 +781,11 @@ export default function UploadPage() {
               ))}
             </div>
 
-            {whatsappUrl ? (
+            {isCentralWaDisabledForShop ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                WhatsApp upload is not enabled on this shop&apos;s current plan. Please use the Upload Document tab to send files directly.
+              </div>
+            ) : whatsappUrl ? (
               <div className="space-y-3 pt-1">
                 <a
                   href={whatsappUrl}

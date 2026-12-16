@@ -16,7 +16,9 @@ function createMockShop(coupons = []) {
     slug: `test-coupon-${Date.now()}`,
     status: 'active',
     subscription_plan: 'Growth',
+    subscription_status: 'active',
     trial_days_left: 10,
+    trial_ends_at: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString(),
     pricing_version: 1,
     pricing: {
       bw_single: 2,

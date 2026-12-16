@@ -8,8 +8,8 @@ import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
 import ShopPricingEditor from '../../components/ShopPricingEditor';
 import ShopCouponsManager from '../../components/ShopCouponsManager';
 import { 
-  Printer, LayoutDashboard, ListOrdered, Settings, QrCode, Sparkles, 
-  Cpu, CheckCircle2, AlertTriangle, RefreshCw, DollarSign,
+  Printer, LayoutDashboard, ListOrdered, Settings, QrCode, Award, 
+  Cpu, CheckCircle2, AlertTriangle, RefreshCw, IndianRupee,
   Clock, ShieldAlert, ChevronRight, ExternalLink, Download,
   ShoppingBag, Plus, Trash2, ShieldCheck, CreditCard,
   BarChart3, ClipboardList, Receipt, Search, Filter, Phone,
@@ -150,21 +150,50 @@ export default function AdminDashboard() {
 
   // Daily Closing Report State (Phase 3D)
   const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportToDate, setReportToDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [dailyClosingReport, setDailyClosingReport] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
 
-  const fetchDailyClosing = async (dateVal) => {
+  const fetchDailyClosing = async (fromVal, toVal) => {
     setLoadingReport(true);
     try {
-      const data = await apiRequest(`/api/admin/reports/daily-closing?date=${dateVal || reportDate}&shopId=${currentShopId}`, {
+      const start = fromVal || reportDate;
+      const end = toVal || reportToDate || start;
+      const res = await apiRequest(`/api/admin/reports/daily-closing?from_date=${encodeURIComponent(start)}&to_date=${encodeURIComponent(end)}&shop_id=${encodeURIComponent(currentShopId)}`, {
         headers: authHeaders
       });
-      setDailyClosingReport(data);
+      setDailyClosingReport(res?.data || res);
     } catch (err) {
       console.warn('Failed to load daily closing report:', err.message);
     } finally {
       setLoadingReport(false);
     }
+  };
+
+  const exportClosingReportCsv = () => {
+    const rows = Array.isArray(dailyClosingReport?.orders) ? dailyClosingReport.orders : [];
+    const header = ['Order ID', 'Date', 'Customer', 'Payment Method', 'Payment Status', 'Order Status', 'Amount (INR)'];
+    const csvRows = [
+      header.join(','),
+      ...rows.map((r) => [
+        `"${String(r.id || '').replace(/"/g, '""')}"`,
+        `"${String(r.created_at || '').slice(0, 19).replace('T', ' ')}"`,
+        `"${String(r.customer_name || 'Walk-in').replace(/"/g, '""')}"`,
+        `"${String(r.payment_method || '').toUpperCase()}"`,
+        `"${String(r.payment_status || '')}"`,
+        `"${String(r.status || '')}"`,
+        Number(r.total_amount || 0).toFixed(2)
+      ].join(','))
+    ];
+    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PrintNest-Report-${reportDate}-to-${reportToDate}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const token = localStorage.getItem('printnest_admin_token') || sessionStorage.getItem('printqr_admin_token') || localStorage.getItem('printqr_admin_token') || '';
@@ -1008,7 +1037,7 @@ export default function AdminDashboard() {
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <DollarSign className="w-4 h-4 shrink-0" />
+                <IndianRupee className="w-4 h-4 shrink-0" />
                 <span>Printing & Xerox Rates</span>
               </button>
 
@@ -1134,7 +1163,7 @@ export default function AdminDashboard() {
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Sparkles className="w-4 h-4 shrink-0" />
+                <Award className="w-4 h-4 shrink-0" />
                 <span>Subscription &amp; Billing</span>
               </button>
             </div>
@@ -1240,7 +1269,7 @@ export default function AdminDashboard() {
                     onClick={() => { setActiveTab('pricing'); setMobileSidebarOpen(false); }}
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'pricing' ? 'bg-blue-600 text-white font-bold shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`}
                   >
-                    <DollarSign className="w-4 h-4 shrink-0" />
+                    <IndianRupee className="w-4 h-4 shrink-0" />
                     <span>Printing & Xerox Rates</span>
                   </button>
                   <button
@@ -1594,20 +1623,53 @@ export default function AdminDashboard() {
                   </p>
                 </div>
 
-                {/* 4. Today's Revenue */}
+                {/* 4. Combined Today's Income */}
                 <div className="p-5 rounded-2xl border bg-white border-slate-200">
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Today's Sales</span>
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Today&apos;s Combined Income</span>
                     <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
-                      <DollarSign className="w-4 h-4" />
+                      <IndianRupee className="w-4 h-4" />
                     </span>
                   </div>
                   <div className="text-3xl font-black text-emerald-700">
-                    ₹{metrics.today_revenue || 0}
+                    ₹{metrics.today_combined_income ?? metrics.today_revenue ?? 0}
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
                     {metrics.today_orders_count || 0} orders processed today
                   </p>
+                </div>
+              </div>
+
+              {/* Separate Online Payments vs Cash Received at Counter Grids */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-5 rounded-2xl border border-blue-200 bg-blue-50/50 flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-700">Online Payments Today (Razorpay / UPI)</span>
+                    <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-1 font-mono">
+                      ₹{metrics.today_online_revenue ?? 0}
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      {metrics.today_online_orders_count ?? 0} online paid order(s) today
+                    </p>
+                  </div>
+                  <div className="w-11 h-11 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <CreditCard className="w-5 h-5" />
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl border border-emerald-200 bg-emerald-50/50 flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">Cash Received at Counter Today</span>
+                    <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-1 font-mono">
+                      ₹{metrics.today_counter_cash_collected ?? 0}
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      {metrics.today_counter_cash_collected_count ?? 0} counter cash order(s) collected
+                    </p>
+                  </div>
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <IndianRupee className="w-5 h-5" />
+                  </div>
                 </div>
               </div>
 
@@ -2946,68 +3008,129 @@ export default function AdminDashboard() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-black text-slate-900">Daily Shop Closing Summary</h3>
-                  <p className="text-xs text-slate-500">Official end-of-day register report: total orders, impressions, paid revenue, and counter payments due.</p>
+                  <p className="text-xs text-slate-500">Live database register report: filter by Today, Yesterday, or any custom date range and download CSV.</p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="date"
-                    value={reportDate}
-                    onChange={(e) => {
-                      setReportDate(e.target.value);
-                      fetchDailyClosing(e.target.value);
-                    }}
-                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700"
-                  />
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    {
+                      label: 'Today',
+                      getRange: () => {
+                        const t = new Date().toISOString().slice(0, 10);
+                        return [t, t];
+                      }
+                    },
+                    {
+                      label: 'Yesterday',
+                      getRange: () => {
+                        const y = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+                        return [y, y];
+                      }
+                    },
+                    {
+                      label: 'Last 7 Days',
+                      getRange: () => [
+                        new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10),
+                        new Date().toISOString().slice(0, 10)
+                      ]
+                    }
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        const [from, to] = preset.getRange();
+                        setReportDate(from);
+                        setReportToDate(to);
+                        fetchDailyClosing(from, to);
+                      }}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-xs font-bold text-slate-700 transition"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      aria-label="From date"
+                      value={reportDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setReportDate(val);
+                        fetchDailyClosing(val, reportToDate);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700"
+                    />
+                    <span className="text-xs font-bold text-slate-400">to</span>
+                    <input
+                      type="date"
+                      aria-label="To date"
+                      value={reportToDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setReportToDate(val);
+                        fetchDailyClosing(reportDate, val);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700"
+                    />
+                  </div>
                   <button
                     type="button"
-                    onClick={() => fetchDailyClosing(reportDate)}
+                    onClick={() => fetchDailyClosing(reportDate, reportToDate)}
                     disabled={loadingReport}
                     className="btn-secondary text-xs flex items-center gap-1.5"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingReport ? 'animate-spin' : ''}`} />
                     <span>Refresh</span>
                   </button>
-                  <button onClick={exportOrders} className="btn-secondary text-xs flex items-center gap-1.5">
-                    <Download className="w-3.5 h-3.5" /> Export CSV
+                  <button type="button" onClick={exportClosingReportCsv} className="btn-secondary text-xs flex items-center gap-1.5">
+                    <Download className="w-3.5 h-3.5" /> Download CSV
                   </button>
-                  <button onClick={() => window.print()} className="btn-primary text-xs flex items-center gap-1.5">
+                  <button type="button" onClick={() => window.print()} className="btn-primary text-xs flex items-center gap-1.5">
                     <Receipt className="w-3.5 h-3.5" /> Print Register
                   </button>
                 </div>
               </div>
 
               {/* Main Financials Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200">
-                  <div className="text-xs text-emerald-800 font-bold">Settled Paid Revenue</div>
-                  <div className="text-2xl font-black text-emerald-700 mt-1">
-                    ₹{dailyClosingReport?.financials?.paid_revenue ?? metrics.today_revenue ?? 0}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                <div className="p-4 bg-blue-50/70 rounded-2xl border border-blue-200">
+                  <div className="text-xs text-blue-800 font-bold">Online Payments</div>
+                  <div className="text-2xl font-black text-blue-700 mt-1">
+                    ₹{dailyClosingReport?.financials?.online_revenue ?? metrics.today_online_revenue ?? 0}
                   </div>
-                  <p className="text-[10.5px] text-emerald-600 mt-1">Collected via UPI & counter settled</p>
+                  <p className="text-[10.5px] text-blue-600 mt-1">{dailyClosingReport?.financials?.online_orders_count ?? 0} online order(s)</p>
+                </div>
+
+                <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200">
+                  <div className="text-xs text-emerald-800 font-bold">Cash at Counter</div>
+                  <div className="text-2xl font-black text-emerald-700 mt-1">
+                    ₹{dailyClosingReport?.financials?.cash_collected ?? metrics.today_counter_cash_collected ?? 0}
+                  </div>
+                  <p className="text-[10.5px] text-emerald-600 mt-1">{dailyClosingReport?.financials?.cash_orders_count ?? 0} cash order(s)</p>
+                </div>
+
+                <div className="p-4 bg-slate-900 rounded-2xl border border-slate-900 text-white">
+                  <div className="text-xs text-slate-300 font-bold">Combined Income</div>
+                  <div className="text-2xl font-black text-white mt-1">
+                    ₹{dailyClosingReport?.financials?.combined_income ?? dailyClosingReport?.financials?.paid_revenue ?? metrics.today_combined_income ?? 0}
+                  </div>
+                  <p className="text-[10.5px] text-slate-300 mt-1">Online + Counter Cash</p>
                 </div>
 
                 <div className="p-4 bg-amber-50/70 rounded-2xl border border-amber-200">
-                  <div className="text-xs text-amber-800 font-bold">Counter Payments Due</div>
+                  <div className="text-xs text-amber-800 font-bold">Counter Cash Due</div>
                   <div className="text-2xl font-black text-amber-700 mt-1">
                     ₹{dailyClosingReport?.financials?.counter_payments_due ?? 0}
                   </div>
-                  <p className="text-[10.5px] text-amber-600 mt-1">Awaiting physical cash collection</p>
-                </div>
-
-                <div className="p-4 bg-blue-50/70 rounded-2xl border border-blue-200">
-                  <div className="text-xs text-blue-800 font-bold">Total Orders Today</div>
-                  <div className="text-2xl font-black text-blue-700 mt-1">
-                    {dailyClosingReport?.total_orders ?? metrics.today_orders_count ?? 0}
-                  </div>
-                  <p className="text-[10.5px] text-blue-600 mt-1">Customer orders processed</p>
+                  <p className="text-[10.5px] text-amber-600 mt-1">Awaiting physical collection</p>
                 </div>
 
                 <div className="p-4 bg-purple-50/70 rounded-2xl border border-purple-200">
-                  <div className="text-xs text-purple-800 font-bold">Total Impressions / Sheets</div>
+                  <div className="text-xs text-purple-800 font-bold">Orders &amp; Sheets</div>
                   <div className="text-2xl font-black text-purple-700 mt-1">
-                    {dailyClosingReport?.impressions ?? metrics.uploaded_pages_today ?? 0}
+                    {dailyClosingReport?.total_orders ?? metrics.today_orders_count ?? 0} <span className="text-sm font-bold text-purple-600">/ {typeof dailyClosingReport?.impressions === 'object' ? (dailyClosingReport?.impressions?.total_pages ?? 0) : (dailyClosingReport?.impressions ?? metrics.uploaded_pages_today ?? 0)}p</span>
                   </div>
-                  <p className="text-[10.5px] text-purple-600 mt-1">Total physical sheets printed</p>
+                  <p className="text-[10.5px] text-purple-600 mt-1">Total orders / total sheets</p>
                 </div>
               </div>
 
@@ -3082,7 +3205,7 @@ export default function AdminDashboard() {
             <div className="p-4 sm:p-6 border-b border-slate-100 flex items-start justify-between gap-4 bg-white sticky top-0 z-20">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-black uppercase tracking-wider">
-                  <Sparkles className="w-3 h-3 text-blue-600" />
+                  <Award className="w-3 h-3 text-blue-600" />
                   <span>Subscription &amp; Quota Management</span>
                 </div>
                 <h2 id="subscription-modal-title" className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
@@ -3197,7 +3320,7 @@ export default function AdminDashboard() {
                           </span>
                           {isFeatured && (
                             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white/15 text-white border border-white/20 inline-flex items-center gap-1">
-                              <Sparkles className="w-3 h-3" /> Popular
+                              <Award className="w-3 h-3" /> Popular
                             </span>
                           )}
                           {!isFeatured && isPaidCurrent && (

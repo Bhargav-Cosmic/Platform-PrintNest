@@ -41,7 +41,7 @@ export default function BillPage() {
   const [submittingCash, setSubmittingCash] = useState(false);
   const [submittingOnline, setSubmittingOnline] = useState(false);
   const [paymentError, setPaymentError] = useState('');
-  const [pendingConfirmMethod, setPendingConfirmMethod] = useState(null); // 'razorpay' | 'cash' | null
+  const [showPaymentMethodModal, setShowPaymentMethodModal] = useState(false);
   const [customerName, setCustomerName] = useState(() => {
     try { return JSON.parse(localStorage.getItem('printonlineqr_customer'))?.name || ''; } catch { return ''; }
   });
@@ -941,12 +941,8 @@ export default function BillPage() {
             </div>
           </div>
 
-          {/* 6. Choose How to Pay */}
-          <div className="space-y-2.5">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Choose how to pay
-            </h2>
-
+          {/* 6. Continue to Payment CTA */}
+          <div className="space-y-3 pt-1">
             {paymentError && (
               <div role="alert" className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800 flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -954,91 +950,37 @@ export default function BillPage() {
               </div>
             )}
 
-            {onlineAvailable && grandTotal > 0 && (
-              <div className="p-4 rounded-2xl border-2 border-blue-200 bg-blue-50/40 hover:border-blue-600 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                    <CreditCard className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-black text-slate-900">Pay Online (UPI, Cards &amp; NetBanking)</h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        Instant Print Start
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Settle directly via {shop?.name || 'shop'}&apos;s Razorpay checkout.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={submittingOnline || submittingCash}
-                  onClick={() => {
-                    setPaymentError('');
-                    setPendingConfirmMethod('razorpay');
-                  }}
-                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
-                >
-                  {submittingOnline ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Opening Razorpay…</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Pay {formatCurrency(grandTotal)} Online</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-
-            {counterAvailable && (
-              <div className="p-4 rounded-2xl border-2 border-slate-200 bg-white hover:border-slate-400 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center shrink-0">
-                    <Banknote className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-black text-slate-900">Pay Cash at Counter</h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                        Pay on Pickup
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Reserve this job now and pay <strong className="font-mono text-slate-900">{formatCurrency(grandTotal)}</strong> at the counter.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={submittingCash || submittingOnline}
-                  onClick={() => {
-                    setPaymentError('');
-                    setPendingConfirmMethod('cash');
-                  }}
-                  className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.985] shadow-sm transition inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
-                >
-                  {submittingCash ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Submitting…</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Place Counter Order</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => navigate(-1)}
+                className="px-4 py-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+              <button
+                type="button"
+                disabled={submittingOnline || submittingCash || (!onlineAvailable && !counterAvailable)}
+                onClick={() => {
+                  setPaymentError('');
+                  setShowPaymentMethodModal(true);
+                }}
+                className="flex-1 min-h-[48px] px-5 py-3.5 rounded-2xl text-sm font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] shadow-md shadow-blue-600/20 transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {submittingOnline || submittingCash ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>{submittingOnline ? 'Opening Razorpay…' : 'Placing Order…'}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Continue to payment · {formatCurrency(grandTotal)}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/70 flex items-center justify-center gap-2 text-[11px] text-slate-500 text-center">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1136,49 +1078,99 @@ export default function BillPage() {
         </div>
       )}
 
-      {pendingConfirmMethod && (
-        <div className="fixed inset-0 z-[90] bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Confirm payment method">
-          <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${pendingConfirmMethod === 'razorpay' ? 'bg-blue-50 text-blue-600 border border-blue-200' : 'bg-slate-100 text-slate-700 border border-slate-200'}`}>
-                {pendingConfirmMethod === 'razorpay' ? <CreditCard className="w-5 h-5" /> : <Banknote className="w-5 h-5" />}
+      {showPaymentMethodModal && (
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget && !submittingOnline && !submittingCash) setShowPaymentMethodModal(false); }}
+          className="fixed inset-0 z-[90] bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose Payment Method"
+        >
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 relative space-y-5">
+            <button
+              type="button"
+              onClick={() => setShowPaymentMethodModal(false)}
+              disabled={submittingOnline || submittingCash}
+              aria-label="Close payment method dialog"
+              className="absolute right-4 top-4 w-8 h-8 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="text-center space-y-2 pt-1">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center mx-auto">
+                <CreditCard className="w-6 h-6" />
               </div>
-              <div>
-                <h3 className="text-base font-black text-slate-900">
-                  {pendingConfirmMethod === 'razorpay' ? 'Continue with Online Payment?' : 'Continue with Cash at Counter?'}
-                </h3>
-                <p className="text-xs text-slate-600 mt-1">
-                  {pendingConfirmMethod === 'razorpay'
-                    ? `You will pay ${formatCurrency(grandTotal)} via Razorpay (UPI, Cards or NetBanking). Your print job starts immediately after payment.`
-                    : `Your print order (${formatCurrency(grandTotal)}) will be placed and you can pay in cash at the shop counter.`}
-                </p>
-              </div>
+              <h3 className="text-lg font-black text-slate-900">Choose Payment Method</h3>
+              <p className="text-xs text-slate-500">Select how you want to pay for your order.</p>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setPendingConfirmMethod(null)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const chosen = pendingConfirmMethod;
-                  setPendingConfirmMethod(null);
-                  if (chosen === 'razorpay') {
+            <div className="space-y-3">
+              {onlineAvailable && grandTotal > 0 && (
+                <button
+                  type="button"
+                  disabled={submittingOnline || submittingCash}
+                  onClick={() => {
+                    setShowPaymentMethodModal(false);
                     void handleOnlineRazorpayOrder();
-                  } else {
+                  }}
+                  className="w-full p-4 rounded-2xl border-2 border-blue-500 bg-blue-50/30 hover:bg-blue-50/70 transition flex items-center justify-between gap-3 text-left group disabled:opacity-50"
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
+                      <CreditCard className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-black text-slate-900">Online Payment</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">UPI, PhonePe, Google Pay, Paytm, Cards</div>
+                      <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded bg-[#5f259f] text-white text-[9px] font-black">PhonePe</span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800 text-[9px] font-black">G Pay</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#00baf2] text-white text-[9px] font-black">Paytm</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[9px] font-black">Cards</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0 group-hover:scale-105 transition">
+                    <ArrowRight className="w-4 h-4" />
+                  </div>
+                </button>
+              )}
+
+              {counterAvailable && (
+                <button
+                  type="button"
+                  disabled={submittingCash || submittingOnline}
+                  onClick={() => {
+                    setShowPaymentMethodModal(false);
                     void handleCashOrder();
-                  }
-                }}
-                className={`px-5 py-2.5 rounded-xl text-xs font-extrabold text-white shadow-sm transition ${pendingConfirmMethod === 'razorpay' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-slate-900 hover:bg-slate-800'}`}
-              >
-                Yes, Continue
-              </button>
+                  }}
+                  className="w-full p-4 rounded-2xl border border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-left group disabled:opacity-50"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shrink-0">
+                      <Banknote className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-black text-slate-900">Cash on Pickup</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">Pay at the shop when collecting your order.</div>
+                    </div>
+                  </div>
+                  <div className="w-8 h-8 rounded-full border border-slate-200 text-slate-500 flex items-center justify-center shrink-0 group-hover:bg-slate-100 transition">
+                    <ArrowRight className="w-4 h-4" />
+                  </div>
+                </button>
+              )}
             </div>
+
+            <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-100 flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-700">Total Amount</span>
+              <span className="text-base font-black font-mono text-blue-600 tabular-nums">{formatCurrency(grandTotal)}</span>
+            </div>
+
+            <p className="text-[10.5px] text-slate-400 text-center leading-relaxed">
+              Secure payment · Order confirmation after successful payment or cash order placement.
+            </p>
           </div>
         </div>
       )}

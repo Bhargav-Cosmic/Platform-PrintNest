@@ -1360,11 +1360,10 @@ async function processPrintJob(job, selectedPrinter) {
       }
     }
 
-    const validatedFiles = [];
-    for (const item of localFiles) {
-      const printablePath = await ensurePrintablePdf(item.localFilePath);
-      validatedFiles.push({ printablePath, settings: item.file.settings || {} });
-    }
+    const validatedFiles = await Promise.all(localFiles.map(async (item) => ({
+      printablePath: await ensurePrintablePdf(item.localFilePath),
+      settings: item.file.settings || {}
+    })));
 
     // Stage 3: Printing
     jobQueue.updateStatus(job.job_id, 'printing', { printer_name: currentPrinter.name });

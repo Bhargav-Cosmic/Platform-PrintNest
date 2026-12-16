@@ -124,5 +124,10 @@ export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
   if (Array.isArray(selectedPages) && selectedPages.length > 0 && pageSelectionMode !== 'all' && !merged.page_range) {
     merged.page_range = [...new Set(selectedPages.map(Number))].sort((a, b) => a - b).join(',');
   }
+  const effectivePrintType = String(fileSettings.printType || fileSettings.print_type || merged.print_type || merged.service_type || '').toLowerCase();
+  if (effectivePrintType === 'xerox') {
+    merged.print_type = 'xerox';
+    merged.color_mode = 'bw';
+  }
   return merged;
 }

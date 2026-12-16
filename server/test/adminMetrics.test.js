@@ -32,6 +32,11 @@ test('shop metrics separate settled revenue from counter payments due', () => {
 
   assert.deepEqual(summarizeShopOrders(orders, now), {
     today_revenue: 80,
+    today_online_revenue: 80,
+    today_online_orders_count: 1,
+    today_counter_cash_collected: 0,
+    today_counter_cash_collected_count: 0,
+    today_combined_income: 80,
     today_counter_due: 35,
     today_counter_due_count: 1,
     today_orders_count: 2,
