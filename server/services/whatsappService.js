@@ -331,13 +331,19 @@ async function downloadWhatsAppMedia(mediaId, fallbackName, fallbackMimeType) {
     : `whatsapp-file-${Date.now()}${ext}`;
 
   const tempDir = localFileStorage.directory('temporary');
-  const rawStoredName = `wa-${Date.now()}-${uuidv4().slice(0, 8)}${ext}`;
+  const rawStoredName = `doc_wa_${Date.now()}_${uuidv4().slice(0, 8)}${ext}`;
   const rawPath = path.join(tempDir, rawStoredName);
   fs.writeFileSync(rawPath, buffer);
 
   const { pdfPath, pageCount } = await ensurePdfDocument(rawPath, cleanOriginalName, mimeType);
-  const storedName = path.basename(pdfPath);
-  const sizeBytes = fs.statSync(pdfPath).size;
+  let storedName = path.basename(pdfPath);
+  if (!/^doc_[a-zA-Z0-9_.-]+\.pdf$/i.test(storedName)) {
+    const safePdfName = `doc_wa_${Date.now()}_${uuidv4().slice(0, 8)}.pdf`;
+    const safePdfPath = path.join(tempDir, safePdfName);
+    fs.renameSync(pdfPath, safePdfPath);
+    storedName = safePdfName;
+  }
+  const sizeBytes = fs.statSync(path.join(tempDir, storedName)).size;
 
   return {
     stored_name: storedName,
