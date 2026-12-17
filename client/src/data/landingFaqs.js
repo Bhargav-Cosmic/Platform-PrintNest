@@ -16,23 +16,23 @@ export const ALL_FAQS = [
   // ── CATEGORY 1: GETTING STARTED (1-10) ──
   {
     category: 'general',
-    q: 'What is PrintNest and how does it replace traditional xerox counter queues?',
-    a: 'PrintNest is a modern cloud printing SaaS built for campus photocopy centers, internet cafes, and commercial print shops. Customers scan a shop counter QR code on their smartphone, upload their documents directly in mobile Safari or Chrome, customize print settings with live page previews, and receive an instant itemized bill. The shop’s connected Windows printer spools the job automatically with zero WhatsApp sharing or USB pendrive handling.'
+    q: 'What is PrintMe and how does it replace traditional xerox counter queues?',
+    a: 'PrintMe is a modern cloud printing SaaS built for campus photocopy centers, internet cafes, and commercial print shops. Customers scan a shop counter QR code on their smartphone, upload their documents directly in mobile Safari or Chrome, customize print settings with live page previews, and receive an instant itemized bill. The shop’s connected Windows printer spools the job automatically with zero WhatsApp sharing or USB pendrive handling.'
   },
   {
     category: 'general',
     q: 'Do customers need to download any Android or iOS app from app stores?',
-    a: 'No app download is needed. PrintNest runs entirely inside the smartphone’s native web browser. Customers simply point their phone camera at the counter QR poster, which opens the shop portal immediately.'
+    a: 'No app download is needed. PrintMe runs entirely inside the smartphone’s native web browser. Customers simply point their phone camera at the counter QR poster, which opens the shop portal immediately.'
   },
   {
     category: 'general',
-    q: 'Why is PrintNest safer than emailing files or using WhatsApp at a xerox shop?',
-    a: 'Emailing or WhatsApping documents exposes personal phone numbers, chat history, and sensitive customer files to unknown shop operators or other customers glancing at the counter screen. With PrintNest, documents transfer over TLS encryption directly to a private vault and are automatically wiped 30 minutes after printing.'
+    q: 'How does PrintMe keep files private and also support WhatsApp document uploads?',
+    a: 'PrintMe never requires sharing files with a shopkeeper\u2019s personal phone. Customers can either upload directly in their mobile browser OR use PrintMe\u2019s centralized WhatsApp Document Upload tab (on Growth, Professional, and Business plans): tapping Open WhatsApp sends a shop tag, you attach your PDF, Office, or image files, and our bot replies with a private link that redirects straight back to that exact shop\u2019s Print Settings. All uploaded files are encrypted and automatically deleted 30 minutes after printing.'
   },
   {
     category: 'general',
     q: 'Can customers place print orders from home or their hostel room before arriving?',
-    a: 'Yes. Customers can visit the shop’s unique URL (e.g., printnest.com/shop/smart-printing) on their phone or laptop, upload documents, select options, and submit the order. When they walk up to the counter, their printed sheets are ready for pickup.'
+    a: 'Yes. Customers can visit the shop’s unique URL (e.g., printme.in/shop/smart-printing) on their phone or laptop, upload documents, select options, and submit the order. When they walk up to the counter, their printed sheets are ready for pickup.'
   },
   {
     category: 'general',
@@ -41,18 +41,18 @@ export const ALL_FAQS = [
   },
   {
     category: 'general',
-    q: 'How long does a customer typically spend at the shop counter with PrintNest?',
+    q: 'How long does a customer typically spend at the shop counter with PrintMe?',
     a: 'Under 15 seconds. Instead of waiting 10 minutes for an operator to download files from WhatsApp, locate fonts, and adjust margins, the customer just pays cash or verifies their UPI transaction, takes their printed pages, and leaves.'
   },
   {
     category: 'general',
     q: 'Can multiple customers submit print jobs to the same shop simultaneously?',
-    a: 'Yes. PrintNest utilizes high-concurrency Node.js event architecture and Supabase PostgreSQL. Dozens of students can upload documents and configure print jobs at the exact same moment without causing system bottlenecks.'
+    a: 'Yes. PrintMe utilizes high-concurrency Node.js event architecture and Supabase PostgreSQL. Dozens of students can upload documents and configure print jobs at the exact same moment without causing system bottlenecks.'
   },
   {
     category: 'general',
-    q: 'Is PrintNest available in all cities and local campus photocopy centers?',
-    a: 'PrintNest is a self-serve platform. Any photocopy or digital printing shop anywhere in India or globally can sign up in 30 seconds and activate their shop portal immediately.'
+    q: 'Is PrintMe available in all cities and local campus photocopy centers?',
+    a: 'PrintMe is a self-serve platform. Any photocopy or digital printing shop anywhere in India or globally can sign up in 30 seconds and activate their shop portal immediately.'
   },
   {
     category: 'general',
@@ -69,7 +69,7 @@ export const ALL_FAQS = [
   {
     category: 'ordering',
     q: 'How does the document upload progress indicator work on mobile networks?',
-    a: 'PrintNest provides a real-time progress bar with chunked streaming. If you are uploading a 50 MB textbook chapter over mobile data (4G/5G), you get live percentage feedback and instant verification once the server receives the payload.'
+    a: 'PrintMe provides a real-time progress bar with chunked streaming. If you are uploading a 50 MB textbook chapter over mobile data (4G/5G), you get live percentage feedback and instant verification once the server receives the payload.'
   },
   {
     category: 'ordering',
@@ -99,7 +99,7 @@ export const ALL_FAQS = [
   {
     category: 'ordering',
     q: 'Can I see an exact page-by-page visual preview before paying?',
-    a: 'Yes. PrintNest includes an interactive sheet preview that displays the actual layout, orientation, color mode, and N-up multi-page grid as it will physically appear on paper.'
+    a: 'Yes. PrintMe includes an interactive sheet preview that displays the actual layout, orientation, color mode, and N-up multi-page grid as it will physically appear on paper.'
   },
   {
     category: 'ordering',
@@ -108,7 +108,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'ordering',
-    q: 'Does PrintNest notify customers via SMS or browser alerts when prints are ready?',
+    q: 'Does PrintMe notify customers via SMS or browser alerts when prints are ready?',
     a: 'The order status screen plays an audio chime and displays a vibrant green "Ready for Pickup" badge the second the Windows print agent signals job completion.'
   },
   {
@@ -120,13 +120,13 @@ export const ALL_FAQS = [
   // ── CATEGORY 3: FORMATS & UPLOADS (21-30) ──
   {
     category: 'formats',
-    q: 'Which document file extensions are supported by PrintNest?',
-    a: 'PrintNest natively supports Adobe PDF (.pdf), Microsoft Word (.doc, .docx, .dot, .dotx, .docm), Microsoft PowerPoint (.ppt, .pptx, .pot, .pps), Microsoft Excel (.xls, .xlsx, .xlsm, .csv), OpenOffice (.odt, .ods, .odp), Rich Text (.rtf), Plain Text (.txt), and High-Res Images (.jpg, .jpeg, .png, .webp).'
+    q: 'Which document file extensions are supported by PrintMe?',
+    a: 'PrintMe natively supports Adobe PDF (.pdf), Microsoft Word (.doc, .docx, .dot, .dotx, .docm), Microsoft PowerPoint (.ppt, .pptx, .pot, .pps), Microsoft Excel (.xls, .xlsx, .xlsm, .csv), OpenOffice (.odt, .ods, .odp), Rich Text (.rtf), Plain Text (.txt), and High-Res Images (.jpg, .jpeg, .png, .webp).'
   },
   {
     category: 'formats',
-    q: 'How does PrintNest convert Word, PowerPoint, and Excel files into printable format?',
-    a: 'The PrintNest server incorporates an automated headless document conversion engine backed by LibreOffice and pure ECMAScript XML parsing. Uploaded office documents are converted to vector-accurate PDFs while preserving fonts, tables, margins, and page layouts.'
+    q: 'How does PrintMe convert Word, PowerPoint, and Excel files into printable format?',
+    a: 'The PrintMe server incorporates an automated headless document conversion engine backed by LibreOffice and pure ECMAScript XML parsing. Uploaded office documents are converted to vector-accurate PDFs while preserving fonts, tables, margins, and page layouts.'
   },
   {
     category: 'formats',
@@ -135,8 +135,8 @@ export const ALL_FAQS = [
   },
   {
     category: 'formats',
-    q: 'How does PrintNest calculate the exact printable page count of uploaded files?',
-    a: 'For PDFs, PrintNest reads the internal cross-reference dictionary and page tree structure. For converted office formats, it evaluates rendered sheets to guarantee the customer is billed for the exact number of pages.'
+    q: 'How does PrintMe calculate the exact printable page count of uploaded files?',
+    a: 'For PDFs, PrintMe reads the internal cross-reference dictionary and page tree structure. For converted office formats, it evaluates rendered sheets to guarantee the customer is billed for the exact number of pages.'
   },
   {
     category: 'formats',
@@ -160,7 +160,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'formats',
-    q: 'Does PrintNest support CAD drawings or vector graphics (DWG/DXF/SVG)?',
+    q: 'Does PrintMe support CAD drawings or vector graphics (DWG/DXF/SVG)?',
     a: 'We recommend saving CAD drawings as vector PDFs prior to upload. Vector PDFs print with pristine micro-millimeter precision on all laser printers and plotters.'
   },
   {
@@ -172,13 +172,13 @@ export const ALL_FAQS = [
   // ── CATEGORY 4: PRINT OPTIONS & N-UP (31-40) ──
   {
     category: 'settings',
-    q: 'What is Duplex printing and how does PrintNest bill for it?',
-    a: 'Duplex printing prints on both sides of a physical sheet of paper. PrintNest accurately divides total pages by 2 to determine physical sheet count, applying the shop’s discounted back-to-back rate.'
+    q: 'What is Duplex printing and how does PrintMe bill for it?',
+    a: 'Duplex printing prints on both sides of a physical sheet of paper. PrintMe accurately divides total pages by 2 to determine physical sheet count, applying the shop’s discounted back-to-back rate.'
   },
   {
     category: 'settings',
     q: 'What is N-up printing and which multi-page grid options are available?',
-    a: 'N-up printing arranges multiple document pages onto a single sheet of paper to save paper and money. PrintNest supports 1-Up (Standard), 2-Up (Side-by-side), 4-Up (2x2 Grid), 6-Up, 8-Up, 9-Up, and 16-Up configurations.'
+    a: 'N-up printing arranges multiple document pages onto a single sheet of paper to save paper and money. PrintMe supports 1-Up (Standard), 2-Up (Side-by-side), 4-Up (2x2 Grid), 6-Up, 8-Up, 9-Up, and 16-Up configurations.'
   },
   {
     category: 'settings',
@@ -188,7 +188,7 @@ export const ALL_FAQS = [
   {
     category: 'settings',
     q: 'Can I print only specific pages (e.g., pages 5-12, 18, 25-30)?',
-    a: 'Yes. The custom page range selector lets you enter standard page ranges like "1-5, 8, 11-14". PrintNest validates boundaries against the document’s total page count and bills only for the selected pages.'
+    a: 'Yes. The custom page range selector lets you enter standard page ranges like "1-5, 8, 11-14". PrintMe validates boundaries against the document’s total page count and bills only for the selected pages.'
   },
   {
     category: 'settings',
@@ -197,7 +197,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'settings',
-    q: 'Which standard paper sizes are supported by PrintNest?',
+    q: 'Which standard paper sizes are supported by PrintMe?',
     a: 'Standard A4 (210 x 297 mm), Legal (8.5 x 14 in), Letter (8.5 x 11 in), and A3 Ledger (297 x 420 mm), depending on the paper trays configured on the shop’s printer.'
   },
   {
@@ -208,7 +208,7 @@ export const ALL_FAQS = [
   {
     category: 'settings',
     q: 'How does page scaling (Fit to Printable Area vs 100% Actual Size) work?',
-    a: 'PrintNest defaults to "Fit to Printable Margin" to ensure headers, footers, and page numbers are never clipped by the printer’s physical mechanical paper rollers.'
+    a: 'PrintMe defaults to "Fit to Printable Margin" to ensure headers, footers, and page numbers are never clipped by the printer’s physical mechanical paper rollers.'
   },
   {
     category: 'settings',
@@ -218,13 +218,13 @@ export const ALL_FAQS = [
   {
     category: 'settings',
     q: 'How do multiple copies work with finishing options?',
-    a: 'If you order 3 copies of a 50-page document with spiral binding, PrintNest calculates 3 separate bound booklets with collated output and itemized finishing charges.'
+    a: 'If you order 3 copies of a 50-page document with spiral binding, PrintMe calculates 3 separate bound booklets with collated output and itemized finishing charges.'
   },
 
   // ── CATEGORY 5: PRICING & SURCHARGES (41-50) ──
   {
     category: 'pricing',
-    q: 'How does PrintNest calculate the total order quote?',
+    q: 'How does PrintMe calculate the total order quote?',
     a: 'Pricing is authoritative and calculated entirely on the server based on the shop’s exact pricing matrix: (Physical Sheets x Rate per Sheet) + Finishing Surcharges + Custom Margin/Scaling Fees - Volume Discounts.'
   },
   {
@@ -239,8 +239,8 @@ export const ALL_FAQS = [
   },
   {
     category: 'pricing',
-    q: 'What is the minimum order charge policy in PrintNest?',
-    a: 'Shops can customize their minimum order threshold. By default, PrintNest sets the minimum order to ₹0.00 so customers are billed fairly even for a single ₹2 xerox sheet.'
+    q: 'What is the minimum order charge policy in PrintMe?',
+    a: 'Shops can customize their minimum order threshold. By default, PrintMe sets the minimum order to ₹0.00 so customers are billed fairly even for a single ₹2 xerox sheet.'
   },
   {
     category: 'pricing',
@@ -249,7 +249,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'pricing',
-    q: 'How much does color laser printing typically cost on PrintNest?',
+    q: 'How much does color laser printing typically cost on PrintMe?',
     a: 'Color rates are set by individual shops, typically ranging from ₹8.00 to ₹15.00 per page for standard document color and ₹20.00 to ₹35.00 for glossy photo paper.'
   },
   {
@@ -264,8 +264,8 @@ export const ALL_FAQS = [
   },
   {
     category: 'pricing',
-    q: 'Does PrintNest take a commission from the customer’s print charges?',
-    a: 'No. PrintNest operates as a fixed subscription SaaS for print shops. 100% of the customer’s print revenue belongs to the shop owner.'
+    q: 'Does PrintMe take a commission from the customer’s print charges?',
+    a: 'No. PrintMe operates as a fixed subscription SaaS for print shops. 100% of the customer’s print revenue belongs to the shop owner.'
   },
   {
     category: 'pricing',
@@ -301,13 +301,13 @@ export const ALL_FAQS = [
   },
   {
     category: 'payments',
-    q: 'Does PrintNest support online credit card, debit card, or net banking payments?',
+    q: 'Does PrintMe support online credit card, debit card, or net banking payments?',
     a: 'Yes. Enterprise shops can integrate standard payment gateways (Razorpay, Cashfree, or Stripe) for automated prepaid order settlement.'
   },
   {
     category: 'payments',
-    q: 'Is my UPI payment information or bank account number stored on PrintNest?',
-    a: 'No. PrintNest does not process bank credentials directly. UPI transactions take place securely inside your bank’s official UPI application.'
+    q: 'Is my UPI payment information or bank account number stored on PrintMe?',
+    a: 'No. PrintMe does not process bank credentials directly. UPI transactions take place securely inside your bank’s official UPI application.'
   },
   {
     category: 'payments',
@@ -328,12 +328,12 @@ export const ALL_FAQS = [
   // ── CATEGORY 7: DESKTOP PRINT AGENT (61-70) ──
   {
     category: 'agent',
-    q: 'What is the PrintNest Desktop Agent and why is it needed?',
+    q: 'What is the PrintMe Desktop Agent and why is it needed?',
     a: 'The Desktop Agent is a lightweight native Windows background application running on the shop’s computer. It bridges the cloud server with local USB/network printers via the Windows Print Spooler API (winspool.drv and System.Printing).'
   },
   {
     category: 'agent',
-    q: 'How do I pair the Desktop Agent with my PrintNest shop account?',
+    q: 'How do I pair the Desktop Agent with my PrintMe shop account?',
     a: 'Generate a 6-digit pairing code in the Merchant Dashboard under "Hardware Setup". Launch the Desktop Agent, enter the code, and tap "Pair Shop". The agent securely exchanges credentials via DPAPI-encrypted token.'
   },
   {
@@ -344,7 +344,7 @@ export const ALL_FAQS = [
   {
     category: 'agent',
     q: 'Does the Desktop Agent need to be kept open in a browser tab?',
-    a: 'No. The agent runs silently as a background Windows service and is completely controlled from your PrintNest Merchant Admin dashboard.'
+    a: 'No. The agent runs silently as a background Windows service and is completely controlled from your PrintMe Merchant Admin dashboard.'
   },
   {
     category: 'agent',
@@ -380,12 +380,12 @@ export const ALL_FAQS = [
   // ── CATEGORY 8: PRINTERS & HARDWARE (71-80) ──
   {
     category: 'hardware',
-    q: 'Which printer brands are compatible with PrintNest?',
-    a: 'PrintNest is compatible with 100% of printers that work with Windows. This includes Canon, HP, Xerox, Epson, Brother, Ricoh, Konica Minolta, Kyocera, Sharp, and Toshiba.'
+    q: 'Which printer brands are compatible with PrintMe?',
+    a: 'PrintMe is compatible with 100% of printers that work with Windows. This includes Canon, HP, Xerox, Epson, Brother, Ricoh, Konica Minolta, Kyocera, Sharp, and Toshiba.'
   },
   {
     category: 'hardware',
-    q: 'Does PrintNest work with commercial heavy-duty Xerox digital copiers?',
+    q: 'Does PrintMe work with commercial heavy-duty Xerox digital copiers?',
     a: 'Yes. The agent interfaces directly with high-volume production machines (e.g., Xerox WorkCentre/VersaLink, Canon imageRUNNER, Konica Minolta bizhub) via their standard Windows drivers.'
   },
   {
@@ -395,7 +395,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'hardware',
-    q: 'How does PrintNest discover connected printers automatically?',
+    q: 'How does PrintMe discover connected printers automatically?',
     a: 'The Desktop Agent queries Windows System.Printing and WMI spooler services to detect all installed printers, identifying device names, driver versions, color capability, and duplex support.'
   },
   {
@@ -410,12 +410,12 @@ export const ALL_FAQS = [
   },
   {
     category: 'hardware',
-    q: 'Can PrintNest print onto different paper sizes (A4, A3, Legal) from multiple trays?',
+    q: 'Can PrintMe print onto different paper sizes (A4, A3, Legal) from multiple trays?',
     a: 'Yes. The agent passes paper tray configuration flags to the Windows driver so the printer feeds from the correct tray automatically.'
   },
   {
     category: 'hardware',
-    q: 'Does PrintNest support thermal receipt printers for printing counter tokens?',
+    q: 'Does PrintMe support thermal receipt printers for printing counter tokens?',
     a: 'Yes. 58mm and 80mm thermal receipt printers (ESC/POS) can be configured to print customer order tokens and counter claim chits.'
   },
   {
@@ -425,15 +425,15 @@ export const ALL_FAQS = [
   },
   {
     category: 'hardware',
-    q: 'Do I need special proprietary print drivers to use PrintNest?',
-    a: 'No. PrintNest uses the official manufacturer drivers (PCL6, PostScript, or XPS) already installed on your Windows PC.'
+    q: 'Do I need special proprietary print drivers to use PrintMe?',
+    a: 'No. PrintMe uses the official manufacturer drivers (PCL6, PostScript, or XPS) already installed on your Windows PC.'
   },
 
   // ── CATEGORY 9: PRIVACY & FILE CLEANUP (81-90) ──
   {
     category: 'security',
     q: 'What happens to my uploaded documents after printing is complete?',
-    a: 'Documents are permanently deleted 30 minutes after printing. PrintNest utilizes an automated file cleanup scheduler that removes physical files and clears storage references.'
+    a: 'Documents are permanently deleted 30 minutes after printing. PrintMe utilizes an automated file cleanup scheduler that removes physical files and clears storage references.'
   },
   {
     category: 'security',
@@ -448,7 +448,7 @@ export const ALL_FAQS = [
   {
     category: 'security',
     q: 'Is customer data isolated between different print shops?',
-    a: 'Yes. PrintNest enforces multi-tenant row-level security (RLS) in PostgreSQL. Shop A administrators have zero visibility into Shop B’s customers, files, or orders.'
+    a: 'Yes. PrintMe enforces multi-tenant row-level security (RLS) in PostgreSQL. Shop A administrators have zero visibility into Shop B’s customers, files, or orders.'
   },
   {
     category: 'security',
@@ -462,7 +462,7 @@ export const ALL_FAQS = [
   },
   {
     category: 'security',
-    q: 'Does PrintNest comply with data protection and privacy standards?',
+    q: 'Does PrintMe comply with data protection and privacy standards?',
     a: 'Yes. We strictly adhere to data minimization principles: we retain zero document contents post-printing and collect only the minimum data required to facilitate order fulfillment.'
   },
   {
@@ -477,14 +477,14 @@ export const ALL_FAQS = [
   },
   {
     category: 'security',
-    q: 'How does PrintNest protect against malware or rogue PDF payloads?',
+    q: 'How does PrintMe protect against malware or rogue PDF payloads?',
     a: 'Incoming files undergo byte-header validation (%PDF- signature checking) and scanner quarantine checks to prevent executable exploits.'
   },
 
   // ── CATEGORY 10: SHOP OWNER DASHBOARD (91-100) ──
   {
     category: 'merchant',
-    q: 'How does a print shop owner get started with PrintNest?',
+    q: 'How does a print shop owner get started with PrintMe?',
     a: 'Click "Register Shop" on the homepage, enter your shop name and phone number, and choose your password. Your shop is created instantly with a 3-Day Free Trial and zero upfront credit card requirement.'
   },
   {
@@ -509,12 +509,12 @@ export const ALL_FAQS = [
   },
   {
     category: 'merchant',
-    q: 'What hardware do I need in my shop to run PrintNest?',
+    q: 'What hardware do I need in my shop to run PrintMe?',
     a: 'Just your existing Windows computer (Windows 10 or 11) connected to the internet, and whatever printers you already own. No expensive new hardware required!'
   },
   {
     category: 'merchant',
-    q: 'How much does PrintNest cost after the 3-day free trial?',
+    q: 'How much does PrintMe cost after the 3-day free trial?',
     a: 'We offer straightforward, affordable monthly and annual subscription plans designed for local photocopy shops with unlimited orders, unlimited pages, and zero commissions.'
   },
   {

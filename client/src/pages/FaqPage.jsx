@@ -5,6 +5,7 @@ import {
   Phone, Mail, ArrowRight, CheckCircle2, ShieldCheck, Zap
 } from 'lucide-react';
 import { ALL_FAQS, FAQ_CATEGORIES } from '../data/landingFaqs';
+import PrintMeLogo from '../components/PrintMeLogo';
 
 export default function FaqPage() {
   const [openFaq, setOpenFaq] = useState(null);
@@ -42,20 +43,9 @@ export default function FaqPage() {
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-600 selection:text-white antialiased overflow-x-hidden">
       {/* Top Header (Unpacked, Free-Spaced & Clean) */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 sm:h-20 flex items-center justify-between">
-          {/* Brand Logo only on left for clean breathing room */}
-          <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-all">
-              <Printer className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xl font-black text-slate-900 tracking-tight">
-                Print<span className="text-blue-600">Nest</span>
-              </span>
-              <span className="hidden sm:inline-block ml-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Knowledge Base
-              </span>
-            </div>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 sm:py-0 min-h-[68px] sm:h-20 flex items-center justify-between gap-3">
+          <Link to="/" className="flex items-center group">
+            <PrintMeLogo size="sm" subtitle="Knowledge Base" />
           </Link>
 
           {/* Clean Action Buttons on right */}
@@ -249,11 +239,11 @@ export default function FaqPage() {
               <span>+91 98765 43210</span>
             </a>
             <a
-              href="mailto:support@printnest.local"
+              href="mailto:support@printme.local"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-700 text-xs font-bold hover:bg-purple-100 transition"
             >
               <Mail className="w-4 h-4 text-purple-600" />
-              <span>support@printnest.local</span>
+              <span>support@printme.local</span>
             </a>
           </div>
         </div>
@@ -264,10 +254,10 @@ export default function FaqPage() {
         <div className="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Printer className="w-4 h-4 text-blue-500" />
-            <span className="font-bold text-slate-300">PrintNest Cloud Printing SaaS</span>
+            <span className="font-bold text-slate-300">PrintMe Cloud Printing SaaS</span>
           </div>
           <div>
-            &copy; {new Date().getFullYear()} PrintNest. All 100 Knowledge Base entries verified.
+            &copy; {new Date().getFullYear()} PrintMe. All {ALL_FAQS.length} Knowledge Base entries verified.
           </div>
         </div>
       </footer>

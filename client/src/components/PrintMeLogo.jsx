@@ -16,7 +16,7 @@ export default function PrintMeLogo({
   const textSize = size === 'sm' ? 'text-base' : size === 'lg' ? 'text-2xl' : 'text-xl sm:text-2xl';
 
   return (
-    <div className={`inline-flex items-center gap-2.5 sm:gap-3 min-w-0 ${className}`}>
+    <div className={`inline-flex items-center gap-2.5 sm:gap-3 min-w-0 max-w-full ${className}`}>
       <div className={`${iconSize} rounded-xl sm:rounded-2xl overflow-hidden bg-white border border-slate-200/90 shadow-sm shrink-0 flex items-center justify-center`}>
         <img
           src="/printme-logo.jpg"
@@ -25,8 +25,8 @@ export default function PrintMeLogo({
         />
       </div>
       {showWordmark && (
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`${textSize} font-black tracking-tight leading-tight ${dark ? 'text-white' : 'text-[#0B2252]'}`}>
               Print<span className={dark ? 'text-sky-400' : 'text-[#0070F3]'}>Me</span>
             </span>
@@ -37,7 +37,7 @@ export default function PrintMeLogo({
             ) : null}
           </div>
           {subtitle ? (
-            <span className={`block text-[9.5px] sm:text-[10px] font-bold tracking-widest uppercase truncate ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+            <span className={`block text-[9.5px] sm:text-[10px] font-bold tracking-wider uppercase whitespace-normal break-words leading-snug ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
               {subtitle}
             </span>
           ) : null}

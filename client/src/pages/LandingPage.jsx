@@ -99,7 +99,7 @@ export default function LandingPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-600 selection:text-white antialiased">
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-600 selection:text-white antialiased overflow-x-hidden">
       {/* ─── 1. TOP NAVBAR ────────────────────────────────────────────── */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 sm:py-0 min-h-[72px] sm:h-20 flex items-center justify-between gap-3">
@@ -598,7 +598,7 @@ export default function LandingPage() {
               </div>
               <div className="min-w-0 w-full">
                 <span className="text-[9.5px] font-bold text-slate-400 uppercase">Email Desk</span>
-                <p className="text-xs font-black text-slate-900 truncate">support@printnest.local</p>
+                <p className="text-xs font-black text-slate-900 truncate">support@printme.local</p>
               </div>
             </div>
           </div>
@@ -606,12 +606,13 @@ export default function LandingPage() {
       </section>
 
       {/* ─── 9. FOOTER ────────────────────────────────────────────────── */}
-      <footer className="bg-slate-950 text-white py-10 sm:py-14 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6">
+      <footer className="bg-slate-950 text-white py-10 sm:py-14 border-t border-slate-800 overflow-hidden">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <PrintMeLogo
             dark
             size="sm"
-            subtitle="High-Concurrency Cloud Printing SaaS for Xerox & Laser Print Shops"
+            className="w-full md:w-auto"
+            subtitle="Cloud Printing SaaS for Xerox & Laser Print Shops"
           />
 
           <div className="flex flex-wrap items-center justify-center gap-5 text-xs text-slate-400 font-bold">
