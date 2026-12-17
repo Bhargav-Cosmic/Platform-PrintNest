@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PDFDocument } from 'pdf-lib';
 import { customerOrder, publicOrder, store, defaultStationeryProducts } from '../data/store.js';
@@ -730,6 +730,7 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
   const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
   const primarySettings = promotedFiles[0]?.settings || {};
   const trackingTokenValue = randomBytes(24).toString('hex');
+  const fileAccessPin = hasFiles ? String(randomInt(1000, 10000)) : null;
 
   const newOrder = {
     id: orderId,
@@ -737,7 +738,14 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     tracking_token: trackingTokenValue,
     summary: {
       tracking_token: trackingTokenValue,
-      subscription_quota_reservations: quotaReservationIds
+      subscription_quota_reservations: quotaReservationIds,
+      ...(fileAccessPin ? {
+        file_privacy: {
+          pin: fileAccessPin,
+          unlocked_until: null,
+          last_unlocked_by: null
+        }
+      } : {})
     },
     shop_id: shop.id,
     customer_name: finalCustomerName,
@@ -1491,8 +1499,73 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
     success: true,
     data: {
       ...customerOrder(order),
+      file_access_pin: order.summary?.file_privacy?.pin || null,
       shop_name: shop ? shop.name : 'Print Shop',
       shop_phone: shop ? shop.phone : ''
+    }
+  });
+});
+
+/**
+ * Customer Document Privacy Grant / Revoke (10-minute shop preview/download window)
+ * POST /api/orders/:id/privacy-grant
+ */
+router.post('/:id/privacy-grant', async (req, res) => {
+  const order = store.getOrderById(req.params.id) || (await orderRepository.getById(req.params.id).catch(() => null));
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+
+  const tokenCandidate = String(req.get('x-track-token') || req.body?.trackingToken || req.query?.track || '').trim();
+  const expectedToken = order.tracking_token || order.summary?.tracking_token;
+  const hasTrackToken = tokenCandidate && trackingTokenMatches(tokenCandidate, expectedToken);
+
+  let hasCustomerAccess = false;
+  if (!hasTrackToken) {
+    const authHeader = req.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer) {
+      const sess = await findCustomerSession(bearer).catch(() => null);
+      if (sess?.customer && customerOwnsOrder(order, sess.customer.id)) {
+        hasCustomerAccess = true;
+      }
+    }
+  }
+
+  if (!hasTrackToken && !hasCustomerAccess) {
+    return res.status(403).json({ success: false, message: 'Unauthorized to manage file privacy for this order.' });
+  }
+
+  const action = String(req.body?.action || 'grant').toLowerCase();
+  const existingPrivacy = order.summary?.file_privacy || { pin: String(randomInt(1000, 10000)) };
+  const unlockedUntil = action === 'revoke'
+    ? null
+    : new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+  const updatedSummary = {
+    ...(order.summary || {}),
+    file_privacy: {
+      ...existingPrivacy,
+      unlocked_until: unlockedUntil,
+      last_unlocked_by: action === 'revoke' ? 'customer_revoked' : 'customer_shared'
+    }
+  };
+
+  const updated = await persistOrder({
+    ...order,
+    summary: updatedSummary,
+    updated_at: new Date().toISOString()
+  });
+
+  const io = req.app?.get ? req.app.get('io') : null;
+  if (io) {
+    io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+    io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+  }
+
+  return res.json({
+    success: true,
+    data: {
+      ...customerOrder(updated),
+      file_access_pin: updatedSummary.file_privacy.pin
     }
   });
 });
@@ -1505,7 +1578,13 @@ router.get('/:id', verifyCustomerSession, async (req, res) => {
   const order = await orderRepository.getById(req.params.id);
   if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
   if (!customerOwnsOrder(order, req.customer.id)) return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
-  return res.json({ success: true, data: customerOrder(order) });
+  return res.json({
+    success: true,
+    data: {
+      ...customerOrder(order),
+      file_access_pin: order.summary?.file_privacy?.pin || null
+    }
+  });
 });
 
 /**

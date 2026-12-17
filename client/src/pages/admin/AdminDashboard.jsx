@@ -16,7 +16,7 @@ import {
   BarChart3, ClipboardList, Receipt, Search, Filter, Phone,
   MessageCircle, FileText, Check, ArrowRight, Layers, Copy,
   CheckCircle, XCircle, Store, BellRing, PackageCheck, Zap,
-  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag, Menu, LogOut
+  Edit3, Image, Eye, EyeOff, X, UploadCloud, Tag, Menu, LogOut, Lock, Unlock
 } from 'lucide-react';
 
 async function apiRequest(url, options = {}) {
@@ -129,6 +129,10 @@ export default function AdminDashboard() {
     } catch {}
   };
   const [triggeringGlobalUpdate, setTriggeringGlobalUpdate] = useState(false);
+  const [unlockModalOrder, setUnlockModalOrder] = useState(null);
+  const [unlockPin, setUnlockPin] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockSubmitting, setUnlockSubmitting] = useState(false);
 
   // Pricing State
   const [pricingData, setPricingData] = useState(null);
@@ -501,6 +505,54 @@ export default function AdminDashboard() {
       setAdminError('');
     } catch (error) {
       setAdminError(error.message);
+    }
+  };
+
+  const handleReprintOrder = async (orderId) => {
+    if (!window.confirm('Send this job to the print agent again?')) return;
+    try {
+      const res = await apiRequest(`/api/admin/agent/retry-job/${orderId}`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm_no_duplicate_output: true })
+      });
+      if (res) {
+        setOrders(prev => prev.map(o => o.id === orderId ? res : o));
+      }
+      showToast('Reprint job dispatched to your Print Agent.');
+      setAdminError('');
+    } catch (error) {
+      setAdminError(error.message || 'Could not dispatch reprint job.');
+      showToast(error.message || 'Reprint failed.');
+    }
+  };
+
+  const handleUnlockOrderFile = async (e) => {
+    e.preventDefault();
+    if (!unlockModalOrder) return;
+    const cleanPin = unlockPin.trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setUnlockError('Enter the 4-digit Access PIN shown on the customer’s Track Order screen.');
+      return;
+    }
+    setUnlockSubmitting(true);
+    setUnlockError('');
+    try {
+      const updated = await apiRequest(`/api/admin/orders/${unlockModalOrder.id}/unlock-file`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: cleanPin })
+      });
+      if (updated) {
+        setOrders(prev => prev.map(o => o.id === unlockModalOrder.id ? updated : o));
+      }
+      showToast('Document unlocked for 10 minutes.');
+      setUnlockModalOrder(null);
+      setUnlockPin('');
+    } catch (error) {
+      setUnlockError(error.message || 'Incorrect Access PIN.');
+    } finally {
+      setUnlockSubmitting(false);
     }
   };
 
@@ -1768,6 +1820,8 @@ export default function AdminDashboard() {
                         onCollectPayment={collectPayment}
                         onUpdateStatus={handleUpdateOrderStatus}
                         onFileAction={handleOrderFileAction}
+                        onReprintJob={handleReprintOrder}
+                        onRequestUnlock={(ord) => { setUnlockModalOrder(ord); setUnlockPin(''); setUnlockError(''); }}
                       />
                     ))}
                   </div>
@@ -1924,6 +1978,8 @@ export default function AdminDashboard() {
                       onCollectPayment={collectPayment}
                       onUpdateStatus={handleUpdateOrderStatus}
                       onFileAction={handleOrderFileAction}
+                      onReprintJob={handleReprintOrder}
+                      onRequestUnlock={(ord) => { setUnlockModalOrder(ord); setUnlockPin(''); setUnlockError(''); }}
                     />
                   ))}
                   {totalOrderPages > 1 && (
@@ -3466,6 +3522,90 @@ export default function AdminDashboard() {
           <span className="mt-0.5">Menu</span>
         </button>
       </nav>
+
+      {/* Customer Document Privacy Unlock Modal (4-Digit PIN) */}
+      {unlockModalOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unlock-doc-modal-title"
+          onClick={() => setUnlockModalOrder(null)}
+        >
+          <form
+            onSubmit={handleUnlockOrderFile}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="unlock-doc-modal-title" className="text-base font-black text-slate-900">
+                    Unlock Customer File
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Order #{unlockModalOrder.order_number || unlockModalOrder.id?.slice(-4)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnlockModalOrder(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                aria-label="Close unlock dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Customer documents are privacy-locked by default. Ask the customer for their <strong>4-digit Counter Access PIN</strong> (or ask them to tap <strong>Share (10m)</strong> on their Track Order page).
+            </p>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                4-Digit Customer PIN
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={unlockPin}
+                onChange={(e) => setUnlockPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
+                placeholder="e.g. 4821"
+                autoFocus
+                className="w-full px-4 py-3 rounded-2xl border border-slate-200 bg-slate-50 text-center text-xl font-black font-mono tracking-[0.35em] text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
+              />
+            </div>
+
+            {unlockError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                {unlockError}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setUnlockModalOrder(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={unlockSubmitting || unlockPin.length !== 4}
+                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-extrabold transition"
+              >
+                {unlockSubmitting ? 'Verifying...' : 'Unlock (10 mins)'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -3474,7 +3614,7 @@ export default function AdminDashboard() {
 // REFINED ORDER CARD COMPONENT
 // Beautiful, highly informative, and easy for any shop owner to understand!
 // =========================================================================
-function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
+function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onReprintJob, onRequestUnlock }) {
   const files = Array.isArray(order.files) ? order.files : [];
   const file = files[0];
   const config = order.print_config || {};
@@ -3544,7 +3684,7 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
           ) : isPaid ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              Paid Online
+              {order.payment?.method === 'cash' ? 'Paid (Cash)' : 'Paid Online'}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 whitespace-nowrap">
@@ -3689,28 +3829,55 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
 
         {/* Action Buttons — wrap cleanly on 320px/360px mobile */}
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* File Preview & Download for Shop Owner (All active non-expired files) */}
+          {/* Customer-Approved File Preview & Download (Locked by default for privacy) */}
           {files.length > 0 && !order.file_expired && onFileAction && (
-            <>
-              <button
-                type="button"
-                onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', true)}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
-                title="Preview converted PDF"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Preview</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', false)}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
-                title="Download customer print file"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
-              </button>
-            </>
+            order.file_access_unlocked ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', true)}
+                  className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs flex items-center gap-1.5 transition"
+                  title="Preview converted PDF (Customer unlocked)"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onFileAction(order.id, 0, file?.original_name || 'Document.pdf', false)}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
+                  title="Download customer print file (Customer unlocked)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </button>
+              </>
+            ) : (
+              onRequestUnlock && (
+                <button
+                  type="button"
+                  onClick={() => onRequestUnlock(order)}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-xs flex items-center gap-1.5 transition"
+                  title="Privacy-protected: enter customer's 4-digit PIN to preview or download"
+                >
+                  <Lock className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Unlock File (PIN)</span>
+                </button>
+              )
+            )
+          )}
+
+          {/* Reprint Button for paid orders whose file is still retained */}
+          {files.length > 0 && !order.file_expired && isPaid && onReprintJob && (
+            <button
+              type="button"
+              onClick={() => onReprintJob(order.id)}
+              className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs flex items-center gap-1.5 transition"
+              title="Reprint this document on your connected printer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reprint</span>
+            </button>
           )}
 
           {/* Collect Cash Button if unpaid */}

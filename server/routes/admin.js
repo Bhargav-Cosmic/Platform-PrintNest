@@ -1,6 +1,8 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import { timingSafeEqual } from 'crypto';
+import { persistOrder } from '../services/orderPersistence.js';
 import { fileURLToPath } from 'url';
 import { customerOrder, publicOrder, store } from '../data/store.js';
 import { verifyShopSession } from './auth.js';
@@ -254,6 +256,75 @@ router.get('/orders', (req, res) => {
 });
 
 /**
+ * Unlock Customer Document Preview/Download for 10 minutes using Customer's 4-digit PIN
+ * POST /api/admin/orders/:id/unlock-file
+ */
+router.post('/orders/:id/unlock-file', rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'admin-file-unlock' }), async (req, res) => {
+  const shopId = resolveShopId(req);
+  const order = store.getOrderById(req.params.id);
+  if (!order || order.shop_id !== shopId) {
+    return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
+  }
+  if (order.file_expired) {
+    return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+  }
+
+  const expectedPin = String(order.summary?.file_privacy?.pin || '').trim();
+  const suppliedPin = String(req.body?.pin || '').trim();
+  if (!expectedPin || !/^\d{4}$/.test(suppliedPin)) {
+    return res.status(400).json({ success: false, message: 'Enter the valid 4-digit customer Access PIN.' });
+  }
+
+  const a = Buffer.from(expectedPin, 'utf8');
+  const b = Buffer.from(suppliedPin, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    writeAuditEvent({
+      shopId,
+      actorType: 'shop_admin',
+      actorId: req.shopAdmin?.id || shopId,
+      action: 'ORDER_FILE_UNLOCK_FAILED',
+      details: { order_id: order.id }
+    });
+    return res.status(403).json({ success: false, message: 'Incorrect 4-digit Access PIN. Ask the customer to check their Track Order screen.' });
+  }
+
+  const unlockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const updatedSummary = {
+    ...(order.summary || {}),
+    file_privacy: {
+      ...(order.summary?.file_privacy || { pin: expectedPin }),
+      unlocked_until: unlockedUntil,
+      last_unlocked_by: req.shopAdmin?.id || 'shop_admin'
+    }
+  };
+
+  const updated = await persistOrder({
+    ...order,
+    summary: updatedSummary,
+    updated_at: new Date().toISOString()
+  });
+
+  writeAuditEvent({
+    shopId,
+    actorType: 'shop_admin',
+    actorId: req.shopAdmin?.id || shopId,
+    action: 'ORDER_FILE_UNLOCKED',
+    details: { order_id: order.id, unlocked_until: unlockedUntil }
+  });
+
+  const io = req.app?.get ? req.app.get('io') : null;
+  if (io) {
+    io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+  }
+
+  return res.json({
+    success: true,
+    data: publicOrder(updated),
+    message: 'Document unlocked for 10 minutes.'
+  });
+});
+
+/**
  * Authenticated Shop Download / Inline Preview for Order Document Files
  * GET /api/admin/orders/:id/files/:fileIndex/download
  */
@@ -265,6 +336,15 @@ router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
   }
   if (order.file_expired) {
     return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+  }
+  const unlockedUntil = order.summary?.file_privacy?.unlocked_until || null;
+  const isUnlocked = Boolean(unlockedUntil && Number.isFinite(Date.parse(unlockedUntil)) && Date.parse(unlockedUntil) > Date.now());
+  if (!isUnlocked) {
+    return res.status(403).json({
+      success: false,
+      code: 'CUSTOMER_FILE_LOCKED',
+      message: 'Customer document is privacy-locked. Ask the customer for their 4-digit Access PIN or to tap Share with Shop.'
+    });
   }
   const idx = Math.max(0, parseInt(req.params.fileIndex, 10) || 0);
   const file = (order.files || [])[idx];

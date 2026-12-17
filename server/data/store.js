@@ -266,12 +266,23 @@ export function publicOrder(order) {
   if (!order) return order;
   const { tracking_token, summary, ...safeOrder } = order;
   let safeSummary = summary;
-  if (summary && typeof summary === 'object' && 'tracking_token' in summary) {
-    const { tracking_token: _ignoredTrackToken, ...restSummary } = summary;
+  let unlockedUntil = null;
+  if (summary && typeof summary === 'object') {
+    const { tracking_token: _ignoredTrackToken, file_privacy, ...restSummary } = summary;
+    if (file_privacy && typeof file_privacy === 'object') {
+      unlockedUntil = file_privacy.unlocked_until || null;
+      restSummary.file_privacy = {
+        protected: true,
+        unlocked_until: unlockedUntil
+      };
+    }
     safeSummary = restSummary;
   }
+  const fileAccessUnlocked = Boolean(unlockedUntil && Number.isFinite(Date.parse(unlockedUntil)) && Date.parse(unlockedUntil) > Date.now());
   return {
     ...safeOrder,
+    file_access_unlocked: fileAccessUnlocked,
+    file_access_unlocked_until: fileAccessUnlocked ? unlockedUntil : null,
     ...(safeSummary !== undefined ? { summary: safeSummary } : {}),
     files: (safeOrder.files || []).map(({ original_name, page_count, size_kb }) => ({ original_name, page_count, size_kb }))
   };
