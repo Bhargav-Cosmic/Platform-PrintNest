@@ -3,13 +3,79 @@ import path from 'path';
 import https from 'https';
 import http from 'http';
 import crypto from 'crypto';
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 
 export const EMBEDDED_UPDATE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAPoAAIuE6K/LjsU0y2aIs293owxcjeYvwJdliOtzopvk=
 -----END PUBLIC KEY-----`;
 
-export const MIN_UPDATE_DISK_BYTES = 250 * 1024 * 1024; // 250 MB
+export const MIN_UPDATE_DISK_BYTES = 110 * 1024 * 1024; // 110 MB (~80 MB setup + headroom)
+
+export function cleanupOldUpdateArtifacts(agentHome, { keepBackupCount = 1 } = {}) {
+  try {
+    const stagingDir = path.join(agentHome, 'updates', 'staging');
+    if (fs.existsSync(stagingDir)) {
+      for (const entry of fs.readdirSync(stagingDir)) {
+        try {
+          fs.rmSync(path.join(stagingDir, entry), { recursive: true, force: true });
+        } catch (_) {}
+      }
+    }
+    const backupRoot = path.join(agentHome, 'updates', 'backup');
+    if (fs.existsSync(backupRoot)) {
+      const dirs = fs.readdirSync(backupRoot)
+        .map((name) => {
+          const full = path.join(backupRoot, name);
+          try {
+            const st = fs.statSync(full);
+            return st.isDirectory() ? { name, full, mtimeMs: st.mtimeMs } : null;
+          } catch (_) {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of dirs.slice(Math.max(0, keepBackupCount))) {
+        try {
+          fs.rmSync(stale.full, { recursive: true, force: true });
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+export function resolveFreeDiskBytes(targetDir) {
+  let statfsBytes = null;
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    if (typeof fs.statfsSync === 'function') {
+      const st = fs.statfsSync(targetDir);
+      const blockSize = Number(st.bsize) || Number(st.frsize) || 0;
+      const blocks = Math.max(Number(st.bavail || 0), Number(st.bfree || 0));
+      if (blockSize > 0 && Number.isFinite(blocks) && blocks > 0) {
+        statfsBytes = blocks * blockSize;
+      }
+    }
+  } catch (_) {}
+
+  if (process.platform === 'win32' && (statfsBytes === null || statfsBytes < MIN_UPDATE_DISK_BYTES)) {
+    try {
+      const resolved = path.resolve(targetDir).replace(/'/g, "''");
+      const psScript = `$q = Split-Path -Qualifier '${resolved}'; if ($q) { [System.IO.DriveInfo]::new($q).AvailableFreeSpace }`;
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        windowsHide: true,
+        timeout: 4000,
+        encoding: 'utf8'
+      });
+      const parsed = Number(String(out || '').trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.max(statfsBytes || 0, parsed);
+      }
+    } catch (_) {}
+  }
+
+  return statfsBytes;
+}
 
 export function canonicalManifestPayload(manifest) {
   return JSON.stringify({
@@ -145,6 +211,7 @@ export function verifyDownloadedPackageSha256(filePath, expectedSha256) {
 }
 
 export function createBackupSnapshot(agentHome, prevVersion) {
+  cleanupOldUpdateArtifacts(agentHome, { keepBackupCount: 0 });
   const backupDir = path.join(agentHome, 'updates', 'backup', String(prevVersion || 'previous').replace(/[^a-zA-Z0-9._-]/g, '_'));
   fs.rmSync(backupDir, { recursive: true, force: true });
   fs.mkdirSync(backupDir, { recursive: true });
@@ -272,6 +339,7 @@ try {
   }
 
   Save-UpdateState 'completed' $null
+  try { if (Test-Path -LiteralPath $InstallerPath) { Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue } } catch {}
   Write-UpdateLog ("Update to v$TargetVersion completed and verified successfully.")
   exit 0
 } catch {
@@ -306,6 +374,7 @@ export class AgentUpdater {
     this.publicKeyPem = publicKeyPem;
     this.statePath = path.join(agentHome, 'updates', 'update-state.json');
     this.logPath = path.join(agentHome, 'logs', 'updater.log');
+    cleanupOldUpdateArtifacts(agentHome, { keepBackupCount: 1 });
     this.state = this.loadState();
     this.latestManifest = null;
     this.updating = false;
@@ -428,9 +497,16 @@ export class AgentUpdater {
 
       const manifest = this.latestManifest;
       const stagingDir = path.join(this.agentHome, 'updates', 'staging');
-      const freeStat = typeof fs.statfsSync === 'function' ? fs.statfsSync(this.agentHome) : null;
-      if (freeStat && (Number(freeStat.bavail) * Number(freeStat.bsize)) < MIN_UPDATE_DISK_BYTES) {
-        throw new Error('Insufficient disk space for agent update (250 MB required).');
+      cleanupOldUpdateArtifacts(this.agentHome, { keepBackupCount: 1 });
+      const requiredBytes = Math.max(
+        Number(manifest.size_bytes || 0) > 0 ? Number(manifest.size_bytes) + (32 * 1024 * 1024) : MIN_UPDATE_DISK_BYTES,
+        MIN_UPDATE_DISK_BYTES
+      );
+      const freeBytes = resolveFreeDiskBytes(this.agentHome);
+      if (freeBytes !== null && freeBytes > 0 && freeBytes < requiredBytes) {
+        const freeMb = Math.round(freeBytes / (1024 * 1024));
+        const reqMb = Math.round(requiredBytes / (1024 * 1024));
+        throw new Error(`Insufficient disk space for agent update (${freeMb} MB free, ${reqMb} MB required).`);
       }
 
       const resolvedUrl = manifest.download_url.startsWith('http')
