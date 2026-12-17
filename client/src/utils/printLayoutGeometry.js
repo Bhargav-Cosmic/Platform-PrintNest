@@ -69,13 +69,8 @@ export function normalizeOrientation(orientation) {
   return String(orientation || 'portrait').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
 }
 
-export function getRecommendedDuplexSide(orientation, pagesPerSheet) {
-  const nup = Number(pagesPerSheet) || 1;
-  const isLandscape = normalizeOrientation(orientation) === 'landscape';
-  if (isLandscape && nup > 1) {
-    return 'double_short';
-  }
-  return 'double_long';
+export function getRecommendedDuplexSide() {
+  return 'double_short';
 }
 
 export function getNupGrid(pagesPerSheet, orientation = 'portrait') {

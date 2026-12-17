@@ -33,12 +33,12 @@ test('Fix 1: Auto tray values omit bin= while explicit trays emit bin=', () => {
   assert.ok(explicit.settingsTokens.includes('bin=Bypass Tray'));
 });
 
-test('Fix 5: Duplex edge math gives double_long for 1-up landscape and all portrait, and double_short for landscape 2..16-up', () => {
-  assert.equal(getRecommendedDuplexSide('portrait', 1), 'double_long');
-  assert.equal(getRecommendedDuplexSide('landscape', 1), 'double_long');
+test('Fix 5: Duplex edge math defaults all orientations and N-up layouts to double_short', () => {
+  assert.equal(getRecommendedDuplexSide('portrait', 1), 'double_short');
+  assert.equal(getRecommendedDuplexSide('landscape', 1), 'double_short');
   for (const nup of [2, 4, 6, 8, 9, 16]) {
     assert.equal(getRecommendedDuplexSide('landscape', nup), 'double_short');
-    assert.equal(getRecommendedDuplexSide('portrait', nup), 'double_long');
+    assert.equal(getRecommendedDuplexSide('portrait', nup), 'double_short');
   }
 });
 

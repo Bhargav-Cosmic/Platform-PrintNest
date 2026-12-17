@@ -532,7 +532,7 @@ export function findCompatiblePrinter(printers = [], requirements = {}) {
     if (paperSize && sizes?.state === 'detected' && !sizes.values.includes(paperSize)) return false;
 
     // Tray requirement matching (independent of duplex/simplex)
-    if (requestedTray && !['default', 'auto', 'automatic'].includes(requestedTray)) {
+    if (requestedTray && !['default', 'auto', 'automatic', 'auto select', 'automatically select', 'any', 'printer_auto'].includes(requestedTray)) {
       const trayCaps = printer.capabilities?.trays;
       if (trayCaps?.state === 'detected') {
         const records = Array.isArray(printer.tray_records) ? printer.tray_records : [];

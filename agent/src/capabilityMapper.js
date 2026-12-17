@@ -102,7 +102,7 @@ export function mapPrintSettingsToCli(printConfig = {}, printerCapabilities = {}
   // (preventing landscape 9-up/1-up PDFs from shrinking onto a portrait driver feed).
   settingsTokens.push(orientation);
 
-  const AUTO_TRAY_VALUES = new Set(['', 'auto', 'automatic', 'default', 'any', 'printer_auto']);
+  const AUTO_TRAY_VALUES = new Set(['', 'auto', 'automatic', 'auto select', 'automatically select', 'default', 'any', 'printer_auto']);
   const tray = String(printConfig.paper_tray ?? printConfig.paperTray ?? 'auto').trim();
   const isAutoTray = AUTO_TRAY_VALUES.has(tray.toLowerCase());
   if (!isAutoTray) {

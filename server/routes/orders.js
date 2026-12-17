@@ -765,7 +765,7 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     print_config: {
       print_type: (primarySettings.printType || primarySettings.print_type) === 'xerox' ? 'xerox' : 'printer',
       color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
-      sides: primarySettings.sides === 'double' ? 'double_long' : (primarySettings.sides || 'single'),
+      sides: primarySettings.sides === 'double' ? 'double_short' : (primarySettings.sides || 'single'),
       paper_size: primarySettings.paperSize || primarySettings.paper_size || 'A4',
       copies: Number(primarySettings.copies) || 1,
       orientation: primarySettings.orientation || 'portrait',
