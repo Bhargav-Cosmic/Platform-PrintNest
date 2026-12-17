@@ -775,9 +775,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     const script = [
       "$ErrorActionPreference = 'Stop'",
       `$p = '${escaped}'`,
-      '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
-      '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
-      'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
       '$existingJobs = @(); try { $existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID) } catch {}',
       '$warnings = @()',
       '$orig = $null; try { $orig = Get-PrintConfiguration -PrinterName $p } catch {}',

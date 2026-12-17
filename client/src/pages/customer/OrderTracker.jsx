@@ -322,6 +322,9 @@ export default function OrderTracker() {
   const waitingForPrinter = order.print_agent_status === 'waiting_for_printer'
     || order.print_agent?.status === 'waiting_for_printer';
   const printerWaitReason = order.print_wait_reason || order.print_agent?.wait_reason;
+  const isNeedsAttention = order.status === 'needs_attention';
+  const isFailed = order.status === 'failed';
+  const agentErrorMsg = order.print_agent?.error_message || order.summary?.print_agent?.error_message || null;
 
   return (
     <div className="customer-page pn-canvas min-h-screen flex flex-col text-slate-900 pb-24">
@@ -339,18 +342,26 @@ export default function OrderTracker() {
 
         {/* Live Counter Print Timeline Card */}
         <div className="pn-sheet pn-enter rounded-3xl p-6 sm:p-7 text-center relative overflow-hidden">
-          <div className="relative w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center mx-auto mb-3.5">
-            {(order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued')) && (
+          <div className={`relative w-16 h-16 rounded-2xl border flex items-center justify-center mx-auto mb-3.5 ${
+            isFailed
+              ? 'bg-red-50 border-red-200 text-red-600'
+              : isNeedsAttention || waitingForPrinter
+              ? 'bg-amber-50 border-amber-200 text-amber-600'
+              : 'bg-blue-50 border-blue-100 text-blue-600'
+          }`}>
+            {(order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' && !waitingForPrinter)) && (
               <span className="absolute inset-0 rounded-2xl bg-blue-400/20 animate-ping" />
             )}
             {order.status === 'ready' || order.status === 'completed' ? (
               <CheckCircle2 className="w-9 h-9 text-emerald-600 pn-pop relative z-10" />
+            ) : isFailed ? (
+              <AlertCircle className="w-9 h-9 text-red-600 relative z-10" />
+            ) : isNeedsAttention || waitingForPrinter ? (
+              <AlertCircle className="w-9 h-9 text-amber-600 relative z-10" />
             ) : order.status === 'printing' ? (
               <Printer className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : !isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' ? (
-              waitingForPrinter
-                ? <AlertCircle className="w-9 h-9 text-amber-600 relative z-10" />
-                : <Zap className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
+              <Zap className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : (
               <Clock className="w-9 h-9 text-amber-500 animate-pulse relative z-10" />
             )}
@@ -359,6 +370,10 @@ export default function OrderTracker() {
           <h2 className="text-2xl font-black text-slate-900 tracking-tight transition-all duration-300">
             {order.status === 'completed' || order.status === 'ready'
               ? 'Printing Completed!'
+              : isFailed
+              ? 'Print Job Failed'
+              : isNeedsAttention
+              ? 'Printer Attention Needed'
               : order.status === 'printing'
               ? 'Processing & Printing...'
               : isAwaitingOnlinePay
@@ -372,6 +387,8 @@ export default function OrderTracker() {
           <p className="text-xs text-slate-600 mt-1 font-medium">
             {order.status === 'ready' || order.status === 'completed'
               ? `Your pages have printed. Please collect at ${order.shop_name}.`
+              : isFailed || isNeedsAttention
+              ? (agentErrorMsg || `Please check with ${order.shop_name || 'the counter staff'} — the printer needs attention.`)
               : order.status === 'printing'
               ? `Printing your document on ${order.shop_name} hardware right now.`
               : isAwaitingOnlinePay
