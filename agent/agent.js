@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.17';
+  : '1.3.18';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -1117,7 +1117,11 @@ function setupSocket() {
 
     if (!jobQueue.enqueue(job)) {
       const existing = jobQueue.jobs.get(job.job_id);
-      if ((job.payment_collected || job.auto_print || job.retry_authorized) && existing && ['waiting_approval', 'failed', 'needs_attention', 'uncertain'].includes(existing.status)) {
+      const canRequeueExisting = existing && (
+        (['waiting_approval', 'failed', 'needs_attention', 'uncertain'].includes(existing.status) && (job.payment_collected || job.auto_print || job.retry_authorized))
+        || (job.retry_authorized && !['downloading', 'printing'].includes(existing.status))
+      );
+      if (canRequeueExisting) {
         jobQueue.updateStatus(job.job_id, 'pending', {
           files: Array.isArray(job.files) && job.files.length ? job.files : existing.files,
           file_url: job.file_url || existing.file_url,
@@ -1125,7 +1129,7 @@ function setupSocket() {
           error_message: null,
           wait_reason: null
         });
-        emitAgentLog('INFO', `Job re-queued with fresh download grants.`, { job_id: job.job_id });
+        emitAgentLog('INFO', `Job re-queued (${job.retry_authorized ? 'authorized reprint' : 'fresh download grants'}).`, { job_id: job.job_id });
         void drainJobQueue();
         return;
       }

@@ -1,6 +1,6 @@
 {
   "name": "printnest-desktop-agent",
-  "version": "1.3.17",
+  "version": "1.3.18",
   "description": "PrintNest Windows Desktop Print Agent - Hardware & Spooler Bridge",
   "main": "agent.js",
   "type": "module",

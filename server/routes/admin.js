@@ -1123,8 +1123,11 @@ router.post('/agent/retry-job/:jobId', async (req, res) => {
   if (!order || order.shop_id !== shopId) {
     return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
   }
-  if (!['failed', 'needs_attention'].includes(order.status)) {
-    return res.status(409).json({ success: false, message: `Only failed or needs-attention orders can be retried (current status: ${order.status}).` });
+  if (order.file_expired) {
+    return res.status(410).json({ success: false, message: 'Order files have expired and were deleted after the retention window.' });
+  }
+  if (!['queued', 'ready', 'completed', 'failed', 'needs_attention'].includes(order.status)) {
+    return res.status(409).json({ success: false, message: `Orders in status "${order.status}" cannot be reprinted right now.` });
   }
   if (order.payment?.status !== 'paid') {
     return res.status(409).json({ success: false, message: 'Payment must be collected before retrying print dispatch.' });
