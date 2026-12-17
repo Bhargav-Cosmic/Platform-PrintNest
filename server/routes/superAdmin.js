@@ -30,10 +30,26 @@ export { isSubscriptionSchemaMissing };
 
 export async function loadPlatformSubscriptionOverview(shops, service) {
   try {
-    const [subscriptions, plans] = await Promise.all([
-      Promise.all(shops.map(shop => ensureSubscription(shop, service))),
-      service.listPlans()
+    const [plans, existingList] = await Promise.all([
+      service.listPlans(),
+      typeof service.listSubscriptions === 'function' ? service.listSubscriptions() : Promise.resolve(null)
     ]);
+
+    const byShopId = new Map(
+      Array.isArray(existingList) ? existingList.map(sub => [sub.shopId, sub]) : []
+    );
+
+    const missingShops = shops.filter(shop => !byShopId.has(shop.id));
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < missingShops.length; i += BATCH_SIZE) {
+      const batch = missingShops.slice(i, i + BATCH_SIZE);
+      const created = await Promise.all(batch.map(shop => ensureSubscription(shop, service)));
+      batch.forEach((shop, idx) => {
+        if (created[idx]) byShopId.set(shop.id, created[idx]);
+      });
+    }
+
+    const subscriptions = shops.map(shop => byShopId.get(shop.id) || null);
     return { subscriptions, plans, schemaReady: true };
   } catch (error) {
     if (!isSubscriptionSchemaMissing(error)) throw error;

@@ -19,15 +19,19 @@ export function validateRazorpayKeyFormat(keyId, mode = 'test') {
 }
 
 export function verifyRazorpayCheckoutSignature({ razorpay_order_id, razorpay_payment_id, razorpay_signature }, keySecret) {
-  if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature || !keySecret) {
+  const cleanOrderId = String(razorpay_order_id || '').trim();
+  const cleanPaymentId = String(razorpay_payment_id || '').trim();
+  const cleanSig = String(razorpay_signature || '').trim();
+  const cleanSecret = String(keySecret || '').trim();
+  if (!cleanOrderId || !cleanPaymentId || !cleanSig || !cleanSecret) {
     return false;
   }
   const expected = crypto
-    .createHmac('sha256', String(keySecret))
-    .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+    .createHmac('sha256', cleanSecret)
+    .update(`${cleanOrderId}|${cleanPaymentId}`)
     .digest('hex');
   const expectedBuf = Buffer.from(expected, 'utf8');
-  const suppliedBuf = Buffer.from(String(razorpay_signature).trim(), 'utf8');
+  const suppliedBuf = Buffer.from(cleanSig, 'utf8');
   if (expectedBuf.length !== suppliedBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, suppliedBuf);
 }

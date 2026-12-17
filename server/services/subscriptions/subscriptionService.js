@@ -224,6 +224,16 @@ export function createSubscriptionService({
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
 
+  async function listSubscriptions() {
+    if (typeof repository.listSubscriptions !== 'function') return null;
+    const rows = await repository.listSubscriptions();
+    const now = readClock(clock);
+    return (rows || []).map(sub => ({
+      ...sub,
+      status: effectiveStatus(sub, now)
+    }));
+  }
+
   async function getSubscription(shopId) {
     const id = requiredText(shopId, 'shopId');
     const subscription = await repository.getSubscription(id);
@@ -359,6 +369,7 @@ export function createSubscriptionService({
     },
 
     getSubscription,
+    listSubscriptions,
     setPlan,
 
     async setStatus(shopId, status) {

@@ -1014,7 +1014,7 @@ export default function AdminDashboard() {
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <Receipt className="w-4 h-4 shrink-0" />
+                <IndianRupee className="w-4 h-4 shrink-0" />
                 <span>Counter Cash</span>
                 {cashDueCount > 0 && (
                   <span className="ml-auto bg-orange-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-xs">
@@ -3593,17 +3593,47 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
             <FileText className="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="font-bold text-slate-900 truncate" title={file?.original_name || order.service_item?.name}>
-              {file?.original_name || order.service_item?.name || 'Document Printing'}
-              {files.length > 1 && <span className="ml-1.5 text-[10px] font-black text-blue-600">+{files.length - 1} more</span>}
-            </div>
-            <div className="text-[11px] text-slate-500 truncate">
-              {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'} 
-              {(() => {
-                const sheets = Number(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 0);
-                return sheets ? ` • ${sheets} physical ${sheets === 1 ? 'sheet' : 'sheets'}` : '';
-              })()}
-            </div>
+            {files.length <= 1 ? (
+              <>
+                <div className="font-bold text-slate-900 truncate" title={file?.original_name || order.service_item?.name}>
+                  {file?.original_name || order.service_item?.name || 'Document Printing'}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'}
+                  {(() => {
+                    const sheets = Number(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 0);
+                    return sheets ? ` • ${sheets} physical ${sheets === 1 ? 'sheet' : 'sheets'}` : '';
+                  })()}
+                </div>
+              </>
+            ) : (
+              <div className="space-y-1">
+                <div className="text-xs font-black text-slate-900">
+                  {files.length} Documents Uploaded
+                </div>
+                <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                  {files.map((f, idx) => {
+                    const fs = f.settings || {};
+                    const fColor = (fs.color || fs.color_mode || config.color_mode) === 'color' ? 'Color' : 'B&W';
+                    const fSides = fs.sides || config.sides || 'single';
+                    const fSidesLabel = ['double', 'double_long', 'double_short'].includes(fSides)
+                      ? (fSides === 'double_short' ? '2-Side Short' : '2-Side Long')
+                      : '1-Side';
+                    const fCopies = Number(fs.copies || config.copies || 1);
+                    return (
+                      <div key={idx} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-100 rounded-lg px-2 py-1">
+                        <span className="font-semibold text-slate-800 truncate" title={f.original_name}>
+                          {idx + 1}. {f.original_name || `Document ${idx + 1}`}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-bold text-slate-500">
+                          {f.page_count || f.pages || 1}p • {fColor} • {fSidesLabel} • {fCopies}x
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -3621,7 +3651,9 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction }) {
 
             {/* Duplex Mode */}
             <span className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-slate-100 text-slate-700">
-              {config.sides === 'double' ? '🔄 Double-Sided' : '📄 Single-Sided'}
+              {['double', 'double_long', 'double_short'].includes(config.sides)
+                ? (config.sides === 'double_short' ? '🔄 Double-Sided (Short Edge)' : '🔄 Double-Sided (Long Edge)')
+                : '📄 Single-Sided'}
             </span>
 
             {/* Copies */}

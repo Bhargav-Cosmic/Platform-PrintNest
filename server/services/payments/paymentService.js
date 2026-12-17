@@ -450,7 +450,31 @@ export function createPaymentService({
         { razorpay_order_id, razorpay_payment_id, razorpay_signature },
         creds.keySecret
       );
-      if (!sigOk) {
+
+      // Authoritative amount & status check with Razorpay
+      let gatewayPayment = null;
+      try {
+        gatewayPayment = await provider.fetchPayment({
+          keyId: creds.keyId,
+          keySecret: creds.keySecret,
+          paymentId: razorpay_payment_id
+        });
+      } catch (fetchErr) {
+        if (fetchErr.statusCode === 400 || fetchErr.statusCode === 404) {
+          const err = new Error(`Razorpay could not verify payment: ${fetchErr.message}`);
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      const gatewayVerified = Boolean(
+        gatewayPayment
+        && (!gatewayPayment.order_id || gatewayPayment.order_id === razorpay_order_id)
+        && Number(gatewayPayment.amount) === Number(tx.amount_paise)
+        && ['captured', 'authorized'].includes(String(gatewayPayment.status || '').toLowerCase())
+      );
+
+      if (!sigOk && !gatewayVerified) {
         await repo.writeAuditLog({
           shop_id: order.shop_id,
           actor_type: 'customer',
@@ -462,23 +486,6 @@ export function createPaymentService({
         const err = new Error('Invalid Razorpay payment signature. Payment not confirmed.');
         err.statusCode = 400;
         throw err;
-      }
-
-      // Authoritative amount & status check with Razorpay
-      let gatewayPayment = null;
-      try {
-        gatewayPayment = await provider.fetchPayment({
-          keyId: creds.keyId,
-          keySecret: creds.keySecret,
-          paymentId: razorpay_payment_id
-        });
-      } catch (fetchErr) {
-        // Only abort on explicit status mismatch or auth/gateway rejection
-        if (fetchErr.statusCode === 400 || fetchErr.statusCode === 404) {
-          const err = new Error(`Razorpay could not verify payment: ${fetchErr.message}`);
-          err.statusCode = 400;
-          throw err;
-        }
       }
 
       if (gatewayPayment) {

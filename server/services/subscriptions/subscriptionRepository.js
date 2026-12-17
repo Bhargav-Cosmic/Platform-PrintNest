@@ -1097,6 +1097,43 @@ export function createSubscriptionRepository(options = {}) {
       });
     },
 
+    async listSubscriptions() {
+      if (!usePostgres) {
+        return local(async () => {
+          const store = await readStore();
+          return Object.values(store.subscriptions || {}).map(item => ({ ...item }));
+        });
+      }
+      if (useSupabase) {
+        const { data, error } = await supabase
+          .from('shop_subscriptions')
+          .select('shop_id, status, trial_started_at, trial_ends_at, current_period_started_at, current_period_ends_at, created_at, updated_at, subscription_plans(name)');
+        if (error) throw error;
+        return (data || []).map(row => toSubscription({
+          shopId: row.shop_id,
+          planName: row.subscription_plans?.name || 'Starter',
+          status: row.status,
+          trialStartedAt: row.trial_started_at,
+          trialEndsAt: row.trial_ends_at,
+          periodStartedAt: row.current_period_started_at,
+          periodEndsAt: row.current_period_ends_at,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at
+        })).filter(Boolean);
+      }
+      const result = await pool.query(
+        `SELECT ss.shop_id AS "shopId", sp.name AS "planName", ss.status,
+                ss.trial_started_at AS "trialStartedAt",
+                ss.trial_ends_at AS "trialEndsAt",
+                ss.current_period_started_at AS "periodStartedAt",
+                ss.current_period_ends_at AS "periodEndsAt",
+                ss.created_at AS "createdAt", ss.updated_at AS "updatedAt"
+           FROM shop_subscriptions ss
+           JOIN subscription_plans sp ON sp.id = ss.plan_id`
+      );
+      return result.rows.map(toSubscription).filter(Boolean);
+    },
+
     async getSubscription(shopId) {
       if (!usePostgres) {
         return local(async () => {
