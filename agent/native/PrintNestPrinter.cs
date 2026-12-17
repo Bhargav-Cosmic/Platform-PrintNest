@@ -1115,7 +1115,7 @@ namespace PrintNestNative
                 };
 
                 printDoc.Print();
-                int? spoolJobId = FindSpoolerJobId(opts.Printer, printDoc.DocumentName, 5000);
+                int? spoolJobId = FindSpoolerJobId(opts.Printer, printDoc.DocumentName, 1500);
                 if (spoolJobId.HasValue) submittedSpoolJobIds.Add(spoolJobId.Value);
                 printDoc.Dispose();
             }

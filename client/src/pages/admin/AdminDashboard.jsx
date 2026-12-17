@@ -114,7 +114,19 @@ export default function AdminDashboard() {
   const [billingCycle, setBillingCycle] = useState('monthly'); // 'monthly' | 'yearly'
 
   // Global Print Agent Update Prompt State
-  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(() => {
+    try {
+      return localStorage.getItem('printnest_dismissed_agent_update_ver') || null;
+    } catch {
+      return null;
+    }
+  });
+  const dismissUpdateModal = (ver) => {
+    setDismissedUpdateVersion(ver);
+    try {
+      if (ver) localStorage.setItem('printnest_dismissed_agent_update_ver', ver);
+    } catch {}
+  };
   const [triggeringGlobalUpdate, setTriggeringGlobalUpdate] = useState(false);
 
   // Pricing State
@@ -865,7 +877,7 @@ export default function AdminDashboard() {
             </div>
             {!agentUpdateInProgress && (
               <button
-                onClick={() => setDismissedUpdateVersion(latestAgentVer)}
+                onClick={() => dismissUpdateModal(latestAgentVer)}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
                 title="Remind me later"
               >
@@ -922,7 +934,7 @@ export default function AdminDashboard() {
                 </button>
               )}
               <button
-                onClick={() => setDismissedUpdateVersion(latestAgentVer)}
+                onClick={() => dismissUpdateModal(latestAgentVer)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
               >
                 Later

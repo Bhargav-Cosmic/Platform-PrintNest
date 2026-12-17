@@ -1034,7 +1034,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
       // fall back automatically to SumatraPDF.exe when no blocking offline/policy error occurred.
       const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND', 'ENCRYPTED_PDF_NOT_SUPPORTED'].includes(nativeErr?.code)
         || /does not support|not supported|not installed|offline|password-protected/i.test(nativeErr?.message || '');
-      if (!execOpts.engine && !isDriverOrPolicyBlock && process.platform === 'win32' && !options.mockSpooler && !options.outputFile) {
+      if (!execOpts.engine && !nativeErr?.submitted && !isDriverOrPolicyBlock && process.platform === 'win32' && !options.mockSpooler && !options.outputFile) {
         return await executeSumatraPrint(finalPrintPath, printConfig, { ...execOpts, engine: 'sumatra' });
       }
       throw nativeErr;
