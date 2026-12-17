@@ -48,9 +48,60 @@ namespace PrintNestNative
         public const short DMDUP_HORIZONTAL = 3;
         public const short DMCOLLATE_FALSE = 0;
         public const short DMCOLLATE_TRUE = 1;
+        public const int PRINTER_ACCESS_ADMINISTER = 0x00000004;
+        public const int PRINTER_ACCESS_USE = 0x00000008;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PRINTER_DEFAULTS
+        {
+            public IntPtr pDatatype;
+            public IntPtr pDevMode;
+            public int DesiredAccess;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PRINTER_INFO_9
+        {
+            public IntPtr pDevMode;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PRINTER_INFO_2
+        {
+            public string pServerName;
+            public string pPrinterName;
+            public string pShareName;
+            public string pPortName;
+            public string pDriverName;
+            public string pComment;
+            public string pLocation;
+            public IntPtr pDevMode;
+            public string pSepFile;
+            public string pPrintProcessor;
+            public string pDatatype;
+            public string pParameters;
+            public IntPtr pSecurityDescriptor;
+            public uint Attributes;
+            public uint Priority;
+            public uint DefaultPriority;
+            public uint StartTime;
+            public uint UntilTime;
+            public uint Status;
+            public uint cJobs;
+            public uint AveragePPM;
+        }
 
         [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, ref PRINTER_DEFAULTS pDefault);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetPrinter(IntPtr hPrinter, int dwLevel, IntPtr pPrinter, int cbBuf, out int pcbNeeded);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool SetPrinter(IntPtr hPrinter, int dwLevel, IntPtr pPrinter, int dwCommand);
 
         [DllImport("winspool.drv", SetLastError = true)]
         public static extern bool ClosePrinter(IntPtr hPrinter);
@@ -151,6 +202,7 @@ namespace PrintNestNative
         public int Dpi = 300;
         public int TargetProcessId;
         public int TimeoutSeconds = 30;
+        public string BackupFile = "";
     }
 
     internal static class JsonHelper
@@ -219,11 +271,19 @@ namespace PrintNestNative
                 {
                     return RunAutomatePrintDialog(opts);
                 }
+                if (opts.Command == "apply-devmode")
+                {
+                    return RunApplyDevmode(opts);
+                }
+                if (opts.Command == "restore-devmode")
+                {
+                    return RunRestoreDevmode(opts);
+                }
                 if (opts.Command == "print")
                 {
                     return RunPrint(opts);
                 }
-                Console.Error.WriteLine("{\"ok\":false,\"error\":\"Usage: PrintNestPrinter.exe --self-test | --list-printers | --capabilities | --poll-job --printer NAME --job-id ID | --find-job --printer NAME --document NAME | --hold-mutex [options] | --automate-print-dialog --pid PID --printer NAME | --print --printer NAME --file PDF [options]\"}");
+                Console.Error.WriteLine("{\"ok\":false,\"error\":\"Usage: PrintNestPrinter.exe --self-test | --list-printers | --capabilities | --poll-job --printer NAME --job-id ID | --find-job --printer NAME --document NAME | --apply-devmode --printer NAME --backup-file PATH | --restore-devmode --printer NAME --backup-file PATH | --hold-mutex [options] | --automate-print-dialog --pid PID --printer NAME | --print --printer NAME --file PDF [options]\"}");
                 return 2;
             }
             catch (Exception ex)
@@ -255,6 +315,9 @@ namespace PrintNestNative
                     case "--hold-mutex": opts.Command = "hold-mutex"; break;
                     case "--print": opts.Command = "print"; break;
                     case "--automate-print-dialog": opts.Command = "automate-print-dialog"; break;
+                    case "--apply-devmode": opts.Command = "apply-devmode"; break;
+                    case "--restore-devmode": opts.Command = "restore-devmode"; break;
+                    case "--backup-file": opts.BackupFile = NextArg(args, ref i); break;
                     case "--pid":
                         int pid;
                         if (int.TryParse(NextArg(args, ref i), out pid)) opts.TargetProcessId = pid;
@@ -884,6 +947,301 @@ namespace PrintNestNative
             {
                 if (hPrinter != IntPtr.Zero) NativeWin32.ClosePrinter(hPrinter);
                 if (hDevMode != IntPtr.Zero) NativeWin32.GlobalFree(hDevMode);
+            }
+        }
+
+        private static bool OpenPrinterWithAdminFallback(string printerName, out IntPtr hPrinter)
+        {
+            var defaults = new NativeWin32.PRINTER_DEFAULTS
+            {
+                pDatatype = IntPtr.Zero,
+                pDevMode = IntPtr.Zero,
+                DesiredAccess = NativeWin32.PRINTER_ACCESS_ADMINISTER | NativeWin32.PRINTER_ACCESS_USE
+            };
+            if (NativeWin32.OpenPrinter(printerName, out hPrinter, ref defaults))
+                return true;
+            return NativeWin32.OpenPrinter(printerName, out hPrinter, IntPtr.Zero);
+        }
+
+        private static int RunApplyDevmode(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--printer is required.\"}");
+                return 2;
+            }
+
+            short targetPaperKind = CanonicalPaperKind(NormalizePaperToken(opts.Paper));
+            if (targetPaperKind == 0) targetPaperKind = 9; // DMPAPER_A4 default
+            short targetBinKind = 0;
+            bool hasExplicitTray = !string.IsNullOrWhiteSpace(opts.Tray)
+                && !string.Equals(opts.Tray, "default", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "auto", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "automatic", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "auto select", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "automatically select", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "any", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(opts.Tray, "printer_auto", StringComparison.OrdinalIgnoreCase);
+
+            try
+            {
+                var ps = new PrinterSettings { PrinterName = opts.Printer };
+                if (ps.IsValid)
+                {
+                    string canonicalPaper = NormalizePaperToken(opts.Paper);
+                    short canonicalKind = CanonicalPaperKind(canonicalPaper);
+                    foreach (PaperSize p in ps.PaperSizes)
+                    {
+                        string norm = NormalizePaperToken(p.PaperName);
+                        if (string.Equals(norm, canonicalPaper, StringComparison.OrdinalIgnoreCase) ||
+                            (canonicalKind > 0 && p.RawKind == canonicalKind))
+                        {
+                            if (p.RawKind > 0) targetPaperKind = (short)p.RawKind;
+                            break;
+                        }
+                    }
+
+                    if (hasExplicitTray)
+                    {
+                        string trayQ = opts.Tray.Trim();
+                        foreach (PaperSource src in ps.PaperSources)
+                        {
+                            if (string.Equals(src.SourceName, trayQ, StringComparison.OrdinalIgnoreCase) ||
+                                src.SourceName.IndexOf(trayQ, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                if (src.RawKind > 0) targetBinKind = (short)src.RawKind;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort driver lookup; Win32 DEVMODE still proceeds safely
+            }
+
+            IntPtr hPrinter;
+            if (!OpenPrinterWithAdminFallback(opts.Printer, out hPrinter))
+            {
+                int err = Marshal.GetLastWin32Error();
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"PRINTER_UNAVAILABLE\",\"error\":" + JsonHelper.Esc("OpenPrinter failed with Win32 error " + err) + "}");
+                return 4;
+            }
+
+            IntPtr pDevMode = IntPtr.Zero;
+            try
+            {
+                int devModeSize = NativeWin32.DocumentProperties(IntPtr.Zero, hPrinter, opts.Printer, IntPtr.Zero, IntPtr.Zero, 0);
+                if (devModeSize <= 0)
+                {
+                    Console.Error.WriteLine("{\"ok\":false,\"code\":\"DEVMODE_SIZE_FAILED\",\"error\":\"DocumentProperties returned size " + devModeSize + "\"}");
+                    return 1;
+                }
+
+                pDevMode = Marshal.AllocHGlobal(devModeSize);
+                int fetchResult = NativeWin32.DocumentProperties(IntPtr.Zero, hPrinter, opts.Printer, pDevMode, IntPtr.Zero, NativeWin32.DM_OUT_BUFFER);
+                if (fetchResult < 0)
+                {
+                    Console.Error.WriteLine("{\"ok\":false,\"code\":\"DEVMODE_FETCH_FAILED\",\"error\":\"DocumentProperties DM_OUT_BUFFER failed (" + fetchResult + ")\"}");
+                    return 1;
+                }
+
+                if (!string.IsNullOrWhiteSpace(opts.BackupFile))
+                {
+                    byte[] originalBytes = new byte[devModeSize];
+                    Marshal.Copy(pDevMode, originalBytes, 0, devModeSize);
+                    File.WriteAllBytes(opts.BackupFile, originalBytes);
+                }
+
+                var dm = (NativeWin32.DEVMODEW)Marshal.PtrToStructure(pDevMode, typeof(NativeWin32.DEVMODEW));
+
+                short targetColor = (opts.Color == "color" || opts.Color == "colour")
+                    ? NativeWin32.DMCOLOR_COLOR
+                    : NativeWin32.DMCOLOR_MONOCHROME;
+                dm.dmColor = targetColor;
+                dm.dmFields |= NativeWin32.DM_COLOR;
+
+                short targetOrient = (opts.Orientation == "landscape")
+                    ? NativeWin32.DMORIENT_LANDSCAPE
+                    : NativeWin32.DMORIENT_PORTRAIT;
+                dm.dmOrientation = targetOrient;
+                dm.dmFields |= NativeWin32.DM_ORIENTATION;
+
+                short targetDuplex;
+                if (opts.Sides.Contains("short"))
+                    targetDuplex = NativeWin32.DMDUP_HORIZONTAL;
+                else if (opts.Sides.Contains("long") || opts.Sides.Contains("double") || opts.Sides.Contains("two"))
+                    targetDuplex = NativeWin32.DMDUP_VERTICAL;
+                else
+                    targetDuplex = NativeWin32.DMDUP_SIMPLEX;
+                dm.dmDuplex = targetDuplex;
+                dm.dmFields |= NativeWin32.DM_DUPLEX;
+
+                short targetCopies = (short)Math.Max(1, Math.Min(999, opts.Copies));
+                dm.dmCopies = targetCopies;
+                dm.dmFields |= NativeWin32.DM_COPIES;
+                dm.dmCollate = opts.Collate ? NativeWin32.DMCOLLATE_TRUE : NativeWin32.DMCOLLATE_FALSE;
+                dm.dmFields |= NativeWin32.DM_COLLATE;
+
+                if (targetPaperKind > 0)
+                {
+                    dm.dmPaperSize = targetPaperKind;
+                    dm.dmFields |= NativeWin32.DM_PAPERSIZE;
+                }
+                if (hasExplicitTray && targetBinKind > 0)
+                {
+                    dm.dmDefaultSource = targetBinKind;
+                    dm.dmFields |= NativeWin32.DM_DEFAULTSOURCE;
+                }
+
+                Marshal.StructureToPtr(dm, pDevMode, false);
+
+                // Merge through driver so proprietary Xerox/PCL/PS private DEVMODE stays synchronized.
+                NativeWin32.DocumentProperties(IntPtr.Zero, hPrinter, opts.Printer, pDevMode, pDevMode, NativeWin32.DM_IN_BUFFER | NativeWin32.DM_OUT_BUFFER);
+
+                // Re-assert key public DEVMODE fields in case a driver's merge reverted duplex/color/orientation.
+                var dmFinal = (NativeWin32.DEVMODEW)Marshal.PtrToStructure(pDevMode, typeof(NativeWin32.DEVMODEW));
+                bool patched = false;
+                if (dmFinal.dmDuplex != targetDuplex) { dmFinal.dmDuplex = targetDuplex; dmFinal.dmFields |= NativeWin32.DM_DUPLEX; patched = true; }
+                if (dmFinal.dmColor != targetColor) { dmFinal.dmColor = targetColor; dmFinal.dmFields |= NativeWin32.DM_COLOR; patched = true; }
+                if (dmFinal.dmOrientation != targetOrient) { dmFinal.dmOrientation = targetOrient; dmFinal.dmFields |= NativeWin32.DM_ORIENTATION; patched = true; }
+                if (patched) Marshal.StructureToPtr(dmFinal, pDevMode, false);
+
+                var pi9 = new NativeWin32.PRINTER_INFO_9 { pDevMode = pDevMode };
+                IntPtr pPi9 = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeWin32.PRINTER_INFO_9)));
+                bool ok9;
+                try
+                {
+                    Marshal.StructureToPtr(pi9, pPi9, false);
+                    ok9 = NativeWin32.SetPrinter(hPrinter, 9, pPi9, 0);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(pPi9);
+                }
+
+                bool ok2 = false;
+                int needed = 0;
+                NativeWin32.GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out needed);
+                if (needed > 0)
+                {
+                    IntPtr pPi2 = Marshal.AllocHGlobal(needed);
+                    try
+                    {
+                        if (NativeWin32.GetPrinter(hPrinter, 2, pPi2, needed, out needed))
+                        {
+                            var pi2 = (NativeWin32.PRINTER_INFO_2)Marshal.PtrToStructure(pPi2, typeof(NativeWin32.PRINTER_INFO_2));
+                            pi2.pDevMode = pDevMode;
+                            pi2.pSecurityDescriptor = IntPtr.Zero;
+                            Marshal.StructureToPtr(pi2, pPi2, false);
+                            ok2 = NativeWin32.SetPrinter(hPrinter, 2, pPi2, 0);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(pPi2);
+                    }
+                }
+
+                Console.WriteLine("{"
+                    + "\"ok\":" + ((ok9 || ok2) ? "true" : "false")
+                    + ",\"per_user\":" + (ok9 ? "true" : "false")
+                    + ",\"global\":" + (ok2 ? "true" : "false")
+                    + ",\"duplex\":" + dmFinal.dmDuplex
+                    + ",\"color\":" + dmFinal.dmColor
+                    + ",\"orientation\":" + dmFinal.dmOrientation
+                    + ",\"copies\":" + dmFinal.dmCopies
+                    + ",\"paper_kind\":" + dmFinal.dmPaperSize
+                    + ",\"bin\":" + dmFinal.dmDefaultSource
+                    + "}");
+                return (ok9 || ok2) ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"DEVMODE_APPLY_EXCEPTION\",\"error\":" + JsonHelper.Esc(ex.Message) + "}");
+                return 1;
+            }
+            finally
+            {
+                if (pDevMode != IntPtr.Zero) Marshal.FreeHGlobal(pDevMode);
+                if (hPrinter != IntPtr.Zero) NativeWin32.ClosePrinter(hPrinter);
+            }
+        }
+
+        private static int RunRestoreDevmode(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.BackupFile) || !File.Exists(opts.BackupFile))
+            {
+                Console.WriteLine("{\"ok\":true,\"restored\":false,\"skipped\":true}");
+                return 0;
+            }
+
+            IntPtr hPrinter;
+            if (!OpenPrinterWithAdminFallback(opts.Printer, out hPrinter))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"PRINTER_UNAVAILABLE\",\"error\":\"OpenPrinter failed during DEVMODE restore.\"}");
+                return 1;
+            }
+
+            IntPtr pDevMode = IntPtr.Zero;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(opts.BackupFile);
+                pDevMode = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, pDevMode, bytes.Length);
+
+                NativeWin32.DocumentProperties(IntPtr.Zero, hPrinter, opts.Printer, pDevMode, pDevMode, NativeWin32.DM_IN_BUFFER | NativeWin32.DM_OUT_BUFFER);
+
+                var pi9 = new NativeWin32.PRINTER_INFO_9 { pDevMode = pDevMode };
+                IntPtr pPi9 = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeWin32.PRINTER_INFO_9)));
+                bool ok9;
+                try
+                {
+                    Marshal.StructureToPtr(pi9, pPi9, false);
+                    ok9 = NativeWin32.SetPrinter(hPrinter, 9, pPi9, 0);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(pPi9);
+                }
+
+                bool ok2 = false;
+                int needed = 0;
+                NativeWin32.GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out needed);
+                if (needed > 0)
+                {
+                    IntPtr pPi2 = Marshal.AllocHGlobal(needed);
+                    try
+                    {
+                        if (NativeWin32.GetPrinter(hPrinter, 2, pPi2, needed, out needed))
+                        {
+                            var pi2 = (NativeWin32.PRINTER_INFO_2)Marshal.PtrToStructure(pPi2, typeof(NativeWin32.PRINTER_INFO_2));
+                            pi2.pDevMode = pDevMode;
+                            pi2.pSecurityDescriptor = IntPtr.Zero;
+                            Marshal.StructureToPtr(pi2, pPi2, false);
+                            ok2 = NativeWin32.SetPrinter(hPrinter, 2, pPi2, 0);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(pPi2);
+                    }
+                }
+
+                Console.WriteLine("{\"ok\":true,\"restored\":true,\"per_user\":" + (ok9 ? "true" : "false") + ",\"global\":" + (ok2 ? "true" : "false") + "}");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"DEVMODE_RESTORE_EXCEPTION\",\"error\":" + JsonHelper.Esc(ex.Message) + "}");
+                return 1;
+            }
+            finally
+            {
+                try { if (File.Exists(opts.BackupFile)) File.Delete(opts.BackupFile); } catch { }
+                if (pDevMode != IntPtr.Zero) Marshal.FreeHGlobal(pDevMode);
+                if (hPrinter != IntPtr.Zero) NativeWin32.ClosePrinter(hPrinter);
             }
         }
 

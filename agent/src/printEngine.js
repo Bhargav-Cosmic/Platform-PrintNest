@@ -759,9 +759,60 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     });
   });
 
-  const applyDriverConfig = async () => {
+  const applyDriverConfig = async (effectiveOrientation = mapping.summary.orientation) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName) return null;
     const escaped = printerName.replace(/'/g, "''");
+    const devmodeHelperExe = (!printerCapabilities?.is_virtual && !options.outputFile)
+      ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
+      : null;
+    if (devmodeHelperExe) {
+      const offlineRes = await runPsConfig([
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        `$p = '${escaped}'`,
+        '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
+        '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
+        'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
+        '@{ blockedOffline = $false } | ConvertTo-Json -Compress'
+      ].join('; ')).catch(() => ({ stdout: '' }));
+      try {
+        const offlineParsed = offlineRes.stdout ? JSON.parse(offlineRes.stdout) : null;
+        if (offlineParsed?.blockedOffline) return { blockedOffline: true };
+      } catch {}
+
+      const rawTray = String(mapping.summary.tray || '').trim();
+      const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
+      const backupBinPath = path.join(options.tempDirectory || os.tmpdir(), `pn_devmode_${randomUUID()}.bin`);
+      const applyArgs = [
+        '--apply-devmode',
+        '--printer', printerName,
+        '--sides', mapping.summary.sides,
+        '--color', mapping.summary.color,
+        '--orientation', effectiveOrientation,
+        '--paper', String(mapping.summary.paperSize || 'A4').trim(),
+        '--copies', String(mapping.summary.copies || 1),
+        '--collate', printConfig.collate === false ? 'false' : 'true',
+        '--backup-file', backupBinPath
+      ];
+      if (!isAutoTray && rawTray) {
+        applyArgs.push('--tray', rawTray);
+      }
+      try {
+        const dmRes = await runPrinterHelperJson(devmodeHelperExe, applyArgs, 8000);
+        if (dmRes?.ok) {
+          return {
+            devmodeHelperExe,
+            devmodeBackupFile: backupBinPath,
+            blockedOffline: false
+          };
+        }
+      } catch (dmErr) {
+        if (fs.existsSync(backupBinPath)) {
+          try { fs.unlinkSync(backupBinPath); } catch {}
+        }
+        mapping.warnings.push(`Win32 DEVMODE helper fallback: ${dmErr.message}`);
+      }
+    }
+
     const targetDuplex = mapping.summary.sides === 'double_short'
       ? 'TwoSidedShortEdge'
       : (['double', 'double_long'].includes(mapping.summary.sides) ? 'TwoSidedLongEdge' : 'OneSided');
@@ -806,6 +857,18 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
 
   const restoreDriverConfig = async (saved) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
+    if (saved.devmodeHelperExe && saved.devmodeBackupFile) {
+      await runPrinterHelperJson(saved.devmodeHelperExe, [
+        '--restore-devmode',
+        '--printer', printerName,
+        '--backup-file', saved.devmodeBackupFile
+      ], 8000).catch(() => {
+        if (fs.existsSync(saved.devmodeBackupFile)) {
+          try { fs.unlinkSync(saved.devmodeBackupFile); } catch {}
+        }
+      });
+      return;
+    }
     const escaped = printerName.replace(/'/g, "''");
     const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
     if (saved.origDuplex && /^(OneSided|TwoSidedLongEdge|TwoSidedShortEdge)$/.test(saved.origDuplex)) {
@@ -832,6 +895,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let timer = null;
     let savedDriverConfig = null;
     let sumatraRotatedPath = null;
+    let effectiveFilePath = filePath;
     const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
@@ -846,6 +910,47 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     };
 
     (async () => {
+      const targetBinary = nativePrinterExe || resolvedExecutable;
+      let spawnArgs = args;
+      let effectiveDriverOrientation = mapping.summary.orientation;
+      if (
+        !nativePrinterExe &&
+        spawnProcess === spawn &&
+        process.platform === 'win32' &&
+        !printerCapabilities?.is_virtual &&
+        !options.outputFile
+      ) {
+        if (mapping.summary.orientation === 'landscape') {
+          try {
+            const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
+            const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
+            if (rotated) {
+              sumatraRotatedPath = rotCandidate;
+              effectiveFilePath = rotCandidate;
+              effectiveDriverOrientation = 'portrait';
+              spawnArgs = args.map((arg, idx) => {
+                if (idx === args.length - 1 && arg === filePath) return rotCandidate;
+                if (idx > 0 && args[idx - 1] === '-print-settings') {
+                  return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
+                }
+                return arg;
+              });
+            }
+          } catch (_) {
+            // Fall back to original filePath + driver landscape if rotation fails
+          }
+        }
+        // Prevent embedded PDF viewer flags from overriding our explicit duplex/color/scaling DEVMODE.
+        spawnArgs = spawnArgs.map((arg, idx) => {
+          if (idx > 0 && spawnArgs[idx - 1] === '-print-settings') {
+            const tokens = arg.split(',').filter(Boolean);
+            if (!tokens.includes('ignore-pdf-print-settings')) tokens.push('ignore-pdf-print-settings');
+            return tokens.join(',');
+          }
+          return arg;
+        });
+      }
+
       if (nativePrinterExe) {
         // Native per-job DEVMODE engine patches private job handle directly without mutating global defaults.
         const existingRes = await runPsConfig([
@@ -859,7 +964,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         ].join('; ')).catch(() => ({ stdout: '' }));
         try { savedDriverConfig = existingRes.stdout ? JSON.parse(existingRes.stdout) : null; } catch {}
       } else {
-        savedDriverConfig = await applyDriverConfig().catch(() => null);
+        savedDriverConfig = await applyDriverConfig(effectiveDriverOrientation).catch(() => null);
       }
       if (settled) return;
       if (savedDriverConfig?.blockedOffline) {
@@ -868,34 +973,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
           { code: 'PRINTER_WORK_OFFLINE', submitted: false }
         ));
         return;
-      }
-
-      const targetBinary = nativePrinterExe || resolvedExecutable;
-      let spawnArgs = args;
-      if (
-        !nativePrinterExe &&
-        spawnProcess === spawn &&
-        process.platform === 'win32' &&
-        !printerCapabilities?.is_virtual &&
-        !options.outputFile &&
-        mapping.summary.orientation === 'landscape'
-      ) {
-        try {
-          const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
-          const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
-          if (rotated) {
-            sumatraRotatedPath = rotCandidate;
-            spawnArgs = args.map((arg, idx) => {
-              if (idx === args.length - 1 && arg === filePath) return rotCandidate;
-              if (idx > 0 && args[idx - 1] === '-print-settings') {
-                return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
-              }
-              return arg;
-            });
-          }
-        } catch (_) {
-          // Fall back to original filePath + driver landscape if rotation fails
-        }
       }
       try { child = spawnProcess(targetBinary, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
@@ -944,7 +1021,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             } else if (process.platform !== 'win32' || spawnProcess !== spawn) {
               spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
             } else {
-              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(filePath), {
+              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(effectiveFilePath), {
                 timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
                 onProgress: options.onProgress
               });
