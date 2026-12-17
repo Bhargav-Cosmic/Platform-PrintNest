@@ -51,8 +51,8 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
   return (
     <>
       {/* Desktop & Mobile Top Header */}
-      <header className="sticky top-0 z-40 bg-white/90 pt-4 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
+        <div className="max-w-6xl mx-auto px-4 py-2.5 sm:py-0 min-h-[68px] sm:h-16 flex items-center justify-between gap-3">
           {/* Brand & Shop Branding */}
           <div className="flex items-center gap-3 min-w-0">
             <Link to={`/shop/${slug}`} className="flex items-center gap-2.5 group min-w-0">
@@ -63,13 +63,13 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
                   className="w-9 h-9 rounded-xl object-contain border border-slate-200 bg-white p-0.5 shrink-0" 
                 />
               ) : (
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-[1.03] transition-transform">
-                  <Printer className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl overflow-hidden bg-white border border-slate-200 shadow-sm shrink-0 group-hover:scale-[1.03] transition-transform">
+                  <img src="/printme-logo.jpg" alt="PrintMe" className="w-full h-full object-cover" />
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-lg font-black tracking-tight text-slate-900 leading-none">
-                  Print<span className="text-blue-600">Nest</span>
+                <div className="text-lg font-black tracking-tight text-[#0B2252] leading-none">
+                  Print<span className="text-[#0070F3]">Me</span>
                 </div>
                 <div className="text-[11px] font-bold text-slate-500 truncate max-w-[140px] sm:max-w-[200px] mt-0.5">
                   {shopName}

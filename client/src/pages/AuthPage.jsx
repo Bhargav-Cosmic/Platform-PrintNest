@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 
 import { useCustomerAuth } from '../context/CustomerAuthContext';
+import PrintMeLogo from '../components/PrintMeLogo';
 
 export default function AuthPage({ mode: initialMode = 'login' }) {
   const location = useLocation();
@@ -131,13 +132,8 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 sm:px-6 lg:px-8 text-slate-900 selection:bg-blue-600 selection:text-white">
       {/* Brand Header */}
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center px-4">
-        <Link to="/" className="inline-flex items-center gap-2.5 mb-3 group">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform">
-            <Printer className="w-5 h-5" />
-          </div>
-          <span className="text-2xl font-black text-slate-900 tracking-tight">
-            Print<span className="text-blue-600">Nest</span>
-          </span>
+        <Link to="/" className="inline-flex items-center mb-3 group">
+          <PrintMeLogo size="lg" />
         </Link>
         <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
           {role === 'merchant'
@@ -341,7 +337,7 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
                   <span>
                     {role === 'merchant'
                       ? (isRegister ? 'Start 3-Day Free Trial' : 'Sign In to Dashboard')
-                      : (isRegister ? 'Create Customer Account' : 'Sign In to PrintNest')}
+                      : (isRegister ? 'Create Customer Account' : 'Sign In to PrintMe')}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </>
@@ -379,7 +375,7 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
 
         <div className="mt-5 text-center">
           <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-700 transition">
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to PrintNest Home
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to PrintMe Home
           </Link>
         </div>
       </div>

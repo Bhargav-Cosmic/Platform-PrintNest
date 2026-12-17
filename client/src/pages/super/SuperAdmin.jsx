@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 
 import SuperAdminSubscriptionsTab from '../../components/SuperAdminSubscriptionsTab';
+import PrintMeLogo from '../../components/PrintMeLogo';
 
 export default function SuperAdmin() {
   const navigate = useNavigate();
@@ -263,16 +264,8 @@ export default function SuperAdmin() {
     <div className="min-h-screen bg-[#f8f9fb] overflow-x-hidden">
       {/* ─── Top Nav Bar ─── */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
-        <div className="max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
-              <ShieldCheck className="w-5 h-5 text-white" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">PrintNest</h1>
-              <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight -mt-0.5 truncate">Super Admin Console</p>
-            </div>
-          </div>
+        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 sm:py-0 min-h-[68px] sm:h-16 flex items-center justify-between gap-2">
+          <PrintMeLogo size="sm" subtitle="Super Admin Console" />
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button onClick={() => setShowCreateShopModal(true)} disabled={data?.subscription_schema_ready === false} title={data?.subscription_schema_ready === false ? 'Apply subscription database migrations before creating shops.' : undefined} className="h-9 px-3 sm:px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow-sm disabled:cursor-not-allowed disabled:opacity-50">

@@ -139,7 +139,7 @@ export default function CustomerHome() {
             We couldn&apos;t find a print shop matching <span className="font-mono font-bold text-slate-700">{slug}</span>.
           </p>
           <Link to="/" className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-            Back to PrintNest Home
+            Back to PrintMe Home
           </Link>
         </div>
       </div>
@@ -580,7 +580,7 @@ export default function CustomerHome() {
             </span>
           </div>
           <p className="text-[11px] text-slate-400">
-            Powered by PrintNest · Encrypted Counter Print Dispatch
+            Powered by PrintMe · Encrypted Counter Print Dispatch
           </p>
         </footer>
       </main>

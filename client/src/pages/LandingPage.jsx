@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import PrintMeLogo from '../components/PrintMeLogo';
 import {
   Printer, ArrowRight, CheckCircle2, Upload, FileText,
   CreditCard, Clock, ShieldCheck, Sparkles, Phone, Mail,
@@ -101,20 +102,10 @@ export default function LandingPage() {
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-blue-600 selection:text-white antialiased">
       {/* ─── 1. TOP NAVBAR ────────────────────────────────────────────── */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-18 sm:h-20 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 sm:py-0 min-h-[72px] sm:h-20 flex items-center justify-between gap-3">
           {/* Brand Logo */}
-          <Link to="/" className="flex items-center gap-2.5 sm:gap-3 group">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/25 group-hover:scale-105 transition-all">
-              <Printer className="w-5 h-5 sm:w-6 sm:h-6" />
-            </div>
-            <div>
-              <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block leading-tight">
-                Print<span className="text-blue-600">Nest</span>
-              </span>
-              <span className="block text-[9.5px] sm:text-[10px] font-bold tracking-widest uppercase text-slate-500">
-                Cloud Printing SaaS
-              </span>
-            </div>
+          <Link to="/" className="flex items-center group">
+            <PrintMeLogo subtitle="Cloud Printing SaaS" />
           </Link>
 
           {/* Desktop Nav Links */}
@@ -334,7 +325,7 @@ export default function LandingPage() {
               5 Simple Steps
             </span>
             <h2 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              How PrintNest Works
+              How PrintMe Works
             </h2>
             <p className="text-xs sm:text-sm text-slate-600">
               Self-service customer ordering with automatic local Windows printer dispatch.
@@ -388,7 +379,7 @@ export default function LandingPage() {
               Supported Printers &amp; Copiers
             </h2>
             <p className="text-xs sm:text-sm text-slate-600">
-              PrintNest integrates directly with 100% of Windows System.Printing spoolers, copiers, and laser engines.
+              PrintMe integrates directly with 100% of Windows System.Printing spoolers, copiers, and laser engines.
             </p>
           </div>
 
@@ -617,15 +608,11 @@ export default function LandingPage() {
       {/* ─── 9. FOOTER ────────────────────────────────────────────────── */}
       <footer className="bg-slate-950 text-white py-10 sm:py-14 border-t border-slate-800">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white">
-              <Printer className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-lg font-black text-white">PrintNest</span>
-              <p className="text-[11px] text-slate-400">High-Concurrency Cloud Printing SaaS for Xerox &amp; Laser Print Shops</p>
-            </div>
-          </div>
+          <PrintMeLogo
+            dark
+            size="sm"
+            subtitle="High-Concurrency Cloud Printing SaaS for Xerox & Laser Print Shops"
+          />
 
           <div className="flex flex-wrap items-center justify-center gap-5 text-xs text-slate-400 font-bold">
             <Link to="/faqs" className="hover:text-white transition">FAQs</Link>
@@ -636,7 +623,7 @@ export default function LandingPage() {
           </div>
 
           <div className="text-xs text-slate-500 font-medium text-center md:text-right">
-            &copy; {new Date().getFullYear()} PrintNest SaaS. All rights reserved.
+            &copy; {new Date().getFullYear()} PrintMe SaaS. All rights reserved.
           </div>
         </div>
       </footer>

@@ -7,6 +7,7 @@ import DiagnosticsAndConsole from '../../components/DiagnosticsAndConsole';
 import ShopPaymentsSettings from '../../components/ShopPaymentsSettings';
 import ShopPricingEditor from '../../components/ShopPricingEditor';
 import ShopCouponsManager from '../../components/ShopCouponsManager';
+import PrintMeLogo from '../../components/PrintMeLogo';
 import { 
   Printer, LayoutDashboard, ListOrdered, Settings, QrCode, Award, 
   Cpu, CheckCircle2, AlertTriangle, RefreshCw, IndianRupee,
@@ -948,20 +949,7 @@ export default function AdminDashboard() {
       <aside className="hidden md:flex md:w-64 bg-white border-r border-slate-200/90 flex-col shrink-0 shadow-sm sticky top-0 h-screen overflow-y-auto">
         {/* Brand Header */}
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-              <Printer className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-black text-slate-900">PrintNest</span>
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">Shop</span>
-              </div>
-              <p className="text-xs font-bold text-slate-600 truncate max-w-[130px]" title={shopInfo.name}>
-                {shopInfo.name}
-              </p>
-            </div>
-          </div>
+          <PrintMeLogo size="sm" badge="Shop" subtitle={shopInfo.name} />
         </div>
 
         {/* Navigation Sections */}
@@ -1216,15 +1204,7 @@ export default function AdminDashboard() {
           />
           <div className="relative w-72 max-w-[85vw] bg-white h-full shadow-2xl flex flex-col z-10 animate-in slide-in-from-left duration-200">
             <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs">
-                  <Printer className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-black text-slate-900">PrintNest</div>
-                  <div className="text-[11px] font-bold text-slate-500 truncate max-w-[140px]">{shopInfo.name}</div>
-                </div>
-              </div>
+              <PrintMeLogo size="sm" subtitle={shopInfo.name} />
               <button
                 onClick={() => setMobileSidebarOpen(false)}
                 className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition"
@@ -3224,7 +3204,7 @@ export default function AdminDashboard() {
                   Choose Your Shop Subscription
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Compare plan limits and pay securely through PrintNest&apos;s platform checkout.
+                  Compare plan limits and pay securely through PrintMe&apos;s platform checkout.
                 </p>
               </div>
 
@@ -3298,7 +3278,7 @@ export default function AdminDashboard() {
                         'Unlimited print jobs & pages',
                         'Everything in Growth (₹299)',
                         'Team accounts & 0% commission',
-                        'All PrintNest features unlocked'
+                        'All PrintMe features unlocked'
                       ]
                     : plan.name === 'Growth'
                       ? [

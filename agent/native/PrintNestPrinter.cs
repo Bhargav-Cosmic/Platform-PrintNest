@@ -866,6 +866,11 @@ namespace PrintNestNative
                 }
                 ps.SetHdevmode(hDevMode);
                 ps.DefaultPageSettings.SetHdevmode(hDevMode);
+                if (ps.CanDuplex)
+                {
+                    ps.Duplex = targetDuplex == NativeWin32.DMDUP_HORIZONTAL ? Duplex.Horizontal
+                              : (targetDuplex == NativeWin32.DMDUP_VERTICAL ? Duplex.Vertical : Duplex.Simplex);
+                }
             }
             catch (InvalidOperationException)
             {
