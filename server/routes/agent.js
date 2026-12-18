@@ -142,7 +142,8 @@ router.get('/update-manifest', (req, res) => {
 router.get('/download', (req, res) => {
   const targetPath = resolveInstallerPath();
   if (targetPath) {
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
     return res.download(targetPath, path.basename(targetPath), (err) => {
       if (err && !res.headersSent) {
         console.error('[Agent Download Error]', err);

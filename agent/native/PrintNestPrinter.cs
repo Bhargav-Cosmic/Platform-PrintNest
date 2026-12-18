@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Printing;
+using System.Printing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -1032,6 +1033,32 @@ namespace PrintNestNative
             IntPtr pDevMode = IntPtr.Zero;
             try
             {
+                // Fast Win32 WorkOffline / Offline check (< 2ms, replaces slow PowerShell CIM call)
+                int statusNeeded = 0;
+                NativeWin32.GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out statusNeeded);
+                if (statusNeeded > 0)
+                {
+                    IntPtr pStatusInfo = Marshal.AllocHGlobal(statusNeeded);
+                    try
+                    {
+                        if (NativeWin32.GetPrinter(hPrinter, 2, pStatusInfo, statusNeeded, out statusNeeded))
+                        {
+                            var piStatus = (NativeWin32.PRINTER_INFO_2)Marshal.PtrToStructure(pStatusInfo, typeof(NativeWin32.PRINTER_INFO_2));
+                            bool isOfflineStatus = (piStatus.Status & 0x00000080u) != 0;
+                            bool isWorkOffline = (piStatus.Attributes & 0x00000400u) != 0;
+                            if (isOfflineStatus || isWorkOffline)
+                            {
+                                Console.Error.WriteLine("{\"ok\":false,\"code\":\"PRINTER_WORK_OFFLINE\",\"blocked_offline\":true,\"error\":" + JsonHelper.Esc("Printer is set to Use Printer Offline or offline in Windows.") + "}");
+                                return 4;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(pStatusInfo);
+                    }
+                }
+
                 int devModeSize = NativeWin32.DocumentProperties(IntPtr.Zero, hPrinter, opts.Printer, IntPtr.Zero, IntPtr.Zero, 0);
                 if (devModeSize <= 0)
                 {
@@ -1155,6 +1182,36 @@ namespace PrintNestNative
                     + ",\"paper_kind\":" + dmFinal.dmPaperSize
                     + ",\"bin\":" + dmFinal.dmDefaultSource
                     + "}");
+
+                // Fast in-process PrintTicket sync for v4 / IPP Class / Xerox GPD drivers (~20ms)
+                try
+                {
+                    using (var psServer = new LocalPrintServer())
+                    using (var pq = psServer.GetPrintQueue(opts.Printer))
+                    {
+                        if (!string.IsNullOrWhiteSpace(opts.BackupFile) && pq.UserPrintTicket != null)
+                        {
+                            try { File.WriteAllBytes(opts.BackupFile + ".ticket.xml", pq.UserPrintTicket.GetXmlStream().ToArray()); } catch { }
+                        }
+                        var ticket = pq.UserPrintTicket ?? new PrintTicket();
+                        ticket.Duplexing = targetDuplex == NativeWin32.DMDUP_HORIZONTAL
+                            ? System.Printing.Duplexing.TwoSidedShortEdge
+                            : (targetDuplex == NativeWin32.DMDUP_VERTICAL ? System.Printing.Duplexing.TwoSidedLongEdge : System.Printing.Duplexing.OneSided);
+                        ticket.OutputColor = targetColor == NativeWin32.DMCOLOR_COLOR
+                            ? OutputColor.Color
+                            : OutputColor.Monochrome;
+                        ticket.PageOrientation = targetOrient == NativeWin32.DMORIENT_LANDSCAPE
+                            ? PageOrientation.Landscape
+                            : PageOrientation.Portrait;
+                        pq.UserPrintTicket = ticket;
+                        pq.Commit();
+                    }
+                }
+                catch
+                {
+                    // Non-fatal: Win32 DEVMODE Level 9/2 + SumatraPDF settings already cover v3/locked queues
+                }
+
                 return (ok9 || ok2) ? 0 : 1;
             }
             catch (Exception ex)
@@ -1230,6 +1287,22 @@ namespace PrintNestNative
                 }
 
                 Console.WriteLine("{\"ok\":true,\"restored\":true,\"per_user\":" + (ok9 ? "true" : "false") + ",\"global\":" + (ok2 ? "true" : "false") + "}");
+                string ticketBackupPath = opts.BackupFile + ".ticket.xml";
+                if (File.Exists(ticketBackupPath))
+                {
+                    try
+                    {
+                        using (var ms = new MemoryStream(File.ReadAllBytes(ticketBackupPath)))
+                        using (var psServer = new LocalPrintServer())
+                        using (var pq = psServer.GetPrintQueue(opts.Printer))
+                        {
+                            pq.UserPrintTicket = new PrintTicket(ms);
+                            pq.Commit();
+                        }
+                    }
+                    catch { }
+                    finally { try { File.Delete(ticketBackupPath); } catch { } }
+                }
                 return 0;
             }
             catch (Exception ex)

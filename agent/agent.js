@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.22';
+  : '1.3.23';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -663,7 +663,7 @@ let discoveryInFlight = null;
 
 async function refreshPrinterInventory(force = false) {
   const now = Date.now();
-  if (!force && cachedPrinters.length > 0 && (now - lastDiscoveryAt) < 10_000) {
+  if (!force && cachedPrinters.length > 0 && (now - lastDiscoveryAt) < 35_000) {
     return cachedPrinters;
   }
   if (discoveryInFlight) return discoveryInFlight;

@@ -332,9 +332,7 @@ try {
   # Persist completed state BEFORE launching restarted agent so the new process immediately boots as up_to_date.
   Save-UpdateState 'completed' $null
 
-  $wscript = Join-Path $env:WINDIR 'System32\\wscript.exe'
-  $launcher = Join-Path $AgentHome 'LaunchPrintNest.vbs'
-  Start-Process -FilePath $wscript -ArgumentList @("\`"$launcher\`"", 'background') -WindowStyle Hidden
+  Start-Process -FilePath $runtime -ArgumentList @("\`"$entry\`"", '--daemon') -WorkingDirectory $AgentHome -WindowStyle Hidden | Out-Null
 
   $deadline = (Get-Date).AddSeconds(30)
   $healthy = $false
@@ -587,11 +585,14 @@ export class AgentUpdater {
       this.appendLog(`Prepared verified staged installer ${stagedExe}; launching silent upgrade runner.`);
 
       if (spawnRunner && process.platform === 'win32') {
-        const vbsPath = path.join(this.agentHome, 'updates', 'apply-update.vbs');
-        const psCmd = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${scriptPath}""`;
-        fs.writeFileSync(vbsPath, `CreateObject("WScript.Shell").Run "${psCmd}", 0, False\r\n`, 'utf8');
-        const wscriptExe = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'wscript.exe');
-        const child = spawn(wscriptExe, [vbsPath], {
+        const powershellExe = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const child = spawn(powershellExe, [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy', 'Bypass',
+          '-WindowStyle', 'Hidden',
+          '-File', scriptPath
+        ], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true
