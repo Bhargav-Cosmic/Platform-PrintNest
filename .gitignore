@@ -14,6 +14,9 @@ server/.port
 agent/cache/*
 agent/build/
 agent/release/
+agent/native/obj/
+agent/bin/*.pdb
+uploads/
 agent/config.local.json
 agent-token.dpapi
 agent/installer/.update-signing-key.pem
