@@ -476,7 +476,7 @@ function runPrinterHelperJson(helperPath, args, timeoutMs = 5000) {
   });
 }
 
-async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 120000, onProgress = null } = {}) {
+async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 5000, onProgress = null } = {}) {
   const deadline = Date.now() + timeoutMs;
   const findDeadline = Date.now() + Math.min(timeoutMs, 1500);
   let jobId = null;
@@ -506,7 +506,7 @@ async function observeExactSpoolerJob(helperPath, printerName, documentName, { t
   return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: observed };
 }
 
-async function observeSpoolerJobId(helperPath, printerName, jobId, { timeoutMs = 120000, onProgress = null } = {}) {
+async function observeSpoolerJobId(helperPath, printerName, jobId, { timeoutMs = 5000, onProgress = null } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastState = null;
   while (Date.now() < deadline) {
@@ -1007,7 +1007,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
                 spool = { status: 'ready', spoolerCompletion: 'confirmed', error: null, jobId: null };
                 for (const jobId of spoolJobIds) {
                   const observed = await observeSpoolerJobId(nativePrinterExe, printerName, jobId, {
-                    timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
+                    timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 5000,
                     onProgress: options.onProgress
                   });
                   spool = observed;
@@ -1018,7 +1018,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
               spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
             } else {
               spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(effectiveFilePath), {
-                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 120000,
+                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 5000,
                 onProgress: options.onProgress
               });
             }
