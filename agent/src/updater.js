@@ -286,13 +286,17 @@ function Restore-Rollback($reason) {
   exit 1
 }
 
-Write-UpdateLog ("Starting silent update $PrevVersion -> $TargetVersion")
-Start-Sleep -Seconds 2
-Stop-Process -Name 'PrintNestRuntime' -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
+  Write-UpdateLog ("Starting silent update $PrevVersion -> $TargetVersion")
+  $ErrorActionPreference = 'Continue'
+  Start-Sleep -Seconds 2
+  foreach ($procName in @('PrintNestRuntime', 'PrintNestPrinter', 'SumatraPDF')) {
+    Stop-Process -Name $procName -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Seconds 1
+  $ErrorActionPreference = 'Stop'
 
 try {
-  $installerArgs = ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $AgentHome + '"')
+  $installerArgs = ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR="' + $AgentHome + '"')
   $proc = Start-Process -FilePath $InstallerPath -ArgumentList $installerArgs -Wait -PassThru
   if ($proc.ExitCode -ne 0) {
     Restore-Rollback ("Installer exited with code " + $proc.ExitCode)
@@ -310,17 +314,29 @@ try {
   }
 
   $env:PRINTNEST_AGENT_HOME = $AgentHome
-  & $runtime $entry '--migrate-config' $sumatraExe *> $null
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & $runtime $entry '--migrate-config' $sumatraExe 2>&1 | Out-Null
+  $migrateCode = $LASTEXITCODE
   $selfTest = (& $runtime $entry '--self-test' 2>&1 | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or $selfTest -notmatch 'startup check passed') {
+  $selfTestCode = $LASTEXITCODE
+  $ErrorActionPreference = $prevPref
+
+  if ($migrateCode -ne 0) {
+    Write-UpdateLog ("Warning: migrate-config returned exit code $migrateCode")
+  }
+  if ($selfTestCode -ne 0 -or $selfTest -notmatch 'startup check passed') {
     Restore-Rollback ("Self-test failed after upgrade: " + $selfTest)
   }
+
+  # Persist completed state BEFORE launching restarted agent so the new process immediately boots as up_to_date.
+  Save-UpdateState 'completed' $null
 
   $wscript = Join-Path $env:WINDIR 'System32\\wscript.exe'
   $launcher = Join-Path $AgentHome 'LaunchPrintNest.vbs'
   Start-Process -FilePath $wscript -ArgumentList @("\`"$launcher\`"", 'background') -WindowStyle Hidden
 
-  $deadline = (Get-Date).AddSeconds(20)
+  $deadline = (Get-Date).AddSeconds(30)
   $healthy = $false
   $cfgPath = Join-Path $AgentHome 'config.json'
   while ((Get-Date) -lt $deadline) {
@@ -338,7 +354,6 @@ try {
     Restore-Rollback ("Updated agent v$TargetVersion failed startup health check.")
   }
 
-  Save-UpdateState 'completed' $null
   try { if (Test-Path -LiteralPath $InstallerPath) { Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue } } catch {}
   Write-UpdateLog ("Update to v$TargetVersion completed and verified successfully.")
   exit 0
@@ -398,16 +413,20 @@ export class AgentUpdater {
         const alreadyUpdated = Boolean(
           targetVer && compareSemver(this.currentVersion, targetVer) >= 0
         ) || (persisted.installed_version && compareSemver(this.currentVersion, persisted.installed_version) > 0);
-        if (alreadyUpdated) {
-          return {
+        if (alreadyUpdated || (persisted.installed_version === this.currentVersion && persisted.status === 'installing')) {
+          const normalized = {
             ...base,
             ...persisted,
             installed_version: this.currentVersion,
-            latest_version: targetVer || this.currentVersion,
+            latest_version: targetVer && compareSemver(targetVer, this.currentVersion) > 0 ? targetVer : this.currentVersion,
             status: 'up_to_date',
             progress: 100,
             error: null
           };
+          try {
+            fs.writeFileSync(this.statePath, JSON.stringify(normalized, null, 2), 'utf8');
+          } catch (_) {}
+          return normalized;
         }
         return {
           ...base,
@@ -475,27 +494,35 @@ export class AgentUpdater {
       });
     } catch (err) {
       this.appendLog(`Update check failed: ${err.message}`);
+      const hasKnownUpdate = Boolean(this.latestManifest && compareSemver(this.latestManifest.version, this.currentVersion) > 0);
       return this.saveState({
         last_checked_at: new Date().toISOString(),
-        status: 'failed',
-        error: err.message
+        status: hasKnownUpdate ? 'update_available' : 'up_to_date',
+        check_error: err.message
       });
     }
   }
 
-  async downloadAndApplyUpdate({ customFetch = fetch, downloadFn = downloadUpdateInstaller, spawnRunner = true } = {}) {
+  async downloadAndApplyUpdate({ customFetch = fetch, downloadFn = downloadUpdateInstaller, spawnRunner = true, force = false } = {}) {
     if (this.updating) return this.state;
     this.updating = true;
     try {
       const checked = await this.checkForUpdates({ customFetch });
-      if (checked.status === 'failed' || !this.latestManifest) {
+      if (!this.latestManifest) {
         return checked;
       }
       if (compareSemver(this.latestManifest.version, this.currentVersion) <= 0) {
-        return this.saveState({ status: 'up_to_date', progress: 100, error: null });
+        return this.saveState({ status: 'up_to_date', installed_version: this.currentVersion, latest_version: this.latestManifest.version, progress: 100, error: null });
       }
 
       const manifest = this.latestManifest;
+      if (!force && this.state.last_attempt_version === manifest.version && this.state.last_attempt_at) {
+        const elapsedMs = Date.now() - Date.parse(this.state.last_attempt_at);
+        if (Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs < (30 * 60 * 1000)) {
+          this.appendLog(`Skipping duplicate auto-update attempt for v${manifest.version} during cooldown window.`);
+          return this.state;
+        }
+      }
       const stagingDir = path.join(this.agentHome, 'updates', 'staging');
       cleanupOldUpdateArtifacts(this.agentHome, { keepBackupCount: 1 });
       const requiredBytes = Math.max(
@@ -546,7 +573,11 @@ export class AgentUpdater {
 
       this.saveState({
         status: 'installing',
+        target_version: manifest.version,
+        last_attempt_version: manifest.version,
+        last_attempt_at: new Date().toISOString(),
         progress: 100,
+        error: null,
         history: [...(this.state.history || []).slice(-9), {
           from: this.currentVersion,
           to: manifest.version,

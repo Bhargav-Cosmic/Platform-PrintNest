@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.21';
+  : '1.3.22';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -905,6 +905,9 @@ console.log(`📄 SumatraPDF     : ${sumatraHealth.status} (${sumatraHealth.exec
 console.log(`⚙️  Control Mode   : Merchant Admin Portal Only (No local port open)`);
 console.log('========================================================');
 
+const autoAttemptedUpdateVersions = new Set();
+let printerInventoryTimer = null;
+
 function setupSocket() {
   if (socket) {
     try {
@@ -969,22 +972,36 @@ function setupSocket() {
     emitAgentLog('SUCCESS', `Authenticated for shop "${shopName}" (${selectedPrinterNames.length} active printer(s)).`, { source: 'socket' });
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
-    heartbeatTimer = setInterval(async () => {
-      await refreshPrinterInventory(true);
-      socket.emit('agent:heartbeat', {
-        version: config.version,
-        printers: cachedPrinters,
-        capabilities: await queryAgentCapabilities(),
-        sumatra_health: sumatraHealth,
-        update_status: updater.state,
-        current_job: currentExecutingJob
-      });
+    heartbeatTimer = setInterval(() => {
+      if (!socket?.connected) return;
+      void queryAgentCapabilities().then((capabilities) => {
+        if (!socket?.connected) return;
+        socket.emit('agent:heartbeat', {
+          version: config.version,
+          printers: cachedPrinters,
+          capabilities,
+          sumatra_health: sumatraHealth,
+          update_status: updater.state,
+          current_job: currentExecutingJob
+        });
+      }).catch(() => {});
       void drainJobQueue();
-    }, 30_000);
+    }, 15_000);
+
+    if (printerInventoryTimer) clearInterval(printerInventoryTimer);
+    printerInventoryTimer = setInterval(async () => {
+      await refreshPrinterInventory(true).catch(() => {});
+    }, 45_000);
 
     const runAutoUpdateCheck = async () => {
       const checked = await updater.checkForUpdates();
-      if (checked?.status === 'update_available' && config.autoUpdate !== false) {
+      if (
+        checked?.status === 'update_available' &&
+        checked?.latest_version &&
+        config.autoUpdate !== false &&
+        !autoAttemptedUpdateVersions.has(checked.latest_version)
+      ) {
+        autoAttemptedUpdateVersions.add(checked.latest_version);
         emitAgentLog('INFO', `New PrintNest Agent v${checked.latest_version} available; starting automatic in-app update...`, { source: 'updater' });
         await updater.downloadAndApplyUpdate();
       }
@@ -995,7 +1012,7 @@ function setupSocket() {
       void runAutoUpdateCheck();
     }, 15 * 60 * 1000);
 
-    // Detect Windows sleep/hibernation wake-up (clock jump > 25s on a 10s interval)
+    // Detect Windows sleep/hibernation wake-up cleanly without disconnecting healthy live sockets
     if (globalThis.__printnestWakeWatchdog) {
       clearInterval(globalThis.__printnestWakeWatchdog);
     }
@@ -1005,14 +1022,16 @@ function setupSocket() {
       const elapsed = now - lastWakeTick;
       lastWakeTick = now;
       if (elapsed > 25_000 && shopToken) {
-        emitAgentLog('INFO', `System wake-up detected (${Math.round(elapsed / 1000)}s pause); refreshing printers and reconnecting...`, { source: 'power' });
         await refreshPrinterInventory(true).catch(() => {});
-        try {
-          if (socket) {
-            socket.disconnect();
-            socket.connect();
-          }
-        } catch (_) {}
+        if (!socket?.connected || elapsed > 60_000) {
+          emitAgentLog('INFO', `System wake-up detected (${Math.round(elapsed / 1000)}s pause); refreshing printers and reconnecting...`, { source: 'power' });
+          try {
+            if (socket) {
+              socket.disconnect();
+              socket.connect();
+            }
+          } catch (_) {}
+        }
       }
     }, 10_000);
 
@@ -1086,7 +1105,7 @@ function setupSocket() {
   });
 
   socket.on('agent:apply_update', () => {
-    void updater.downloadAndApplyUpdate();
+    void updater.downloadAndApplyUpdate({ force: true });
   });
 
   socket.on('agent:restart', () => {

@@ -32,6 +32,31 @@ import {
 
 
 
+function compareAgentSemver(a = '0.0.0', b = '0.0.0') {
+  const parse = (v) => String(v || '0').replace(/^v/i, '').split('-')[0].split('.').map(n => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i += 1) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function normalizeAgentUpdateStatus(agentVersion, rawStatus, latestVersion) {
+  if (latestVersion && agentVersion && compareAgentSemver(agentVersion, latestVersion) >= 0) {
+    return {
+      ...(rawStatus && typeof rawStatus === 'object' ? rawStatus : {}),
+      installed_version: agentVersion,
+      latest_version: latestVersion,
+      status: 'up_to_date',
+      progress: 100,
+      error: null
+    };
+  }
+  return rawStatus || null;
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const router = express.Router();
@@ -228,7 +253,7 @@ router.get('/overview', async (req, res) => {
           minimum_supported_version: latestManifest.minimum_supported_version || '1.0.0',
           signed_at: latestManifest.signed_at || null
         } : null,
-        agent_update_status: shop.agent_status.update_status || null,
+        agent_update_status: normalizeAgentUpdateStatus(shop.agent_status.version || '1.0.0', shop.agent_status.update_status, latestManifest?.version || null),
         last_seen: shop.agent_status.last_seen || null,
         ink_toner_status: shop.agent_status.ink_status,
         paper_alerts_status: shop.agent_status.paper_status,
@@ -809,7 +834,7 @@ router.get('/agent/status', (req, res) => {
       printer_test_results: status.printer_test_results || {},
       sumatra_health: status.sumatra_health || null,
       diagnostics: diagnosticsSummary,
-      update_status: status.update_status || null,
+      update_status: normalizeAgentUpdateStatus(status.version || '1.0.0', status.update_status, latestManifest?.version || null),
       latest_version: latestManifest?.version || null,
       latest_manifest: latestManifest ? {
         version: latestManifest.version,
@@ -1005,7 +1030,7 @@ router.get('/agent/diagnostics', (req, res) => {
       last_seen: status.last_seen || null,
       current_job: status.current_job || null,
       sumatra_health: status.sumatra_health || null,
-      update_status: status.update_status || null,
+      update_status: normalizeAgentUpdateStatus(status.version || '1.0.0', status.update_status, latestManifest?.version || null),
       latest_version: latestManifest?.version || null,
       latest_manifest: latestManifest ? {
         version: latestManifest.version,

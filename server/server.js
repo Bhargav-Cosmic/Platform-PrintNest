@@ -193,6 +193,16 @@ function isAgentVersionAtLeast(version, minimum) {
   return true;
 }
 
+const pendingAgentDisconnectTimers = new Map();
+
+function cancelPendingAgentDisconnect(shopId) {
+  const timer = pendingAgentDisconnectTimers.get(shopId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingAgentDisconnectTimers.delete(shopId);
+  }
+}
+
 io.on('connection', (socket) => {
   console.log(`[Socket] New connection: ${socket.id}`);
 
@@ -233,7 +243,8 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Attach shop ID to socket session
+    // Attach shop ID to socket session & cancel any transient reconnect grace timer
+    cancelPendingAgentDisconnect(shop.id);
     socket.shopId = shop.id;
     socket.isAgent = true;
 
@@ -609,21 +620,31 @@ io.on('connection', (socket) => {
         }
       } catch (_) {}
 
-      console.log(`[Agent] Agent disconnected for shop: ${socket.shopId}`);
-      const nowIso = new Date().toISOString();
-      store.updateShop(socket.shopId, {
-        agent_status: {
-          ...store.getShopById(socket.shopId)?.agent_status,
+      console.log(`[Agent] Socket disconnected for shop: ${socket.shopId} (starting 8s reconnect grace window)`);
+      const disconnectedShopId = socket.shopId;
+      cancelPendingAgentDisconnect(disconnectedShopId);
+      const graceTimer = setTimeout(async () => {
+        pendingAgentDisconnectTimers.delete(disconnectedShopId);
+        try {
+          const activeNow = await io.in(`agent_${disconnectedShopId}`).fetchSockets();
+          if (activeNow.length > 0) return;
+        } catch (_) {}
+        console.log(`[Agent] Agent confirmed offline after grace window: ${disconnectedShopId}`);
+        const nowIso = new Date().toISOString();
+        store.updateShop(disconnectedShopId, {
+          agent_status: {
+            ...store.getShopById(disconnectedShopId)?.agent_status,
+            connected: false,
+            last_seen: nowIso
+          }
+        });
+        io.to(`shop_${disconnectedShopId}`).emit('AGENT_STATUS_CHANGED', {
           connected: false,
           last_seen: nowIso
-        }
-      });
-
-      // Notify shop dashboard
-      io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', {
-        connected: false,
-        last_seen: nowIso
-      });
+        });
+      }, 8000);
+      graceTimer.unref?.();
+      pendingAgentDisconnectTimers.set(disconnectedShopId, graceTimer);
     }
   });
 });

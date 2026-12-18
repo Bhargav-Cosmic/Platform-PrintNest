@@ -762,57 +762,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   const applyDriverConfig = async (effectiveOrientation = mapping.summary.orientation) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName) return null;
     const escaped = printerName.replace(/'/g, "''");
-    const devmodeHelperExe = (!printerCapabilities?.is_virtual && !options.outputFile)
-      ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
-      : null;
-    if (devmodeHelperExe) {
-      const offlineRes = await runPsConfig([
-        "$ErrorActionPreference = 'SilentlyContinue'",
-        `$p = '${escaped}'`,
-        '$wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1',
-        '$workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0)',
-        'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
-        '@{ blockedOffline = $false } | ConvertTo-Json -Compress'
-      ].join('; ')).catch(() => ({ stdout: '' }));
-      try {
-        const offlineParsed = offlineRes.stdout ? JSON.parse(offlineRes.stdout) : null;
-        if (offlineParsed?.blockedOffline) return { blockedOffline: true };
-      } catch {}
-
-      const rawTray = String(mapping.summary.tray || '').trim();
-      const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
-      const backupBinPath = path.join(options.tempDirectory || os.tmpdir(), `pn_devmode_${randomUUID()}.bin`);
-      const applyArgs = [
-        '--apply-devmode',
-        '--printer', printerName,
-        '--sides', mapping.summary.sides,
-        '--color', mapping.summary.color,
-        '--orientation', effectiveOrientation,
-        '--paper', String(mapping.summary.paperSize || 'A4').trim(),
-        '--copies', String(mapping.summary.copies || 1),
-        '--collate', printConfig.collate === false ? 'false' : 'true',
-        '--backup-file', backupBinPath
-      ];
-      if (!isAutoTray && rawTray) {
-        applyArgs.push('--tray', rawTray);
-      }
-      try {
-        const dmRes = await runPrinterHelperJson(devmodeHelperExe, applyArgs, 8000);
-        if (dmRes?.ok) {
-          return {
-            devmodeHelperExe,
-            devmodeBackupFile: backupBinPath,
-            blockedOffline: false
-          };
-        }
-      } catch (dmErr) {
-        if (fs.existsSync(backupBinPath)) {
-          try { fs.unlinkSync(backupBinPath); } catch {}
-        }
-        mapping.warnings.push(`Win32 DEVMODE helper fallback: ${dmErr.message}`);
-      }
-    }
-
     const targetDuplex = mapping.summary.sides === 'double_short'
       ? 'TwoSidedShortEdge'
       : (['double', 'double_long'].includes(mapping.summary.sides) ? 'TwoSidedLongEdge' : 'OneSided');
@@ -823,14 +772,18 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     const rawTray = String(mapping.summary.tray || '').trim();
     const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
     const safeTray = (!isAutoTray && /^[A-Za-z0-9 _.-]{1,64}$/.test(rawTray)) ? rawTray.replace(/'/g, "''") : '';
+
     const script = [
       "$ErrorActionPreference = 'Stop'",
       `$p = '${escaped}'`,
+      '$wmi = $null; try { $wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1 } catch {}',
+      '$workOffline = $false; if ($wmi) { $workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0) }',
+      'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
       '$existingJobs = @(); try { $existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID) } catch {}',
       '$warnings = @()',
       '$orig = $null; try { $orig = Get-PrintConfiguration -PrinterName $p } catch {}',
       'if ($orig) {',
-      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs }',
+      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs; blockedOffline = $false }',
       `  try { if ([string]$orig.DuplexingMode -ne '${targetDuplex}') { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null } } catch { $warnings += "Duplex DEVMODE skipped: $($_.Exception.Message)" }`,
       `  try { $ptApplied = $false; if ($orig.PrintTicketXML) { [xml]$xml = $orig.PrintTicketXML; $dNode = $xml.SelectSingleNode('//*[local-name()="Feature" and (contains(@name,"JobDuplexAllDocumentsContiguously") or contains(@name,"Duplex"))]/*[local-name()="Option"]'); if ($dNode) { $dNode.SetAttribute("name", "psk:${targetDuplex}"); Set-PrintConfiguration -PrinterName $p -PrintTicketXml $xml.OuterXml -ErrorAction Stop | Out-Null; $ptApplied = $true } }; if (-not $ptApplied) { Add-Type -AssemblyName ReachFramework -ErrorAction SilentlyContinue; Add-Type -AssemblyName System.Printing -ErrorAction SilentlyContinue; $srv = New-Object System.Printing.LocalPrintServer; $q = $srv.GetPrintQueue($p); $t = $q.UserPrintTicket; if ($null -eq $t) { $t = New-Object System.Printing.PrintTicket }; $t.Duplexing = [System.Printing.Duplexing]::'${targetDuplex}'; $q.UserPrintTicket = $t; $q.Commit() } } catch {}`,
       `  try { if ([bool]$orig.Color -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null } } catch { $warnings += "Color DEVMODE skipped: $($_.Exception.Message)" }`,
@@ -840,19 +793,56 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       '  $saved.warnings = $warnings',
       '  $saved | ConvertTo-Json -Compress',
       '} else {',
-      '  @{ existingJobs = $existingJobs; warnings = $warnings } | ConvertTo-Json -Compress',
+      '  @{ existingJobs = $existingJobs; warnings = $warnings; blockedOffline = $false } | ConvertTo-Json -Compress',
       '}'
     ].filter(Boolean).join('; ');
+
+    let saved = { blockedOffline: false };
     try {
       const res = await runPsConfig(script);
       const parsed = res.stdout ? JSON.parse(res.stdout) : null;
-      if (Array.isArray(parsed?.warnings)) {
-        for (const w of parsed.warnings) mapping.warnings.push(w);
+      if (parsed) saved = parsed;
+      if (saved.blockedOffline) return { blockedOffline: true };
+      if (Array.isArray(saved.warnings)) {
+        for (const w of saved.warnings) mapping.warnings.push(w);
       }
-      return parsed;
-    } catch {
-      return null;
+    } catch {}
+
+    // Also lock raw Win32 DEVMODE (Level 9 Per-User + Level 2 Global) after PrintTicket sync
+    // so both v3 PCL/PS/GDI Xerox drivers and v4 IPP/Class drivers receive identical duplex settings.
+    const devmodeHelperExe = (!printerCapabilities?.is_virtual && !options.outputFile)
+      ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
+      : null;
+    if (devmodeHelperExe) {
+      const backupBinPath = path.join(options.tempDirectory || os.tmpdir(), `pn_devmode_${randomUUID()}.bin`);
+      const applyArgs = [
+        '--apply-devmode',
+        '--printer', printerName,
+        '--sides', mapping.summary.sides,
+        '--color', mapping.summary.color,
+        '--orientation', effectiveOrientation,
+        '--paper', rawPaper || 'A4',
+        '--copies', String(mapping.summary.copies || 1),
+        '--collate', printConfig.collate === false ? 'false' : 'true',
+        '--backup-file', backupBinPath
+      ];
+      if (!isAutoTray && rawTray) {
+        applyArgs.push('--tray', rawTray);
+      }
+      try {
+        const dmRes = await runPrinterHelperJson(devmodeHelperExe, applyArgs, 8000);
+        if (dmRes?.ok) {
+          saved.devmodeHelperExe = devmodeHelperExe;
+          saved.devmodeBackupFile = backupBinPath;
+        }
+      } catch (dmErr) {
+        if (fs.existsSync(backupBinPath)) {
+          try { fs.unlinkSync(backupBinPath); } catch {}
+        }
+        mapping.warnings.push(`Win32 DEVMODE helper fallback: ${dmErr.message}`);
+      }
     }
+    return saved;
   };
 
   const restoreDriverConfig = async (saved) => {
@@ -867,7 +857,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
           try { fs.unlinkSync(saved.devmodeBackupFile); } catch {}
         }
       });
-      return;
     }
     const escaped = printerName.replace(/'/g, "''");
     const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
@@ -940,11 +929,11 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             // Fall back to original filePath + driver landscape if rotation fails
           }
         }
-        // Prevent embedded PDF viewer flags from overriding our explicit duplex/color/scaling DEVMODE.
+        // Prevent embedded PDF viewer flags or Sumatra auto-rotation from overriding rotated Portrait layout
         spawnArgs = spawnArgs.map((arg, idx) => {
           if (idx > 0 && spawnArgs[idx - 1] === '-print-settings') {
             const tokens = arg.split(',').filter(Boolean);
-            if (!tokens.includes('ignore-pdf-print-settings')) tokens.push('ignore-pdf-print-settings');
+            if (!tokens.includes('disable-auto-rotation')) tokens.push('disable-auto-rotation');
             return tokens.join(',');
           }
           return arg;

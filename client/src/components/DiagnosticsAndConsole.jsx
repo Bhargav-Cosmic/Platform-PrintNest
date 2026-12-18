@@ -427,7 +427,7 @@ export default function DiagnosticsAndConsole({
             </div>
           )}
 
-          {(updateAvailable || updateState.status === 'failed' || updateState.status === 'rolled_back') && diagData?.connected && (
+          {updateAvailable && diagData?.connected && (
             supportsRemoteUpdate ? (
               <button
                 type="button"

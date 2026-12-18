@@ -115,6 +115,10 @@ begin
            SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;
 
+    { Clear stale update-state or failed flags whenever installer runs }
+    if FileExists(ExpandConstant('{app}\updates\update-state.json')) then
+      DeleteFile(ExpandConstant('{app}\updates\update-state.json'));
+
     if Length(CodeStr) = 6 then begin
       Exec(ExpandConstant('{app}\PrintNestRuntime.exe'),
            ExpandConstant('"{app}\PrintNestAgent.mjs" --pair ' + CodeStr + ' "' + UrlStr + '" --ui --no-restart'),
@@ -128,8 +132,9 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM PrintNestRuntime.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM PrintNestPrinter.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM SumatraPDF.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(600);
+  Sleep(900);
   Result := True;
 end;
 

@@ -767,6 +767,7 @@ export default function AdminDashboard() {
   const isLegacyPreOta = compareAgentSemver(currentAgentVer, '1.1.0') < 0;
   const showGlobalUpdateModal = Boolean(
     hasNewAgentRelease &&
+    agentUpdateStatus?.status !== 'completed' &&
     (agentUpdateInProgress || dismissedUpdateVersion !== latestAgentVer)
   );
   const planCards = (subscriptionPlans.length
