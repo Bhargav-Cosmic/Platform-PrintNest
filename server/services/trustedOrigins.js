@@ -36,8 +36,8 @@ export function isTrustedOrigin(origin, trustedOrigins) {
     if (normalized === hostHttp || normalized === hostHttps) return true;
   }
 
-  // Allow printnest onrender.com hostnames
-  if (/^https:\/\/printnest(-[a-z0-9]+)?\.onrender\.com$/i.test(normalized)) {
+  // Allow printme / printnest onrender.com hostnames
+  if (/^https:\/\/(printme|printnest)(-[a-z0-9]+)?\.onrender\.com$/i.test(normalized)) {
     return true;
   }
 

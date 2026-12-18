@@ -25,16 +25,16 @@ test('resolvePublicServerUrl never outputs localhost in production and supports 
   const mockLocalReq = { protocol: 'http', get: (h) => (h.toLowerCase() === 'host' ? 'localhost:5000' : '') };
   const prodUrlWithLocalHeader = resolvePublicServerUrl(mockLocalReq, {
     NODE_ENV: 'production',
-    PUBLIC_APP_URL: 'https://printnest-gc3z.onrender.com'
+    PUBLIC_APP_URL: 'https://printme-4tvd.onrender.com'
   });
-  assert.equal(prodUrlWithLocalHeader, 'https://printnest-gc3z.onrender.com');
+  assert.equal(prodUrlWithLocalHeader, 'https://printme-4tvd.onrender.com');
 
   const prodNeverLocal = resolvePublicServerUrl(mockLocalReq, {
     NODE_ENV: 'production',
     PUBLIC_APP_URL: 'http://localhost:5173'
   });
   assert.equal(prodNeverLocal.includes('localhost'), false);
-  assert.equal(prodNeverLocal, 'https://printnest-gc3z.onrender.com');
+  assert.equal(prodNeverLocal, 'https://printme-4tvd.onrender.com');
 
   const devUrl = resolvePublicServerUrl(mockLocalReq, {
     NODE_ENV: 'development',

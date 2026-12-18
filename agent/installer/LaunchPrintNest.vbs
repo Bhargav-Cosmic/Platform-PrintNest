@@ -62,7 +62,7 @@ If mode = "dashboard" Then
     started = False
   End If
 
-  targetServerUrl = "https://printnest-a56o.onrender.com"
+  targetServerUrl = "https://printme-4tvd.onrender.com"
   cfgPath = files.BuildPath(appDir, "config.json")
   If files.FileExists(cfgPath) Then
     On Error Resume Next
