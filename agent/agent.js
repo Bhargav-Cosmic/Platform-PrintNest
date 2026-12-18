@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.24';
+  : '1.3.18';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',

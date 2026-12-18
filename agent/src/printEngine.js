@@ -759,7 +759,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     });
   });
 
-  const applyDriverConfig = async (effectiveOrientation = mapping.summary.orientation) => {
+  const applyDriverConfig = async () => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName) return null;
     const escaped = printerName.replace(/'/g, "''");
     const targetDuplex = mapping.summary.sides === 'double_short'
@@ -772,59 +772,14 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     const rawTray = String(mapping.summary.tray || '').trim();
     const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
     const safeTray = (!isAutoTray && /^[A-Za-z0-9 _.-]{1,64}$/.test(rawTray)) ? rawTray.replace(/'/g, "''") : '';
-
-    // Fast path (~50ms): PrintNestPrinter.exe checks WorkOffline/Offline via GetPrinter,
-    // locks Win32 DEVMODE (Level 9 & Level 2), AND syncs System.Printing UserPrintTicket with zero PowerShell startup delay.
-    const devmodeHelperExe = (!printerCapabilities?.is_virtual && !options.outputFile)
-      ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
-      : null;
-    if (devmodeHelperExe) {
-      const backupBinPath = path.join(options.tempDirectory || os.tmpdir(), `pn_devmode_${randomUUID()}.bin`);
-      const applyArgs = [
-        '--apply-devmode',
-        '--printer', printerName,
-        '--sides', mapping.summary.sides,
-        '--color', mapping.summary.color,
-        '--orientation', effectiveOrientation,
-        '--paper', rawPaper || 'A4',
-        '--copies', String(mapping.summary.copies || 1),
-        '--collate', printConfig.collate === false ? 'false' : 'true',
-        '--backup-file', backupBinPath
-      ];
-      if (!isAutoTray && rawTray) {
-        applyArgs.push('--tray', rawTray);
-      }
-      try {
-        const dmRes = await runPrinterHelperJson(devmodeHelperExe, applyArgs, 8000);
-        if (dmRes?.ok) {
-          return {
-            devmodeHelperExe,
-            devmodeBackupFile: backupBinPath,
-            blockedOffline: false
-          };
-        }
-      } catch (dmErr) {
-        if (fs.existsSync(backupBinPath)) {
-          try { fs.unlinkSync(backupBinPath); } catch {}
-        }
-        if (dmErr?.code === 'PRINTER_WORK_OFFLINE') {
-          return { blockedOffline: true };
-        }
-        mapping.warnings.push(`Win32 DEVMODE helper fallback: ${dmErr.message}`);
-      }
-    }
-
     const script = [
       "$ErrorActionPreference = 'Stop'",
       `$p = '${escaped}'`,
-      '$wmi = $null; try { $wmi = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $p } | Select-Object -First 1 } catch {}',
-      '$workOffline = $false; if ($wmi) { $workOffline = [bool]($wmi.WorkOffline) -or (($wmi.PrinterState -band 128) -ne 0) }',
-      'if ($workOffline) { @{ blockedOffline = $true } | ConvertTo-Json -Compress; exit 0 }',
       '$existingJobs = @(); try { $existingJobs = @(Get-PrintJob -PrinterName $p | Select-Object -ExpandProperty ID) } catch {}',
       '$warnings = @()',
       '$orig = $null; try { $orig = Get-PrintConfiguration -PrinterName $p } catch {}',
       'if ($orig) {',
-      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs; blockedOffline = $false }',
+      '  $saved = @{ origDuplex = [string]$orig.DuplexingMode; origColor = [bool]$orig.Color; origCollate = [bool]$orig.Collate; origPaper = [string]$orig.PaperSize; existingJobs = $existingJobs }',
       `  try { if ([string]$orig.DuplexingMode -ne '${targetDuplex}') { Set-PrintConfiguration -PrinterName $p -DuplexingMode '${targetDuplex}' | Out-Null } } catch { $warnings += "Duplex DEVMODE skipped: $($_.Exception.Message)" }`,
       `  try { $ptApplied = $false; if ($orig.PrintTicketXML) { [xml]$xml = $orig.PrintTicketXML; $dNode = $xml.SelectSingleNode('//*[local-name()="Feature" and (contains(@name,"JobDuplexAllDocumentsContiguously") or contains(@name,"Duplex"))]/*[local-name()="Option"]'); if ($dNode) { $dNode.SetAttribute("name", "psk:${targetDuplex}"); Set-PrintConfiguration -PrinterName $p -PrintTicketXml $xml.OuterXml -ErrorAction Stop | Out-Null; $ptApplied = $true } }; if (-not $ptApplied) { Add-Type -AssemblyName ReachFramework -ErrorAction SilentlyContinue; Add-Type -AssemblyName System.Printing -ErrorAction SilentlyContinue; $srv = New-Object System.Printing.LocalPrintServer; $q = $srv.GetPrintQueue($p); $t = $q.UserPrintTicket; if ($null -eq $t) { $t = New-Object System.Printing.PrintTicket }; $t.Duplexing = [System.Printing.Duplexing]::'${targetDuplex}'; $q.UserPrintTicket = $t; $q.Commit() } } catch {}`,
       `  try { if ([bool]$orig.Color -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null } } catch { $warnings += "Color DEVMODE skipped: $($_.Exception.Message)" }`,
@@ -834,37 +789,23 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       '  $saved.warnings = $warnings',
       '  $saved | ConvertTo-Json -Compress',
       '} else {',
-      '  @{ existingJobs = $existingJobs; warnings = $warnings; blockedOffline = $false } | ConvertTo-Json -Compress',
+      '  @{ existingJobs = $existingJobs; warnings = $warnings } | ConvertTo-Json -Compress',
       '}'
     ].filter(Boolean).join('; ');
-
-    let saved = { blockedOffline: false };
     try {
       const res = await runPsConfig(script);
       const parsed = res.stdout ? JSON.parse(res.stdout) : null;
-      if (parsed) saved = parsed;
-      if (saved.blockedOffline) return { blockedOffline: true };
-      if (Array.isArray(saved.warnings)) {
-        for (const w of saved.warnings) mapping.warnings.push(w);
+      if (Array.isArray(parsed?.warnings)) {
+        for (const w of parsed.warnings) mapping.warnings.push(w);
       }
-    } catch {}
-    return saved;
+      return parsed;
+    } catch {
+      return null;
+    }
   };
 
   const restoreDriverConfig = async (saved) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
-    if (saved.devmodeHelperExe && saved.devmodeBackupFile) {
-      await runPrinterHelperJson(saved.devmodeHelperExe, [
-        '--restore-devmode',
-        '--printer', printerName,
-        '--backup-file', saved.devmodeBackupFile
-      ], 8000).catch(() => {
-        if (fs.existsSync(saved.devmodeBackupFile)) {
-          try { fs.unlinkSync(saved.devmodeBackupFile); } catch {}
-        }
-      });
-      return;
-    }
     const escaped = printerName.replace(/'/g, "''");
     const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
     if (saved.origDuplex && /^(OneSided|TwoSidedLongEdge|TwoSidedShortEdge)$/.test(saved.origDuplex)) {
@@ -891,7 +832,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let timer = null;
     let savedDriverConfig = null;
     let sumatraRotatedPath = null;
-    let effectiveFilePath = filePath;
     const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
@@ -906,47 +846,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     };
 
     (async () => {
-      const targetBinary = nativePrinterExe || resolvedExecutable;
-      let spawnArgs = args;
-      let effectiveDriverOrientation = mapping.summary.orientation;
-      if (
-        !nativePrinterExe &&
-        spawnProcess === spawn &&
-        process.platform === 'win32' &&
-        !printerCapabilities?.is_virtual &&
-        !options.outputFile
-      ) {
-        if (mapping.summary.orientation === 'landscape') {
-          try {
-            const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
-            const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
-            if (rotated) {
-              sumatraRotatedPath = rotCandidate;
-              effectiveFilePath = rotCandidate;
-              effectiveDriverOrientation = 'portrait';
-              spawnArgs = args.map((arg, idx) => {
-                if (idx === args.length - 1 && arg === filePath) return rotCandidate;
-                if (idx > 0 && args[idx - 1] === '-print-settings') {
-                  return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
-                }
-                return arg;
-              });
-            }
-          } catch (_) {
-            // Fall back to original filePath + driver landscape if rotation fails
-          }
-        }
-        // Prevent embedded PDF viewer flags or Sumatra auto-rotation from overriding rotated Portrait layout
-        spawnArgs = spawnArgs.map((arg, idx) => {
-          if (idx > 0 && spawnArgs[idx - 1] === '-print-settings') {
-            const tokens = arg.split(',').filter(Boolean);
-            if (!tokens.includes('disable-auto-rotation')) tokens.push('disable-auto-rotation');
-            return tokens.join(',');
-          }
-          return arg;
-        });
-      }
-
       if (nativePrinterExe) {
         // Native per-job DEVMODE engine patches private job handle directly without mutating global defaults.
         const existingRes = await runPsConfig([
@@ -960,7 +859,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         ].join('; ')).catch(() => ({ stdout: '' }));
         try { savedDriverConfig = existingRes.stdout ? JSON.parse(existingRes.stdout) : null; } catch {}
       } else {
-        savedDriverConfig = await applyDriverConfig(effectiveDriverOrientation).catch(() => null);
+        savedDriverConfig = await applyDriverConfig().catch(() => null);
       }
       if (settled) return;
       if (savedDriverConfig?.blockedOffline) {
@@ -969,6 +868,34 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
           { code: 'PRINTER_WORK_OFFLINE', submitted: false }
         ));
         return;
+      }
+
+      const targetBinary = nativePrinterExe || resolvedExecutable;
+      let spawnArgs = args;
+      if (
+        !nativePrinterExe &&
+        spawnProcess === spawn &&
+        process.platform === 'win32' &&
+        !printerCapabilities?.is_virtual &&
+        !options.outputFile &&
+        mapping.summary.orientation === 'landscape'
+      ) {
+        try {
+          const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
+          const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
+          if (rotated) {
+            sumatraRotatedPath = rotCandidate;
+            spawnArgs = args.map((arg, idx) => {
+              if (idx === args.length - 1 && arg === filePath) return rotCandidate;
+              if (idx > 0 && args[idx - 1] === '-print-settings') {
+                return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
+              }
+              return arg;
+            });
+          }
+        } catch (_) {
+          // Fall back to original filePath + driver landscape if rotation fails
+        }
       }
       try { child = spawnProcess(targetBinary, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
@@ -1017,7 +944,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             } else if (process.platform !== 'win32' || spawnProcess !== spawn) {
               spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
             } else {
-              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(effectiveFilePath), {
+              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(filePath), {
                 timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 5000,
                 onProgress: options.onProgress
               });
