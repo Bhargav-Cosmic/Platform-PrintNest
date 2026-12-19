@@ -21,9 +21,9 @@ services:
       - key: PRINT_FILE_RETENTION_MINUTES
         value: "30"
       - key: CORS_ALLOWED_ORIGINS
-        value: https://printme-4tvd.onrender.com
+        value: https://printme-oblq.onrender.com
       - key: PUBLIC_APP_URL
-        value: https://printme-4tvd.onrender.com
+        value: https://printme-oblq.onrender.com
       - key: PAYMENT_ENCRYPTION_KEY
         sync: false
       - key: SUPER_ADMIN_EMAIL

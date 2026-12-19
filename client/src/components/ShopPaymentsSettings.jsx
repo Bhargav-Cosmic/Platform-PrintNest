@@ -401,7 +401,7 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
             <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">1</span>
             <div className="space-y-1">
               <p><strong className="text-slate-900">Complete KYC &amp; Website Verification:</strong> Log in to <strong className="text-slate-900">razorpay.com</strong> and complete PAN + Bank Account KYC.</p>
-              <p className="text-xs text-slate-600">When Razorpay asks <em>&ldquo;Submit details for verification&rdquo;</em>: select <strong className="text-slate-800">Website</strong>, enter <code className="font-mono bg-white px-1.5 py-0.5 rounded border text-slate-900">{typeof window !== 'undefined' ? window.location.origin : 'https://printme-4tvd.onrender.com'}</code> as your website link (do <strong>not</strong> paste the webhook URL here), and choose <strong className="text-slate-800">No</strong> for login required.</p>
+              <p className="text-xs text-slate-600">When Razorpay asks <em>&ldquo;Submit details for verification&rdquo;</em>: select <strong className="text-slate-800">Website</strong>, enter <code className="font-mono bg-white px-1.5 py-0.5 rounded border text-slate-900">{typeof window !== 'undefined' ? window.location.origin : 'https://printme-oblq.onrender.com'}</code> as your website link (do <strong>not</strong> paste the webhook URL here), and choose <strong className="text-slate-800">No</strong> for login required.</p>
             </div>
           </div>
           <div className="flex items-start gap-3">
