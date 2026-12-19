@@ -564,6 +564,7 @@ test('Tier 3 - Test 11: Multi-shop event isolation (Shop A events never leak to 
     name: 'Shop Alpha',
     slug: `alpha-${Date.now()}`,
     owner_name: 'Alpha Owner',
+    subscription_status: 'active',
     pricing: { bw_single: 2.0 },
     pricing_version: 1,
     agent_status: { connected: true, detected_printers: [] }
@@ -573,6 +574,7 @@ test('Tier 3 - Test 11: Multi-shop event isolation (Shop A events never leak to 
     name: 'Shop Beta',
     slug: `beta-${Date.now()}`,
     owner_name: 'Beta Owner',
+    subscription_status: 'active',
     pricing: { bw_single: 3.0 },
     pricing_version: 1,
     agent_status: { connected: true, detected_printers: [] }
@@ -824,7 +826,7 @@ test('Tier 4 - Test 18: Daily Shop Closing Summary aggregation', async () => {
     assert.equal(typeof data.total_orders, 'number');
     assert.ok(data.status_breakdown, 'Daily closing summary must include status_breakdown');
     assert.ok(data.financials, 'Daily closing summary must include financials');
-    assert.ok(data.impressions, 'Daily closing summary must include impressions');
+    assert.equal(typeof data.impressions, 'number', 'Daily closing summary must include impressions');
   } else {
     // Assert existence requirement: Endpoint GET /api/admin/reports/daily-closing is required by Phase 3D Milestone M3
     assert.fail('Endpoint GET /api/admin/reports/daily-closing is not yet mounted on adminRouter (Required for Phase 3D Milestone M3)');

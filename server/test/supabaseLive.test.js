@@ -21,8 +21,10 @@ const { Pool } = pg;
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://deeaqtsyxvdwqxdojtkh.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 const DATABASE_URL = process.env.DATABASE_URL;
+const LIVE_DB_ENABLED = process.env.DATABASE_MODE === 'postgres' && Boolean(DATABASE_URL) && Boolean(SUPABASE_KEY);
+const SKIP_REASON = LIVE_DB_ENABLED ? false : 'Requires live DATABASE_MODE=postgres with DATABASE_URL and Supabase service key';
 
-test('Supabase Live 1: PostgreSQL connection pooler and schema tables', async () => {
+test('Supabase Live 1: PostgreSQL connection pooler and schema tables', { skip: SKIP_REASON }, async () => {
   assert.ok(DATABASE_URL, 'DATABASE_URL must be configured');
   const pool = new Pool({
     connectionString: DATABASE_URL,
@@ -59,7 +61,7 @@ test('Supabase Live 1: PostgreSQL connection pooler and schema tables', async ()
   }
 });
 
-test('Supabase Live 2: Live PostgreSQL Repositories fetch migrated data', async () => {
+test('Supabase Live 2: Live PostgreSQL Repositories fetch migrated data', { skip: SKIP_REASON }, async () => {
   const shopRepo = new PostgresShopRepository();
   const orderRepo = new PostgresOrderRepository();
   const customerRepo = new PostgresCustomerRepository();
@@ -82,7 +84,7 @@ test('Supabase Live 2: Live PostgreSQL Repositories fetch migrated data', async 
   assert.ok(customer, 'Customer 9876543210 must exist in live Supabase');
 });
 
-test('Supabase Live 3: Private Storage bucket upload, signed URL, and deletion', async () => {
+test('Supabase Live 3: Private Storage bucket upload, signed URL, and deletion', { skip: SKIP_REASON }, async () => {
   const storage = new SupabaseStorage({
     url: SUPABASE_URL,
     key: SUPABASE_KEY,

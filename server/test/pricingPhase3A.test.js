@@ -629,6 +629,7 @@ test('16. Customer attempts to manipulate the total', async () => {
     id: `shop_hack_${Date.now()}`,
     name: 'Security Shop',
     slug: `sec-shop-${Date.now()}`,
+    subscription_status: 'active',
     pricing: {
       bw_single: 5.0,
       paper_sizes: { A4: 0 }
@@ -671,6 +672,7 @@ test('17. Existing order price snapshots remaining unchanged after a price updat
     id: `shop_hist_${Date.now()}`,
     name: 'Historical Shop',
     slug: `hist-shop-${Date.now()}`,
+    subscription_status: 'active',
     pricing: {
       bw_single: 2.0,
       paper_sizes: { A4: 0 }

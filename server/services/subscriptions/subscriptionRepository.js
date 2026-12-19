@@ -407,7 +407,21 @@ export function createSubscriptionRepository(options = {}) {
     const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
     await injectedFs.writeFile(temporaryPath, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
     try {
-      await injectedFs.rename(temporaryPath, filePath);
+      let lastError;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          await injectedFs.rename(temporaryPath, filePath);
+          lastError = null;
+          break;
+        } catch (err) {
+          lastError = err;
+          if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || attempt === 4) {
+            throw err;
+          }
+          await new Promise(resolve => setTimeout(resolve, 35 * (attempt + 1)));
+        }
+      }
+      if (lastError) throw lastError;
     } catch (error) {
       try {
         await injectedFs.unlink(temporaryPath);

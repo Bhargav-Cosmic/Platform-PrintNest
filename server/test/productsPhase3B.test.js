@@ -464,6 +464,15 @@ test('13. Existing document printing checkout compatibility', async () => {
   assert.equal(createdPrintOrder.pricing_breakdown.product_charges, 0);
 
   // 2. Product-only order via canonical order creation
+  const existingProducts = Array.isArray(shop.products) ? shop.products : [];
+  if (!existingProducts.some(p => p.id === 'prod_1')) {
+    store.updateShop(shop.id, {
+      products: [
+        ...existingProducts,
+        { id: 'prod_1', name: 'Classmate Spiral Notebook', category: 'Notebooks', price: 120, stock: 10, enabled: true }
+      ]
+    });
+  }
   const prodReq = {
     body: {
       shopId: shop.id,

@@ -23,6 +23,8 @@ jobs:
       - name: Check server and agent JavaScript syntax
         run: find server agent -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
       - name: Run server tests
+        env:
+          DATABASE_MODE: local
         run: npm test --prefix server
       - name: Build client
         run: npm run build --prefix client
