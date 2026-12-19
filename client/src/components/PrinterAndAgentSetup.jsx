@@ -334,9 +334,11 @@ export default function PrinterAndAgentSetup({
       setError(`Virtual printer "${printer.name}" cannot be activated for physical customer print orders.`);
       return;
     }
-    const isCurrentlyActive = selectedPrinters.includes(printer.name);
+    const livePhysicalNames = new Set(physicalPrinters.map(p => p.name));
+    const currentLiveSelected = selectedPrinters.filter(n => livePhysicalNames.has(n));
+    const isCurrentlyActive = currentLiveSelected.includes(printer.name);
     if (isCurrentlyActive) {
-      const next = selectedPrinters.filter(n => n !== printer.name);
+      const next = currentLiveSelected.filter(n => n !== printer.name);
       const nextDefault = selectedPrinter === printer.name ? (next[0] || '') : selectedPrinter;
       savePrinterSelection({
         nextSelected: next,
@@ -352,18 +354,21 @@ export default function PrinterAndAgentSetup({
     const nextRole = roleForPrinter(printer.name);
     const printerLimit = Number(agentData?.printer_limit ?? 1);
     const xeroxLimit = Number(agentData?.xerox_limit ?? (printerLimit >= 999 ? 999 : (printerLimit >= 2 ? 1 : 0)));
-    const activePrinterCount = selectedPrinters.filter(n => roleForPrinter(n) !== 'xerox').length;
-    const activeXeroxCount = selectedPrinters.filter(n => roleForPrinter(n) === 'xerox').length;
+    const activePrinterCount = currentLiveSelected.filter(n => roleForPrinter(n) !== 'xerox').length;
+    const activeXeroxCount = currentLiveSelected.filter(n => roleForPrinter(n) === 'xerox').length;
     const planLabel = agentData?.subscription_plan || 'current';
     if (nextRole === 'xerox' && xeroxLimit < 999 && activeXeroxCount >= xeroxLimit) {
-      setError(`Your ${planLabel} plan allows up to ${xeroxLimit} Xerox machine${xeroxLimit === 1 ? '' : 's'}. Deactivate another Xerox machine or upgrade your plan first.`);
+      const xeroxHint = xeroxLimit === 0
+        ? ' Change Role to "Standard Printer" or upgrade to Growth/Pro first.'
+        : ' Deactivate another Xerox machine or upgrade your plan first.';
+      setError(`Your ${planLabel} plan allows up to ${xeroxLimit} Xerox machine${xeroxLimit === 1 ? '' : 's'}.${xeroxHint}`);
       return;
     }
     if (nextRole !== 'xerox' && printerLimit < 999 && activePrinterCount >= printerLimit) {
       setError(`Your ${planLabel} plan allows up to ${printerLimit} printer${printerLimit === 1 ? '' : 's'}. Deactivate another printer or upgrade your plan first.`);
       return;
     }
-    const next = [...selectedPrinters, printer.name];
+    const next = [...currentLiveSelected, printer.name];
     const nextDefault = selectedPrinter && next.includes(selectedPrinter) ? selectedPrinter : printer.name;
     savePrinterSelection({
       nextSelected: next,
@@ -906,7 +911,7 @@ export default function PrinterAndAgentSetup({
             <div>
               <h3 className="text-base font-black text-slate-900">Step 3: Configure Print &amp; Xerox Devices</h3>
               <p className="text-xs text-slate-500">
-                Active devices ({selectedPrinters.length}/{agentData?.printer_limit || 10}) receive customer orders automatically. You can activate/deactivate multiple machines whether currently Online or Offline; settings are always preserved.
+                Active devices: Printers ({activePhysicalPrinters.filter(p => (deviceTypes[p.name] || deviceConfigs[p.name]?.device_type || p.device_type || 'printer') !== 'xerox').length}/{(agentData?.printer_limit ?? 1) >= 999 ? '∞' : (agentData?.printer_limit ?? 1)}) · Xerox ({activePhysicalPrinters.filter(p => (deviceTypes[p.name] || deviceConfigs[p.name]?.device_type || p.device_type || 'printer') === 'xerox').length}/{(agentData?.xerox_limit ?? 0) >= 999 ? '∞' : (agentData?.xerox_limit ?? 0)}). Settings are always preserved.
               </p>
             </div>
             <button

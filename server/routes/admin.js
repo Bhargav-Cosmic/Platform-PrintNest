@@ -782,10 +782,15 @@ router.get('/agent/status', async (req, res) => {
   const status = shop.agent_status || {};
   const printers = Array.isArray(status.detected_printers) ? status.detected_printers : [];
   const physicalPrinters = printers.filter(p => p.classification !== 'virtual');
-  const selectedPrinters = Array.isArray(status.selected_printers)
+  const detectedNameSet = new Set(printers.map(p => p.name));
+  const rawSelectedPrinters = Array.isArray(status.selected_printers)
     ? status.selected_printers
     : (status.default_printer ? [status.default_printer] : []);
-  const defaultPrinter = status.default_printer
+  // Ignore stale printer names from old PCs/uninstalled queues so they don't consume plan slots
+  const selectedPrinters = printers.length > 0
+    ? rawSelectedPrinters.filter(name => detectedNameSet.has(name))
+    : rawSelectedPrinters;
+  const defaultPrinter = (status.default_printer && (printers.length === 0 || detectedNameSet.has(status.default_printer)) ? status.default_printer : null)
     || selectedPrinters[0]
     || physicalPrinters.find(p => p.is_default)?.name
     || physicalPrinters[0]?.name
@@ -910,7 +915,9 @@ router.post('/agent/select-printer', async (req, res) => {
   const requestedRaw = Array.isArray(req.body?.printer_names)
     ? req.body.printer_names
     : (req.body?.printer_name ? [req.body.printer_name] : []);
-  const printerNames = [...new Set(requestedRaw.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))];
+  const availableNames = new Set(available.map(printer => printer.name));
+  const printerNames = [...new Set(requestedRaw.filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean))]
+    .filter(name => available.length === 0 || availableNames.has(name));
   const deviceTypes = req.body?.device_types && typeof req.body.device_types === 'object' && !Array.isArray(req.body.device_types) ? req.body.device_types : {};
   const incomingConfigs = req.body?.device_configs && typeof req.body.device_configs === 'object' && !Array.isArray(req.body.device_configs) ? req.body.device_configs : {};
 
@@ -947,9 +954,13 @@ router.post('/agent/select-printer', async (req, res) => {
   }
 
   if (selectedPrinterCount > maxPrinters || selectedXeroxCount > maxXerox) {
+    const planLabel = activePlan.name || shop.subscription_plan || 'Starter';
+    const hint = (selectedXeroxCount > maxXerox && maxXerox === 0)
+      ? ' Switch this device role to "Standard Printer" or upgrade to Growth/Pro.'
+      : ' Upgrade your plan in Subscription & Billing to activate more devices.';
     return res.status(403).json({
       success: false,
-      message: `Your ${activePlan.name || shop.subscription_plan || 'Starter'} plan allows up to ${maxPrinters >= 999 ? 'unlimited' : maxPrinters} printer(s) and ${maxXerox >= 999 ? 'unlimited' : maxXerox} Xerox machine(s). Upgrade your plan in Subscription & Billing to activate more devices.`
+      message: `Your ${planLabel} plan allows up to ${maxPrinters >= 999 ? 'unlimited' : maxPrinters} printer(s) and ${maxXerox >= 999 ? 'unlimited' : maxXerox} Xerox machine(s).${hint}`
     });
   }
 

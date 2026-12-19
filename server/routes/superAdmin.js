@@ -205,6 +205,7 @@ router.get('/overview', async (req, res) => {
           plan: subscription?.planName || s.subscription_plan || 'Starter',
           status: s.status || 'active',
           subscription_status: (subscription?.status || s.subscription_status || 'trial').toLowerCase(),
+          billing_cycle: subscription?.billingCycle || 'monthly',
           trial_days_left: trialDaysLeft,
           agent_connected: Boolean(s.agent_status?.connected),
           agent_version: s.agent_status?.version || 'N/A',
@@ -277,7 +278,7 @@ router.patch('/shops/:id', (req, res) => {
  */
 router.patch('/shops/:id/trial', async (req, res) => {
   const { id } = req.params;
-  const { trial_days_left, add_days, subscription_status } = req.body;
+  const { trial_days_left, add_days, subscription_status } = req.body || {};
   const shop = store.getShopById(id);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
   try {
@@ -286,23 +287,45 @@ router.patch('/shops/:id/trial', async (req, res) => {
     return subscriptionUnavailableResponse(res, error);
   }
 
-  const updates = {};
-  if (typeof add_days === 'number' && Number.isFinite(add_days) && add_days > 0) {
-    updates.trial_days_left = Math.max(0, shop.trial_days_left || 0) + Math.round(add_days);
-  } else if (typeof trial_days_left === 'number' && Number.isFinite(trial_days_left)) {
-    updates.trial_days_left = Math.max(0, Math.round(trial_days_left));
+  let updatedSub = null;
+  try {
+    await ensureSubscription(shop, subscriptionService);
+    const hasAdd = typeof add_days === 'number' && Number.isFinite(add_days) && add_days > 0;
+    const hasSet = typeof trial_days_left === 'number' && Number.isFinite(trial_days_left);
+    if (!hasAdd && !hasSet) {
+      return res.status(400).json({ success: false, message: 'Provide a valid positive add_days or trial_days_left value.' });
+    }
+    const targetStatus = subscription_status && String(subscription_status).toUpperCase() === 'EXPIRED' ? 'EXPIRED' : 'TRIALING';
+    updatedSub = await subscriptionService.extendTrial(id, {
+      addDays: hasAdd ? Math.round(add_days) : null,
+      setDays: !hasAdd && hasSet ? Math.max(0, Math.round(trial_days_left)) : null,
+      status: targetStatus
+    });
+    await subscriptionEntitlementService.refreshShopEntitlements(id).catch(() => {});
+  } catch (error) {
+    return res.status(503).json({ success: false, message: error.message || 'Could not update shop trial in database.' });
   }
-  if (subscription_status) updates.subscription_status = subscription_status;
 
-  const updated = store.updateShop(id, updates);
+  const nextTrialEndsAt = updatedSub?.trialEndsAt || null;
+  const nextDaysLeft = nextTrialEndsAt
+    ? Math.max(0, Math.ceil((new Date(nextTrialEndsAt).getTime() - Date.now()) / 86400000))
+    : 0;
+  const nextStatus = updatedSub?.status === 'TRIALING' ? 'trial' : String(updatedSub?.status || 'expired').toLowerCase();
+
+  const updated = store.updateShop(id, {
+    trial_days_left: nextDaysLeft,
+    trial_ends_at: nextTrialEndsAt,
+    subscription_status: nextStatus
+  });
   emitShopUpdate(req, updated);
 
   return res.json({
     success: true,
     data: {
       id: updated.id,
-      trial_days_left: updated.trial_days_left,
-      subscription_status: updated.subscription_status
+      trial_days_left: nextDaysLeft,
+      trial_ends_at: nextTrialEndsAt,
+      subscription_status: nextStatus
     }
   });
 });

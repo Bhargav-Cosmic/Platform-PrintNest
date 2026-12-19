@@ -30,9 +30,9 @@ test('Shared layout geometry resolves N-up uniformly for both Printer and Xerox 
   assert.equal(resolvePagesPerSheet({ printType: 'print', pagesPerSheet: 8 }), 8);
 });
 
-test('Duplex binding matches sheet orientation across all pages per sheet (portrait -> double_long, landscape -> double_short)', () => {
+test('Duplex binding defaults to double_short across all orientations and pages per sheet', () => {
   for (const pagesPerSheet of SUPPORTED_NUP) {
-    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), 'double_long');
+    assert.equal(getRecommendedDuplexSide('portrait', pagesPerSheet), 'double_short');
     assert.equal(getRecommendedDuplexSide('landscape', pagesPerSheet), 'double_short');
   }
 });

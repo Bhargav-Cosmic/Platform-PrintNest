@@ -1293,6 +1293,79 @@ export function createSubscriptionRepository(options = {}) {
       });
     },
 
+    async updateSubscriptionTrial({ shopId, trialEndsAt, status = 'TRIALING', updatedAt }) {
+      if (!usePostgres) {
+        return local(async () => {
+          const store = await readStore();
+          const current = store.subscriptions[shopId];
+          if (!current) return null;
+          const updated = {
+            ...current,
+            status,
+            trialStartedAt: current.trialStartedAt || updatedAt,
+            trialEndsAt,
+            updatedAt
+          };
+          store.subscriptions[shopId] = updated;
+          if (store.shops[shopId]) {
+            const daysLeft = Math.max(0, Math.ceil((new Date(trialEndsAt).getTime() - new Date(updatedAt).getTime()) / 86400000));
+            store.shops[shopId] = {
+              ...store.shops[shopId],
+              subscription_status: status === 'TRIALING' ? 'trial' : status.toLowerCase(),
+              trial_days_left: daysLeft,
+              trial_ends_at: trialEndsAt,
+              updated_at: updatedAt
+            };
+          }
+          await writeStore(store);
+          return { ...updated };
+        });
+      }
+      if (useSupabase) {
+        const current = await getSupabaseSubscription(supabase, shopId);
+        if (!current) return null;
+        const result = await supabase
+          .from('shop_subscriptions')
+          .update({
+            status,
+            trial_started_at: current.trialStartedAt || updatedAt,
+            trial_ends_at: trialEndsAt,
+            updated_at: updatedAt
+          })
+          .eq('shop_id', shopId)
+          .select('shop_id')
+          .maybeSingle();
+        throwSupabaseError(result.error, 'trial update');
+        return result.data ? getSupabaseSubscription(supabase, shopId) : null;
+      }
+      return transaction(async client => {
+        const result = await client.query(
+          `UPDATE shop_subscriptions
+              SET status = $2,
+                  trial_started_at = COALESCE(trial_started_at, $3),
+                  trial_ends_at = $4,
+                  updated_at = $3
+            WHERE shop_id = $1
+        RETURNING shop_id AS "shopId", status, trial_started_at AS "trialStartedAt",
+                  trial_ends_at AS "trialEndsAt",
+                  current_period_started_at AS "periodStartedAt",
+                  current_period_ends_at AS "periodEndsAt",
+                  created_at AS "createdAt", updated_at AS "updatedAt"`,
+          [shopId, status, updatedAt, trialEndsAt]
+        );
+        if (!result.rows[0]) return null;
+        const row = result.rows[0];
+        const plan = await client.query(
+          `SELECT sp.name AS "planName"
+             FROM shop_subscriptions ss
+             JOIN subscription_plans sp ON sp.id = ss.plan_id
+            WHERE ss.shop_id = $1`,
+          [shopId]
+        );
+        return toSubscription({ ...row, planName: plan.rows[0]?.planName });
+      });
+    },
+
     async setSubscriptionPlan({ shopId, planName, status = 'ACTIVE', reason, actorId, updatedAt }) {
       if (typeof shopId !== 'string' || !shopId
           || typeof planName !== 'string' || !planName

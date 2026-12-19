@@ -69,8 +69,10 @@ export function normalizeOrientation(orientation) {
   return String(orientation || 'portrait').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
 }
 
-export function getRecommendedDuplexSide(orientation) {
-  return normalizeOrientation(orientation) === 'landscape' ? 'double_short' : 'double_long';
+export function getRecommendedDuplexSide() {
+  // Short-edge binding is defaulted across all orientations and N-up layouts
+  // to prevent back-side inverted output on physical duplex printers & Xerox machines.
+  return 'double_short';
 }
 
 export function getNupGrid(pagesPerSheet, orientation = 'portrait') {

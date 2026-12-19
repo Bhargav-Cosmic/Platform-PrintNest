@@ -385,6 +385,37 @@ export function createSubscriptionService({
       return updated ? { ...updated } : null;
     },
 
+    async extendTrial(shopId, { addDays = null, setDays = null, status = 'TRIALING' } = {}) {
+      const id = requiredText(shopId, 'shopId');
+      if (typeof repository.updateSubscriptionTrial !== 'function') {
+        throw new TypeError('repository must implement updateSubscriptionTrial');
+      }
+      const now = readClock(clock);
+      const current = await repository.getSubscription(id);
+      if (!current) return null;
+      let nextTrialEnd;
+      if (typeof addDays === 'number' && Number.isFinite(addDays) && addDays > 0) {
+        const currentEndMs = current.status === 'TRIALING' && current.trialEndsAt
+          ? new Date(current.trialEndsAt).getTime()
+          : NaN;
+        const baseMs = Number.isFinite(currentEndMs) && currentEndMs > now.getTime()
+          ? currentEndMs
+          : now.getTime();
+        nextTrialEnd = new Date(baseMs + Math.round(addDays) * 86400000);
+      } else if (typeof setDays === 'number' && Number.isFinite(setDays)) {
+        nextTrialEnd = new Date(now.getTime() + Math.max(0, Math.round(setDays)) * 86400000);
+      } else {
+        throw new RangeError('Provide a valid addDays or setDays value.');
+      }
+      const updated = await repository.updateSubscriptionTrial({
+        shopId: id,
+        trialEndsAt: nextTrialEnd.toISOString(),
+        status,
+        updatedAt: now.toISOString()
+      });
+      return updated ? { ...updated } : null;
+    },
+
     async hasCapability(shopId, capabilityName) {
       const { subscription, eligible } = await getEligibleSubscription(shopId);
       if (!subscription || !eligible) return false;

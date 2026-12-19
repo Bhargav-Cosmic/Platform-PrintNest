@@ -603,7 +603,7 @@ export default function SuperAdmin() {
                         <span>•</span>
                         <span>{shop.orders_count || 0} orders</span>
                         <span>•</span>
-                        <span className="text-indigo-600">{shop.subscription_status === 'trial' ? `${shop.trial_days_left}d trial` : shop.plan || 'Growth'}</span>
+                        <span className="text-indigo-600">{['trial', 'trialing'].includes(shop.subscription_status) ? `${shop.trial_days_left}d trial` : shop.plan || 'Growth'}</span>
                       </div>
                     </div>
 
@@ -619,7 +619,7 @@ export default function SuperAdmin() {
                       </div>
                       <div className="text-right">
                         <p className="text-xs font-semibold text-slate-700">
-                          {shop.subscription_status === 'trial'
+                          {['trial', 'trialing'].includes(shop.subscription_status)
                             ? `Trial · ${shop.trial_days_left ?? 0}d left`
                             : shop.subscription_status === 'active'
                               ? `${shop.plan || 'Starter'} (${shop.billing_cycle === 'yearly' ? 'Yearly' : 'Monthly'})`
@@ -662,8 +662,8 @@ export default function SuperAdmin() {
                             className="w-full h-9 px-3 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:border-indigo-400 focus:outline-none"
                           >
                             <option value="Starter">Starter (₹99/mo)</option>
-                            <option value="Growth">Growth (₹249/mo)</option>
-                            <option value="Professional">Professional (₹499/mo)</option>
+                            <option value="Growth">Growth (₹349/mo)</option>
+                            <option value="Professional">Professional (₹599/mo)</option>
                             <option value="Business">Business (₹999/mo)</option>
                           </select>
                         </div>
