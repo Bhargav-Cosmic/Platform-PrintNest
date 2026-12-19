@@ -888,7 +888,9 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             spawnArgs = args.map((arg, idx) => {
               if (idx === args.length - 1 && arg === filePath) return rotCandidate;
               if (idx > 0 && args[idx - 1] === '-print-settings') {
-                return arg.split(',').map(tok => (tok === 'landscape' ? 'portrait' : tok)).join(',');
+                const tokens = arg.split(',').filter(Boolean).map(tok => (tok === 'landscape' ? 'portrait' : tok));
+                if (!tokens.includes('disable-auto-rotation')) tokens.push('disable-auto-rotation');
+                return tokens.join(',');
               }
               return arg;
             });
