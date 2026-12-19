@@ -1,7 +1,18 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 
 export const activeSuperAdminSessions = new Map();
+export const revokedSuperAdminSessions = new Set();
 export const SUPER_ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+export function revokeSuperAdminSession(token) {
+  if (!token) return;
+  activeSuperAdminSessions.delete(token);
+  revokedSuperAdminSessions.add(token);
+  if (revokedSuperAdminSessions.size > 1000) {
+    const oldest = revokedSuperAdminSessions.values().next().value;
+    revokedSuperAdminSessions.delete(oldest);
+  }
+}
 
 export function getSuperAdminToken() {
   return process.env.SUPER_ADMIN_TOKEN || '';
@@ -62,7 +73,7 @@ export function requirePlatformAdmin(req, res, next) {
   const authorization = req.get('authorization') || '';
   const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
 
-  if (!supplied) {
+  if (!supplied || revokedSuperAdminSessions.has(supplied)) {
     return res.status(401).json({ success: false, message: 'Platform administrator credentials are required.' });
   }
 

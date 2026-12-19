@@ -16,6 +16,7 @@ import { createSubscriptionSchemaError, isSubscriptionSchemaMissing, subscriptio
 import {
   requirePlatformAdmin,
   activeSuperAdminSessions,
+  revokeSuperAdminSession,
   createSignedSuperAdminSession,
   getSuperAdminToken,
   matchesSuperAdminToken,
@@ -129,7 +130,7 @@ router.post('/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 5, keyPrefix: '
 router.post('/logout', (req, res) => {
   const authorization = req.get('authorization') || '';
   const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-  activeSuperAdminSessions.delete(supplied);
+  revokeSuperAdminSession(supplied);
   return res.json({ success: true });
 });
 

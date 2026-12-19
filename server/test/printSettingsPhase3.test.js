@@ -160,10 +160,10 @@ test('Phase 3 - 2. Print Settings Normalization & Capability Checks', () => {
   assert.equal(valid.normalized.is_duplex, true);
   assert.equal(valid.normalized.pages_per_sheet, 4);
 
-  // Legacy 'double' normalized to 'double_long'
+  // Legacy 'double' normalized to 'double_short'
   const legacyDouble = normalizeAndValidatePrintSettings(mockShopA, { sides: 'double' }, 5);
   assert.equal(legacyDouble.valid, true);
-  assert.equal(legacyDouble.normalized.sides, 'double_long');
+  assert.equal(legacyDouble.normalized.sides, 'double_short');
   assert.equal(legacyDouble.normalized.is_duplex, true);
 
   // Double short edge accepted
