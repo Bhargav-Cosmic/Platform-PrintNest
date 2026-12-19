@@ -774,7 +774,7 @@ router.post('/agent/pairing-code', rateLimit({ windowMs: 60 * 60 * 1000, max: 30
  * Detailed Agent Status for Printer & Agent Setup Wizard
  * GET /api/admin/agent/status
  */
-router.get('/agent/status', (req, res) => {
+router.get('/agent/status', async (req, res) => {
   const shopId = resolveShopId(req);
   const shop = store.getShopById(shopId);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -807,6 +807,22 @@ router.get('/agent/status', (req, res) => {
   }
   const diagnosticsSummary = buildHonestDiagnosticsSummary(shop);
 
+  let resolvedPlanName = shop.subscription_plan || 'Starter';
+  let resolvedPlan = null;
+  try {
+    const sub = await subscriptionService.getShopSubscription(shop.id);
+    if (sub?.planName) resolvedPlanName = sub.planName;
+    resolvedPlan = await subscriptionService.getPlan(resolvedPlanName);
+  } catch (_) {}
+  const fallbackPrinterLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
+  const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
+  const effectivePrinterLimit = Number(
+    resolvedPlan?.maxPrinters ?? resolvedPlan?.max_printers ?? fallbackPrinterLimits[resolvedPlanName] ?? 1
+  );
+  const effectiveXeroxLimit = Number(
+    resolvedPlan?.maxXerox ?? resolvedPlan?.max_xerox ?? fallbackXeroxLimits[resolvedPlanName] ?? (effectivePrinterLimit >= 999 ? 999 : (effectivePrinterLimit >= 2 ? 1 : 0))
+  );
+
   return res.json({
     success: true,
     data: {
@@ -826,9 +842,9 @@ router.get('/agent/status', (req, res) => {
       detected_printers: printers,
       selected_printers: selectedPrinters,
       device_configs: status.device_configs || {},
-      printer_limit: ({ Starter: 1, Growth: 2, Professional: 999 }[shop.subscription_plan] ?? store.subscriptions.find(plan => plan.name === shop.subscription_plan)?.max_printers ?? 1),
-      xerox_limit: ({ Starter: 0, Growth: 1, Professional: 999 }[shop.subscription_plan] ?? 0),
-      subscription_plan: shop.subscription_plan || 'Starter',
+      printer_limit: effectivePrinterLimit,
+      xerox_limit: effectiveXeroxLimit,
+      subscription_plan: resolvedPlan?.name || resolvedPlanName,
       default_printer: defaultPrinter,
       last_test_print: status.last_test_print || null,
       printer_test_results: status.printer_test_results || {},

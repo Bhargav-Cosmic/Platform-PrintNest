@@ -345,9 +345,22 @@ export default function PrinterAndAgentSetup({
       });
       return;
     }
-    const limit = agentData?.printer_limit || 10;
-    if (selectedPrinters.length >= limit) {
-      setError(`Your ${agentData?.subscription_plan || 'current'} plan allows up to ${limit} active device${limit === 1 ? '' : 's'}. Deactivate another printer first.`);
+    const roleForPrinter = (name) => {
+      const detected = printers.find(p => p.name === name);
+      return deviceTypes[name] || deviceConfigs[name]?.device_type || detected?.device_type || 'printer';
+    };
+    const nextRole = roleForPrinter(printer.name);
+    const printerLimit = Number(agentData?.printer_limit ?? 1);
+    const xeroxLimit = Number(agentData?.xerox_limit ?? (printerLimit >= 999 ? 999 : (printerLimit >= 2 ? 1 : 0)));
+    const activePrinterCount = selectedPrinters.filter(n => roleForPrinter(n) !== 'xerox').length;
+    const activeXeroxCount = selectedPrinters.filter(n => roleForPrinter(n) === 'xerox').length;
+    const planLabel = agentData?.subscription_plan || 'current';
+    if (nextRole === 'xerox' && xeroxLimit < 999 && activeXeroxCount >= xeroxLimit) {
+      setError(`Your ${planLabel} plan allows up to ${xeroxLimit} Xerox machine${xeroxLimit === 1 ? '' : 's'}. Deactivate another Xerox machine or upgrade your plan first.`);
+      return;
+    }
+    if (nextRole !== 'xerox' && printerLimit < 999 && activePrinterCount >= printerLimit) {
+      setError(`Your ${planLabel} plan allows up to ${printerLimit} printer${printerLimit === 1 ? '' : 's'}. Deactivate another printer or upgrade your plan first.`);
       return;
     }
     const next = [...selectedPrinters, printer.name];
