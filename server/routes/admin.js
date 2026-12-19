@@ -821,11 +821,12 @@ router.get('/agent/status', async (req, res) => {
   } catch (_) {}
   const fallbackPrinterLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
   const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
+  const canonicalName = resolvedPlan?.name || resolvedPlanName;
   const effectivePrinterLimit = Number(
-    resolvedPlan?.maxPrinters ?? resolvedPlan?.max_printers ?? fallbackPrinterLimits[resolvedPlanName] ?? 1
+    fallbackPrinterLimits[canonicalName] ?? resolvedPlan?.maxPrinters ?? resolvedPlan?.max_printers ?? 1
   );
   const effectiveXeroxLimit = Number(
-    resolvedPlan?.maxXerox ?? resolvedPlan?.max_xerox ?? fallbackXeroxLimits[resolvedPlanName] ?? (effectivePrinterLimit >= 999 ? 999 : (effectivePrinterLimit >= 2 ? 1 : 0))
+    fallbackXeroxLimits[canonicalName] ?? resolvedPlan?.maxXerox ?? resolvedPlan?.max_xerox ?? (effectivePrinterLimit >= 999 ? 999 : (effectivePrinterLimit >= 2 ? 1 : 0))
   );
 
   return res.json({
@@ -930,8 +931,11 @@ router.post('/agent/select-printer', async (req, res) => {
   if (!activePlan) {
     activePlan = store.subscriptions.find(plan => plan.name === (shop.subscription_plan || 'Starter')) || { name: 'Starter', maxPrinters: 1, maxXerox: 0 };
   }
-  const maxPrinters = Number(activePlan.maxPrinters ?? activePlan.max_printers ?? 1);
-  const maxXerox = Number(activePlan.maxXerox ?? activePlan.max_xerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
+  const fallbackPrinterLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
+  const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
+  const canonicalPlanName = activePlan.name || shop.subscription_plan || 'Starter';
+  const maxPrinters = Number(fallbackPrinterLimits[canonicalPlanName] ?? activePlan.maxPrinters ?? activePlan.max_printers ?? 1);
+  const maxXerox = Number(fallbackXeroxLimits[canonicalPlanName] ?? activePlan.maxXerox ?? activePlan.max_xerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
 
   if (printerNames.some(name => !available.some(printer => printer.name === name))) {
     return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });

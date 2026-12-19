@@ -359,7 +359,7 @@ export default function PrinterAndAgentSetup({
     const planLabel = agentData?.subscription_plan || 'current';
     if (nextRole === 'xerox' && xeroxLimit < 999 && activeXeroxCount >= xeroxLimit) {
       const xeroxHint = xeroxLimit === 0
-        ? ' Change Role to "Standard Printer" or upgrade to Growth/Pro first.'
+        ? ' Switch Role below from "High-Speed Xerox" to "General Printer" (or upgrade to Growth/Pro), then click Activate.'
         : ' Deactivate another Xerox machine or upgrade your plan first.';
       setError(`Your ${planLabel} plan allows up to ${xeroxLimit} Xerox machine${xeroxLimit === 1 ? '' : 's'}.${xeroxHint}`);
       return;
@@ -389,13 +389,15 @@ export default function PrinterAndAgentSetup({
   };
 
   const handleDeviceTypeChange = (printerName, deviceType) => {
+    const livePhysicalNames = new Set(physicalPrinters.map(p => p.name));
+    const currentLiveSelected = selectedPrinters.filter(n => livePhysicalNames.has(n));
     const nextTypes = { ...deviceTypes, [printerName]: deviceType };
     const nextConfigs = { ...deviceConfigs, [printerName]: { ...(deviceConfigs[printerName] || {}), device_type: deviceType } };
     setDeviceTypes(nextTypes);
     setDeviceConfigs(nextConfigs);
     savePrinterSelection({
-      nextSelected: selectedPrinters,
-      nextDefault: selectedPrinter,
+      nextSelected: currentLiveSelected,
+      nextDefault: currentLiveSelected.includes(selectedPrinter) ? selectedPrinter : (currentLiveSelected[0] || ''),
       nextTypes,
       nextConfigs,
       customSuccess: `Updated role for "${printerName}" to ${deviceType === 'xerox' ? 'High-Speed Xerox' : 'General Printer'}.`
@@ -925,6 +927,13 @@ export default function PrinterAndAgentSetup({
             </button>
           </div>
 
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <button type="button" onClick={() => setError('')} className="text-red-500 font-bold hover:underline shrink-0">Dismiss</button>
+            </div>
+          )}
+
           {physicalPrinters.length === 0 ? (
             <div className="p-6 rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
               No physical devices available yet. Complete Steps 1 &amp; 2 first.
@@ -1005,7 +1014,7 @@ export default function PrinterAndAgentSetup({
                               : 'bg-white border-slate-300 text-slate-700 hover:border-blue-500 hover:text-blue-700'
                           }`}
                         >
-                          {isActive ? 'Deactivate' : 'Activate'}
+                          {savingPrinter ? 'Saving...' : (isActive ? 'Deactivate' : 'Activate')}
                         </button>
                       </div>
                     </div>
