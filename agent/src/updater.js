@@ -540,9 +540,16 @@ export class AgentUpdater {
       const stagedExe = path.join(stagingDir, `PrintNestAgent-${manifest.version}-x64-Setup.exe`);
 
       this.saveState({ status: 'downloading', progress: 0, error: null });
+      let lastProgressEmit = 0;
       await downloadFn(resolvedUrl, stagedExe, {
         expectedSizeBytes: manifest.size_bytes,
-        onProgress: (pct) => this.saveState({ status: 'downloading', progress: pct })
+        onProgress: (pct) => {
+          const rounded = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+          if (rounded === 0 || rounded === 100 || (rounded - lastProgressEmit) >= 10) {
+            lastProgressEmit = rounded;
+            this.saveState({ status: 'downloading', progress: rounded });
+          }
+        }
       });
 
       this.saveState({ status: 'verifying', progress: 100 });

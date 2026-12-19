@@ -780,7 +780,13 @@ const updater = new AgentUpdater({
   serverUrl: config.serverUrl,
   isBusy: () => busyPrinters.size > 0 || Boolean(currentExecutingJob),
   onStatusChange: (st) => {
-    if (socket?.connected) socket.emit('agent:update_status', st);
+    if (!socket?.connected) return;
+    const prev = globalThis.__lastUpdateEmitState || { status: null, bucket: -1 };
+    const bucket = Math.floor((Number(st?.progress) || 0) / 10);
+    if (prev.status !== st?.status || (st?.status === 'downloading' && bucket !== prev.bucket) || st?.progress === 100) {
+      globalThis.__lastUpdateEmitState = { status: st?.status, bucket };
+      socket.emit('agent:update_status', st);
+    }
   },
   onBeforeExitForUpdate: async (targetVersion) => {
     emitAgentLog('INFO', `Handing off process for silent update to v${targetVersion}...`, { source: 'updater' });
@@ -972,13 +978,22 @@ function setupSocket() {
     emitAgentLog('SUCCESS', `Authenticated for shop "${shopName}" (${selectedPrinterNames.length} active printer(s)).`, { source: 'socket' });
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    let lastSentPrintersSig = '';
+    let lastSentPrintersAt = 0;
     heartbeatTimer = setInterval(() => {
       if (!socket?.connected) return;
       void queryAgentCapabilities().then((capabilities) => {
         if (!socket?.connected) return;
+        const printersSig = JSON.stringify(cachedPrinters.map(p => [p.name, p.is_online, p.is_busy, p.status?.state, p.alerts]));
+        const nowMs = Date.now();
+        const includePrinters = printersSig !== lastSentPrintersSig || (nowMs - lastSentPrintersAt) > 5 * 60 * 1000;
+        if (includePrinters) {
+          lastSentPrintersSig = printersSig;
+          lastSentPrintersAt = nowMs;
+        }
         socket.emit('agent:heartbeat', {
           version: config.version,
-          printers: cachedPrinters,
+          ...(includePrinters ? { printers: cachedPrinters } : {}),
           capabilities,
           sumatra_health: sumatraHealth,
           update_status: updater.state,
@@ -986,7 +1001,7 @@ function setupSocket() {
         });
       }).catch(() => {});
       void drainJobQueue();
-    }, 15_000);
+    }, 60_000);
 
     if (printerInventoryTimer) clearInterval(printerInventoryTimer);
     printerInventoryTimer = setInterval(async () => {

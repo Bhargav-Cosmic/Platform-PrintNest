@@ -343,15 +343,16 @@ io.on('connection', (socket) => {
     if (!socket.isAgent || !socket.shopId) return;
     const shop = store.getShopById(socket.shopId);
     if (!shop) return;
-    const incomingPrinters = Array.isArray(data.printers) ? data.printers : shop.agent_status.detected_printers;
-    const printers = incomingPrinters.map(printer => ({
+    const prevStatus = shop.agent_status || {};
+    const incomingPrinters = Array.isArray(data.printers) ? data.printers : prevStatus.detected_printers;
+    const printers = (Array.isArray(incomingPrinters) ? incomingPrinters : []).map(printer => ({
       ...printer,
-      device_type: shop.agent_status?.device_configs?.[printer.name]?.device_type
-        || shop.agent_status?.detected_printers?.find(existing => existing.name === printer.name)?.device_type
+      device_type: prevStatus?.device_configs?.[printer.name]?.device_type
+        || prevStatus?.detected_printers?.find(existing => existing.name === printer.name)?.device_type
         || printer.device_type
         || 'printer'
     }));
-    const baseStatus = { ...shop.agent_status };
+    const baseStatus = { ...prevStatus };
     if (data.sumatra_health?.status === 'PASS') {
       if (baseStatus.last_test_print?.status === 'failed' && /sumatrapdf|PATH/i.test(baseStatus.last_test_print?.error_message || '')) {
         delete baseStatus.last_test_print;
@@ -370,7 +371,25 @@ io.on('connection', (socket) => {
       ...(data.current_job !== undefined ? { current_job: data.current_job } : {})
     };
     store.updateShop(socket.shopId, { agent_status: updatedAgentStatus });
-    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+
+    // Only broadcast AGENT_STATUS_CHANGED over WebSocket when meaningful state changes
+    // (or every 5 min as a safety refresh) to avoid multi-GB idle heartbeat egress.
+    const nextSig = JSON.stringify({
+      c: true,
+      v: updatedAgentStatus.version || null,
+      j: updatedAgentStatus.current_job?.job_id || updatedAgentStatus.current_job || null,
+      s: updatedAgentStatus.sumatra_health?.status || null,
+      u: updatedAgentStatus.update_status?.status || null,
+      up: Math.floor((Number(updatedAgentStatus.update_status?.progress) || 0) / 10),
+      p: printers.map(p => [p.name, p.is_online, p.is_busy, p.status?.state, p.device_type])
+    });
+    const lastBc = globalThis.__lastAgentBroadcast?.get(socket.shopId);
+    const nowMs = Date.now();
+    if (!lastBc || lastBc.sig !== nextSig || (nowMs - lastBc.at) > 5 * 60 * 1000) {
+      if (!globalThis.__lastAgentBroadcast) globalThis.__lastAgentBroadcast = new Map();
+      globalThis.__lastAgentBroadcast.set(socket.shopId, { sig: nextSig, at: nowMs });
+      io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+    }
   });
 
   // 1b. Method B (Visual / Automated Desktop UI Agent) removed — Method A only.
@@ -437,13 +456,21 @@ io.on('connection', (socket) => {
     if (!socket.isAgent || !socket.shopId) return;
     const shop = store.getShopById(socket.shopId);
     if (!shop) return;
+    const prevStatus = shop.agent_status?.update_status || {};
     const updatedAgentStatus = {
       ...shop.agent_status,
       update_status: updateStatus
     };
     store.updateShop(socket.shopId, { agent_status: updatedAgentStatus });
-    io.to(`shop_${socket.shopId}`).emit('AGENT_UPDATE_STATUS', updateStatus);
-    io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+    const statusChanged = prevStatus.status !== updateStatus.status || prevStatus.latest_version !== updateStatus.latest_version;
+    const prevBucket = Math.floor((Number(prevStatus.progress) || 0) / 10);
+    const nextBucket = Math.floor((Number(updateStatus.progress) || 0) / 10);
+    if (statusChanged || nextBucket !== prevBucket || updateStatus.progress === 100) {
+      io.to(`shop_${socket.shopId}`).emit('AGENT_UPDATE_STATUS', updateStatus);
+    }
+    if (statusChanged) {
+      io.to(`shop_${socket.shopId}`).emit('AGENT_STATUS_CHANGED', updatedAgentStatus);
+    }
   });
 
   // 2. Desktop Agent Job Status Update (ACK)

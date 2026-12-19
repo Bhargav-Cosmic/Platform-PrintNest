@@ -140,6 +140,11 @@ router.get('/update-manifest', (req, res) => {
  * GET /api/agent/download
  */
 router.get('/download', (req, res) => {
+  const remoteUrl = resolveRemoteInstallerUrl();
+  if (remoteUrl) {
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.redirect(302, remoteUrl);
+  }
   const targetPath = resolveInstallerPath();
   if (targetPath) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -151,15 +156,17 @@ router.get('/download', (req, res) => {
       }
     });
   }
-  const remoteUrl = resolveRemoteInstallerUrl();
-  if (remoteUrl) {
-    res.setHeader('Cache-Control', 'no-cache');
-    return res.redirect(302, remoteUrl);
-  }
   return res.status(404).json({ success: false, message: 'Installer executable not found.' });
 });
 
 router.head('/download', (req, res) => {
+  const manifest = readSignedUpdateManifest();
+  const remoteUrl = resolveRemoteInstallerUrl(manifest);
+  if (remoteUrl) {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Location', remoteUrl);
+    return res.status(302).end();
+  }
   const targetPath = resolveInstallerPath();
   if (targetPath) {
     const stat = fs.statSync(targetPath);
@@ -168,13 +175,6 @@ router.head('/download', (req, res) => {
     res.setHeader('Content-Length', stat.size);
     res.setHeader('Cache-Control', 'no-cache');
     return res.status(200).end();
-  }
-  const manifest = readSignedUpdateManifest();
-  const remoteUrl = resolveRemoteInstallerUrl(manifest);
-  if (remoteUrl) {
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Location', remoteUrl);
-    return res.status(302).end();
   }
   return res.status(404).end();
 });
