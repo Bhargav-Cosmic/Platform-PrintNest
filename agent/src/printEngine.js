@@ -182,6 +182,23 @@ async function convertPdfToGrayscale(inputPdfPath, outputPdfPath, timeoutMs = 45
   return { converted: false, path: inputPdfPath };
 }
 
+export async function convertPdfToGrayscaleNative(inputPdfPath, outputPdfPath, helperPath, timeoutMs = 45000) {
+  if (!helperPath || !fs.existsSync(helperPath)) return { converted: false, path: inputPdfPath };
+  try {
+    const payload = await runPrinterHelperJson(
+      helperPath,
+      ['--pdf-to-gray', '--file', inputPdfPath, '--output-file', outputPdfPath],
+      timeoutMs
+    );
+    if (payload?.ok && fs.existsSync(outputPdfPath) && fs.statSync(outputPdfPath).size > 0) {
+      return { converted: true, path: outputPdfPath };
+    }
+  } catch (_) {
+    // Cleanly fall back to original PDF if WinRT PDF conversion is unavailable
+  }
+  return { converted: false, path: inputPdfPath };
+}
+
 export class PrintDownloadError extends Error {
   constructor(message, { statusCode = null, url = '', code = 'DOWNLOAD_FAILED', cause = null } = {}) {
     super(message, cause ? { cause } : undefined);
@@ -476,7 +493,33 @@ function runPrinterHelperJson(helperPath, args, timeoutMs = 5000) {
   });
 }
 
-async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 5000, onProgress = null } = {}) {
+async function observeExactSpoolerJob(helperPath, printerName, documentName, { timeoutMs = 1200, onProgress = null } = {}) {
+  const effectiveHelper = (helperPath && fs.existsSync(helperPath)) ? helperPath : resolveNativePrinterExecutable();
+  if (effectiveHelper) {
+    try {
+      const clampedMs = Math.max(200, Math.min(60000, Number(timeoutMs) || 1200));
+      const combined = await runPrinterHelperJson(
+        effectiveHelper,
+        ['--find-and-poll-job', '--printer', printerName, '--document', documentName, '--timeout-ms', String(clampedMs)],
+        Math.max(5000, clampedMs + 3000)
+      );
+      const jobId = Number.isInteger(Number(combined.job_id)) && Number(combined.job_id) > 0 ? Number(combined.job_id) : null;
+      const observed = String(combined.state || 'not_found').toLowerCase();
+      if (jobId !== null) {
+        onProgress?.({ step: 'spooler_status', state: observed, spooler_job_id: jobId });
+      }
+      if (observed === 'printed') return { status: 'ready', spoolerCompletion: 'confirmed', jobId };
+      if (observed === 'error' || observed === 'deleted') {
+        return { status: 'failed', spoolerCompletion: 'failed', jobId, error: `Windows Spooler reported ${observed} for job ${jobId} on "${printerName}".` };
+      }
+      if (observed === 'not_found' || jobId === null) {
+        return { status: 'submitted', spoolerCompletion: 'not_observable', jobId };
+      }
+      return { status: 'submitted', spoolerCompletion: 'spooling', jobId, lastObservedState: observed };
+    } catch (_) {
+      // Fall back to multi-call --find-job / --poll-job only if single-shot helper failed unexpectedly
+    }
+  }
   const deadline = Date.now() + timeoutMs;
   const findDeadline = Date.now() + Math.min(timeoutMs, 1500);
   let jobId = null;
@@ -727,9 +770,10 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   }
 
   let resolvedExecutable;
-  const nativePrinterExe = (options.engine !== 'sumatra' && spawnProcess === spawn && process.platform === 'win32' && !printerCapabilities?.is_virtual)
+  const helperExe = (spawnProcess === spawn && process.platform === 'win32' && !printerCapabilities?.is_virtual)
     ? resolveNativePrinterExecutable(options.nativePrinterPath, pathExists)
     : null;
+  const nativePrinterExe = options.engine !== 'sumatra' ? helperExe : null;
   if (!nativePrinterExe) {
     try { resolvedExecutable = resolveExecutable(sumatraPath, pathExists); }
     catch (error) {
@@ -761,17 +805,43 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
 
   const applyDriverConfig = async () => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName) return null;
-    const escaped = printerName.replace(/'/g, "''");
-    const targetDuplex = mapping.summary.sides === 'double_short'
+    const targetSides = ['double', 'double_long', 'double_short'].includes(mapping.summary.sides)
+      ? mapping.summary.sides
+      : 'single';
+    const targetDuplex = targetSides === 'double_short'
       ? 'TwoSidedShortEdge'
-      : (['double', 'double_long'].includes(mapping.summary.sides) ? 'TwoSidedLongEdge' : 'OneSided');
-    const targetColor = mapping.summary.color === 'color' ? '$true' : '$false';
+      : (targetSides === 'single' ? 'OneSided' : 'TwoSidedLongEdge');
+    const targetColorStr = mapping.summary.color === 'color' ? 'color' : 'bw';
+    const targetColor = targetColorStr === 'color' ? '$true' : '$false';
     const targetCollate = printConfig.collate === false ? '$false' : '$true';
     const rawPaper = String(mapping.summary.paperSize || 'A4').trim();
     const safePaper = /^(A3|A4|A5|Letter|Legal|Tabloid|Ledger)$/i.test(rawPaper) ? rawPaper : '';
     const rawTray = String(mapping.summary.tray || '').trim();
     const isAutoTray = ['', 'auto', 'automatic', 'default', 'any', 'printer_auto'].includes(rawTray.toLowerCase());
     const safeTray = (!isAutoTray && /^[A-Za-z0-9 _.-]{1,64}$/.test(rawTray)) ? rawTray.replace(/'/g, "''") : '';
+
+    if (helperExe) {
+      try {
+        const nativeCfgArgs = [
+          '--apply-driver-config',
+          '--printer', printerName,
+          '--sides', targetSides,
+          '--color', targetColorStr,
+          '--collate', printConfig.collate === false ? 'false' : 'true',
+          ...(safePaper ? ['--paper', safePaper] : []),
+          ...(!isAutoTray && rawTray ? ['--tray', rawTray] : [])
+        ];
+        const parsed = await runPrinterHelperJson(helperExe, nativeCfgArgs, 4000);
+        if (Array.isArray(parsed?.warnings)) {
+          for (const w of parsed.warnings) mapping.warnings.push(w);
+        }
+        return { ...parsed, usedNative: true };
+      } catch (_) {
+        // Fall through to PowerShell fallback below
+      }
+    }
+
+    const escaped = printerName.replace(/'/g, "''");
     const script = [
       "$ErrorActionPreference = 'Stop'",
       `$p = '${escaped}'`,
@@ -806,6 +876,15 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
 
   const restoreDriverConfig = async (saved) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
+    if (saved.usedNative) {
+      if (!saved.changed || !saved.origXmlB64 || !helperExe) return;
+      await runPrinterHelperJson(
+        helperExe,
+        ['--restore-driver-config', '--printer', printerName, '--orig-xml-b64', saved.origXmlB64],
+        4000
+      ).catch(() => {});
+      return;
+    }
     const escaped = printerName.replace(/'/g, "''");
     const cmds = ["$ErrorActionPreference = 'SilentlyContinue'", `$p = '${escaped}'`];
     if (saved.origDuplex && /^(OneSided|TwoSidedLongEdge|TwoSidedShortEdge)$/.test(saved.origDuplex)) {
@@ -946,8 +1025,8 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             } else if (process.platform !== 'win32' || spawnProcess !== spawn) {
               spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
             } else {
-              spool = await observeExactSpoolerJob(options.nativePrinterPath, printerName, path.basename(filePath), {
-                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 5000,
+              spool = await observeExactSpoolerJob(options.nativePrinterPath || helperExe, printerName, path.basename(sumatraRotatedPath || filePath), {
+                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 1200,
                 onProgress: options.onProgress
               });
             }
@@ -1011,9 +1090,15 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
     let finalPrintPath = prepared.path;
     const isBw = ['bw', 'black_and_white', 'monochrome'].includes(String(printConfig.color_mode || 'bw').toLowerCase());
-    if (isBw && !options.mockSpooler) {
+    if (isBw && !options.mockSpooler && (!options.spawnProcess || options.forceNativeGrayscale)) {
       try {
-        const grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
+        let grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
+        if (!grayRes.converted) {
+          const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
+          if (nativeHelper) {
+            grayRes = await convertPdfToGrayscaleNative(prepared.path, grayPath, nativeHelper);
+          }
+        }
         if (grayRes.converted) {
           finalPrintPath = grayRes.path;
           grayGenerated = true;

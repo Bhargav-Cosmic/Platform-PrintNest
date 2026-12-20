@@ -1227,7 +1227,11 @@ async function drainJobQueue() {
       rerunDrainQueue = false;
       const pendingJobs = jobQueue.getAllJobs().filter(item => item.status === 'pending');
       if (pendingJobs.length === 0) break;
+      if (cachedPrinters.length === 0) {
       await refreshPrinterInventory(false);
+    } else if ((Date.now() - lastDiscoveryAt) >= 35_000) {
+      void refreshPrinterInventory(false).catch(() => {});
+    }
       for (const job of pendingJobs) {
         if (pendingExecutionMode) return;
         const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
@@ -1335,7 +1339,11 @@ async function processPrintJob(job, selectedPrinter) {
       throw new Error('This order does not include any printable document file.');
     }
 
-    await refreshPrinterInventory(false);
+    if (cachedPrinters.length === 0) {
+      await refreshPrinterInventory(false);
+    } else if ((Date.now() - lastDiscoveryAt) >= 35_000) {
+      void refreshPrinterInventory(false).catch(() => {});
+    }
     const currentPrinter = findCompatiblePrinter(cachedPrinters, {
       colorMode: job.print_config?.color_mode || 'bw',
       sides: job.print_config?.sides || 'single',
@@ -1354,22 +1362,27 @@ async function processPrintJob(job, selectedPrinter) {
     socket?.emit('agent:job_update', { job_id: job.job_id, status: 'downloading', printer_name: currentPrinter.name, is_test: job.is_test });
     emitAgentLog('INFO', `Downloading ${jobFiles.length} document(s)...`, { job_id: job.job_id, printer_name: currentPrinter.name });
 
-    const localFiles = [];
-    let refreshedOnce = false;
-    for (let index = 0; index < jobFiles.length; index += 1) {
+    let refreshPromise = null;
+    const downloadOne = async (index) => {
       const file = jobFiles[index];
       const localFilePath = path.join(cacheDir, `${safeJobId}_${index + 1}.pdf`);
       try {
         await downloadDocument(file.url, localFilePath, config.serverUrl);
       } catch (dlErr) {
-        if (dlErr.statusCode === 404 && !job.is_test && !refreshedOnce && shopToken) {
-          refreshedOnce = true;
-          emitAgentLog('WARNING', 'Download returned HTTP 404 (expired or consumed grant); requesting fresh authorized grant...', { job_id: job.job_id, printer_name: currentPrinter.name });
-          const refreshed = await refreshJobGrants(job.job_id, Boolean(job.retry_authorized));
+        if (dlErr.statusCode === 404 && !job.is_test && shopToken) {
+          if (!refreshPromise) {
+            emitAgentLog('WARNING', 'Download returned HTTP 404 (expired or consumed grant); requesting fresh authorized grant...', { job_id: job.job_id, printer_name: currentPrinter.name });
+            refreshPromise = refreshJobGrants(job.job_id, Boolean(job.retry_authorized)).then((refreshed) => {
+              if (Array.isArray(refreshed?.files)) {
+                jobFiles = refreshed.files;
+                jobQueue.updateStatus(job.job_id, 'downloading', { files: refreshed.files, file_url: refreshed.file_url });
+              }
+              return refreshed;
+            });
+          }
+          const refreshed = await refreshPromise;
           if (Array.isArray(refreshed?.files) && refreshed.files[index]?.url) {
-            jobFiles = refreshed.files;
-            jobQueue.updateStatus(job.job_id, 'downloading', { files: refreshed.files, file_url: refreshed.file_url });
-            await downloadDocument(jobFiles[index].url, localFilePath, config.serverUrl);
+            await downloadDocument(refreshed.files[index].url, localFilePath, config.serverUrl);
           } else {
             throw dlErr;
           }
@@ -1377,8 +1390,9 @@ async function processPrintJob(job, selectedPrinter) {
           throw dlErr;
         }
       }
-      localFiles.push({ localFilePath, file });
-    }
+      return { localFilePath, file };
+    };
+    const localFiles = await Promise.all(jobFiles.map((_, index) => downloadOne(index)));
 
     // Stage 2: Validating PDF and SumatraPDF executable
     jobQueue.updateStatus(job.job_id, 'validating', { printer_name: currentPrinter.name });
@@ -1422,7 +1436,7 @@ async function processPrintJob(job, selectedPrinter) {
           nativePrinterPath,
           engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
           uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
-          spoolerTimeoutMs: config.spoolerTimeoutMs || 5000,
+          spoolerTimeoutMs: config.spoolerTimeoutMs || 1200,
           timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
           onProgress: progress => socket?.emit('agent:job_update', {
             job_id: job.job_id,

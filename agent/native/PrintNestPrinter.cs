@@ -4,13 +4,17 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Printing;
+using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Printing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Diagnostics;
 using System.Windows.Automation;
+using System.Xml;
 using Windows.Data.Pdf;
 using Windows.Foundation;
 using Windows.Storage;
@@ -66,6 +70,35 @@ namespace PrintNestNative
 
         [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool EnumJobs(IntPtr hPrinter, uint firstJob, uint noJobs, uint level, IntPtr jobs, uint bufferSize, out uint bytesNeeded, out uint jobsReturned);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetPrinter(IntPtr hPrinter, uint level, IntPtr pPrinter, uint cbBuf, out uint pcbNeeded);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PRINTER_INFO_2
+        {
+            public IntPtr pServerName;
+            public IntPtr pPrinterName;
+            public IntPtr pShareName;
+            public IntPtr pPortName;
+            public IntPtr pDriverName;
+            public IntPtr pComment;
+            public IntPtr pLocation;
+            public IntPtr pDevMode;
+            public IntPtr pSepFile;
+            public IntPtr pPrintProcessor;
+            public IntPtr pDatatype;
+            public IntPtr pParameters;
+            public IntPtr pSecurityDescriptor;
+            public uint Attributes;
+            public uint Priority;
+            public uint DefaultPriority;
+            public uint StartTime;
+            public uint UntilTime;
+            public uint Status;
+            public uint cJobs;
+            public uint AveragePPM;
+        }
 
         [DllImport("kernel32.dll")]
         public static extern IntPtr GlobalLock(IntPtr hMem);
@@ -149,8 +182,11 @@ namespace PrintNestNative
         public double ScalePercent = 100.0;
         public bool Collate = true;
         public int Dpi = 300;
+        public int GrayDpi = 0;
         public int TargetProcessId;
         public int TimeoutSeconds = 30;
+        public int TimeoutMs = 1200;
+        public string OrigXmlB64 = "";
     }
 
     internal static class JsonHelper
@@ -207,6 +243,22 @@ namespace PrintNestNative
                 {
                     return RunFindJob(opts);
                 }
+                if (opts.Command == "find-and-poll-job")
+                {
+                    return RunFindAndPollJob(opts);
+                }
+                if (opts.Command == "apply-driver-config")
+                {
+                    return RunApplyDriverConfig(opts);
+                }
+                if (opts.Command == "restore-driver-config")
+                {
+                    return RunRestoreDriverConfig(opts);
+                }
+                if (opts.Command == "pdf-to-gray")
+                {
+                    return RunPdfToGray(opts);
+                }
                 if (opts.Command == "hold-mutex")
                 {
                     return RunHoldMutex(opts);
@@ -252,6 +304,10 @@ namespace PrintNestNative
                     case "--check-desktop": opts.Command = "check-desktop"; break;
                     case "--poll-job": opts.Command = "poll-job"; break;
                     case "--find-job": opts.Command = "find-job"; break;
+                    case "--find-and-poll-job": opts.Command = "find-and-poll-job"; break;
+                    case "--apply-driver-config": opts.Command = "apply-driver-config"; break;
+                    case "--restore-driver-config": opts.Command = "restore-driver-config"; break;
+                    case "--pdf-to-gray": opts.Command = "pdf-to-gray"; break;
                     case "--hold-mutex": opts.Command = "hold-mutex"; break;
                     case "--print": opts.Command = "print"; break;
                     case "--automate-print-dialog": opts.Command = "automate-print-dialog"; break;
@@ -290,8 +346,17 @@ namespace PrintNestNative
                     case "--collate": opts.Collate = NextArg(args, ref i).ToLowerInvariant() != "false"; break;
                     case "--dpi":
                         int dpi;
-                        if (int.TryParse(NextArg(args, ref i), out dpi)) opts.Dpi = Math.Max(150, Math.Min(600, dpi));
+                        if (int.TryParse(NextArg(args, ref i), out dpi))
+                        {
+                            opts.Dpi = Math.Max(120, Math.Min(600, dpi));
+                            opts.GrayDpi = opts.Dpi;
+                        }
                         break;
+                    case "--timeout-ms":
+                        int tms;
+                        if (int.TryParse(NextArg(args, ref i), out tms)) opts.TimeoutMs = Math.Max(200, Math.Min(60000, tms));
+                        break;
+                    case "--orig-xml-b64": opts.OrigXmlB64 = NextArg(args, ref i); break;
                 }
             }
             return opts;
@@ -1158,6 +1223,465 @@ namespace PrintNestNative
                 Thread.Sleep(200);
             }
             return null;
+        }
+
+        private static byte[] ReadAllStreamBytes(Stream s)
+        {
+            s.Position = 0;
+            using (var ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+
+        private static bool IsPrinterWorkOffline(string printerName)
+        {
+            IntPtr handle;
+            if (!NativeWin32.OpenPrinter(printerName, out handle, IntPtr.Zero))
+                return false;
+            try
+            {
+                uint needed = 0;
+                NativeWin32.GetPrinter(handle, 2, IntPtr.Zero, 0, out needed);
+                if (needed == 0) return false;
+                IntPtr buf = Marshal.AllocHGlobal((int)needed);
+                try
+                {
+                    if (!NativeWin32.GetPrinter(handle, 2, buf, needed, out needed)) return false;
+                    var info = (NativeWin32.PRINTER_INFO_2)Marshal.PtrToStructure(buf, typeof(NativeWin32.PRINTER_INFO_2));
+                    const uint WORK_OFFLINE = 0x00000400;
+                    const uint STATUS_OFFLINE = 0x00000080;
+                    return (info.Attributes & WORK_OFFLINE) != 0 || (info.Status & STATUS_OFFLINE) != 0;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            catch { return false; }
+            finally { NativeWin32.ClosePrinter(handle); }
+        }
+
+        private static int RunApplyDriverConfig(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--printer is required.\"}");
+                return 2;
+            }
+            if (IsPrinterWorkOffline(opts.Printer))
+            {
+                Console.WriteLine("{\"ok\":true,\"blockedOffline\":true,\"changed\":false,\"existingJobs\":[],\"warnings\":[]}");
+                return 0;
+            }
+
+            var existingIds = new List<int>();
+            try { existingIds = ReadSpoolJobs(opts.Printer).Select(j => j.Id).ToList(); } catch { }
+
+            var warnings = new List<string>();
+            bool changed = false;
+            string origXmlB64 = "";
+
+            try
+            {
+                using (var srv = new LocalPrintServer())
+                using (var queue = srv.GetPrintQueue(opts.Printer))
+                {
+                    var cap = queue.GetPrintCapabilities();
+                    var ticket = queue.UserPrintTicket ?? queue.DefaultPrintTicket;
+                    if (ticket != null)
+                    {
+                        using (var xmlStream = ticket.GetXmlStream())
+                        {
+                            origXmlB64 = Convert.ToBase64String(ReadAllStreamBytes(xmlStream));
+                        }
+
+                        var delta = new PrintTicket();
+
+                        // 1. Duplexing (TwoSidedShortEdge / TwoSidedLongEdge / OneSided)
+                        var targetDup = opts.Sides == "double_short" ? Duplexing.TwoSidedShortEdge
+                            : ((opts.Sides == "double" || opts.Sides == "double_long") ? Duplexing.TwoSidedLongEdge : Duplexing.OneSided);
+                        if (cap.DuplexingCapability.Contains(targetDup) && ticket.Duplexing != targetDup)
+                        {
+                            delta.Duplexing = targetDup;
+                            changed = true;
+                        }
+
+                        // 2. Color / Monochrome (explicitly set both directions so Color <-> B&W always switches)
+                        bool wantColor = opts.Color == "color" || opts.Color == "colour";
+                        OutputColor? targetCol = null;
+                        if (wantColor)
+                        {
+                            if (cap.OutputColorCapability.Contains(OutputColor.Color)) targetCol = OutputColor.Color;
+                        }
+                        else
+                        {
+                            if (cap.OutputColorCapability.Contains(OutputColor.Monochrome)) targetCol = OutputColor.Monochrome;
+                            else if (cap.OutputColorCapability.Contains(OutputColor.Grayscale)) targetCol = OutputColor.Grayscale;
+                        }
+                        if (targetCol.HasValue && ticket.OutputColor != targetCol.Value)
+                        {
+                            delta.OutputColor = targetCol.Value;
+                            changed = true;
+                        }
+
+                        // 3. Collation
+                        var targetColl = opts.Collate ? Collation.Collated : Collation.Uncollated;
+                        if (cap.CollationCapability.Contains(targetColl) && ticket.Collation != targetColl)
+                        {
+                            delta.Collation = targetColl;
+                            changed = true;
+                        }
+
+                        // 4. PaperSize
+                        string canonPaper = NormalizePaperToken(opts.Paper);
+                        PageMediaSizeName? wantMediaName = canonPaper == "A3" ? PageMediaSizeName.ISOA3
+                            : (canonPaper == "A4" ? PageMediaSizeName.ISOA4
+                            : (canonPaper == "A5" ? PageMediaSizeName.ISOA5
+                            : (canonPaper == "Letter" ? PageMediaSizeName.NorthAmericaLetter
+                            : (canonPaper == "Legal" ? PageMediaSizeName.NorthAmericaLegal
+                            : (canonPaper == "Tabloid" || canonPaper == "Ledger" ? PageMediaSizeName.NorthAmericaTabloid : (PageMediaSizeName?)null)))));
+                        if (wantMediaName.HasValue)
+                        {
+                            var matchedMedia = cap.PageMediaSizeCapability.FirstOrDefault(m => m.PageMediaSizeName == wantMediaName.Value);
+                            if (matchedMedia != null && ticket.PageMediaSize?.PageMediaSizeName != matchedMedia.PageMediaSizeName)
+                            {
+                                delta.PageMediaSize = matchedMedia;
+                                changed = true;
+                            }
+                        }
+
+                        // 5. Input Tray (if explicit non-auto tray specified)
+                        string rawTray = (opts.Tray ?? "").Trim();
+                        string rawTrayLow = rawTray.ToLowerInvariant();
+                        if (!string.IsNullOrEmpty(rawTray) &&
+                            rawTrayLow != "default" && rawTrayLow != "auto" && rawTrayLow != "automatic" &&
+                            rawTrayLow != "auto select" && rawTrayLow != "automatically select" &&
+                            rawTrayLow != "any" && rawTrayLow != "printer_auto")
+                        {
+                            foreach (InputBin bin in cap.InputBinCapability)
+                            {
+                                string bStr = bin.ToString();
+                                if (bStr.Equals(rawTray, StringComparison.OrdinalIgnoreCase) ||
+                                    rawTray.IndexOf(bStr, StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    if (ticket.InputBin != bin)
+                                    {
+                                        delta.InputBin = bin;
+                                        changed = true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (changed)
+                        {
+                            var validated = queue.MergeAndValidatePrintTicket(ticket, delta);
+                            queue.UserPrintTicket = validated.ValidatedPrintTicket;
+                            queue.Commit();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                warnings.Add("Fast driver config note: " + ex.Message);
+            }
+
+            Console.WriteLine("{"
+                + "\"ok\":true"
+                + ",\"blockedOffline\":false"
+                + ",\"changed\":" + (changed ? "true" : "false")
+                + ",\"origXmlB64\":" + JsonHelper.Esc(origXmlB64)
+                + ",\"existingJobs\":[" + string.Join(",", existingIds) + "]"
+                + ",\"warnings\":[" + string.Join(",", warnings.Select(JsonHelper.Esc)) + "]"
+                + "}");
+            return 0;
+        }
+
+        private static int RunRestoreDriverConfig(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.OrigXmlB64))
+            {
+                Console.WriteLine("{\"ok\":true,\"restored\":false}");
+                return 0;
+            }
+            try
+            {
+                byte[] origBytes = Convert.FromBase64String(opts.OrigXmlB64);
+                using (var srv = new LocalPrintServer())
+                using (var queue = srv.GetPrintQueue(opts.Printer))
+                using (var ms = new MemoryStream(origBytes))
+                {
+                    queue.UserPrintTicket = new PrintTicket(ms);
+                    queue.Commit();
+                }
+                Console.WriteLine("{\"ok\":true,\"restored\":true}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("{\"ok\":false,\"restored\":false,\"error\":" + JsonHelper.Esc(ex.Message) + "}");
+            }
+            return 0;
+        }
+
+        private static int RunFindAndPollJob(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.Document))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--printer and --document are required.\"}");
+                return 2;
+            }
+            int totalMs = Math.Max(200, Math.Min(60000, opts.TimeoutMs));
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(totalMs);
+            DateTime findDeadline = DateTime.UtcNow.AddMilliseconds(Math.Min(totalMs, 600));
+            int? jobId = null;
+
+            while (DateTime.UtcNow < findDeadline)
+            {
+                try
+                {
+                    var found = ReadSpoolJobs(opts.Printer)
+                        .Where(item => string.Equals(item.Document, opts.Document, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(item => item.Id)
+                        .FirstOrDefault();
+                    if (found != null)
+                    {
+                        jobId = found.Id;
+                        string s = SpoolState(found.Status);
+                        if (s == "printed" || s == "error" || s == "deleted")
+                        {
+                            Console.WriteLine("{\"ok\":true,\"job_id\":" + found.Id + ",\"state\":" + JsonHelper.Esc(s) + "}");
+                            return 0;
+                        }
+                        break;
+                    }
+                }
+                catch { break; }
+                Thread.Sleep(120);
+            }
+
+            if (!jobId.HasValue)
+            {
+                Console.WriteLine("{\"ok\":true,\"job_id\":null,\"state\":\"not_found\"}");
+                return 0;
+            }
+
+            string lastState = "spooling";
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    var job = ReadSpoolJobs(opts.Printer).FirstOrDefault(item => item.Id == jobId.Value);
+                    if (job == null)
+                    {
+                        Console.WriteLine("{\"ok\":true,\"job_id\":" + jobId.Value + ",\"state\":\"not_found\"}");
+                        return 0;
+                    }
+                    lastState = SpoolState(job.Status);
+                    if (lastState == "printed" || lastState == "error" || lastState == "deleted")
+                    {
+                        Console.WriteLine("{\"ok\":true,\"job_id\":" + jobId.Value + ",\"state\":" + JsonHelper.Esc(lastState) + "}");
+                        return 0;
+                    }
+                }
+                catch { break; }
+                Thread.Sleep(150);
+            }
+
+            Console.WriteLine("{\"ok\":true,\"job_id\":" + jobId.Value + ",\"state\":" + JsonHelper.Esc(lastState) + "}");
+            return 0;
+        }
+
+        private static byte[] ZlibCompress(byte[] raw)
+        {
+            uint s1 = 1, s2 = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                s1 += raw[i];
+                if (s1 >= 65521) s1 %= 65521;
+                s2 += s1;
+                if (s2 >= 65521) s2 %= 65521;
+            }
+            uint adler = (s2 << 16) | s1;
+
+            using (var ms = new MemoryStream(raw.Length / 4 + 64))
+            {
+                ms.WriteByte(0x78);
+                ms.WriteByte(0x9C);
+                using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, true))
+                {
+                    ds.Write(raw, 0, raw.Length);
+                }
+                ms.WriteByte((byte)((adler >> 24) & 0xFF));
+                ms.WriteByte((byte)((adler >> 16) & 0xFF));
+                ms.WriteByte((byte)((adler >> 8) & 0xFF));
+                ms.WriteByte((byte)(adler & 0xFF));
+                return ms.ToArray();
+            }
+        }
+
+        private static int RunPdfToGray(PrintOptions opts)
+        {
+            if (string.IsNullOrWhiteSpace(opts.File) || !File.Exists(opts.File) || string.IsNullOrWhiteSpace(opts.OutputFile))
+            {
+                Console.Error.WriteLine("{\"ok\":false,\"code\":\"INVALID_ARGUMENTS\",\"error\":\"--file and --output-file are required.\"}");
+                return 2;
+            }
+
+            string fullIn = Path.GetFullPath(opts.File);
+            string fullOut = Path.GetFullPath(opts.OutputFile);
+            StorageFile storageFile = WaitWinRtOp(StorageFile.GetFileFromPathAsync(fullIn));
+            PdfDocument pdfDoc = WaitWinRtOp(PdfDocument.LoadFromFileAsync(storageFile));
+            uint pageCount = pdfDoc.PageCount;
+            if (pageCount == 0) throw new InvalidOperationException("PDF contains 0 pages.");
+
+            int targetDpi = opts.GrayDpi > 0 ? opts.GrayDpi : (pageCount > 10 ? 150 : 200);
+            var outMs = new MemoryStream(1024 * 64);
+            var offsets = new List<long>();
+
+            Action<string> writeAscii = s =>
+            {
+                byte[] b = Encoding.ASCII.GetBytes(s);
+                outMs.Write(b, 0, b.Length);
+            };
+            Func<int> startObj = () =>
+            {
+                offsets.Add(outMs.Position);
+                int id = offsets.Count;
+                writeAscii(id.ToString(CultureInfo.InvariantCulture) + " 0 obj\n");
+                return id;
+            };
+            Action endObj = () => writeAscii("\nendobj\n");
+
+            writeAscii("%PDF-1.4\n");
+            outMs.Write(new byte[] { 0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A }, 0, 6);
+            // Reserve IDs: 1 = Catalog, 2 = Pages; will append placeholders and rebuild or lay out page IDs cleanly
+            // Even cleaner: render pages into (imgId, contentId, pageId) after precomputing page object IDs 3,6,9...
+            var pageObjIds = new List<int>();
+            for (int idx = 0; idx < (int)pageCount; idx++)
+                pageObjIds.Add(3 + idx * 3);
+
+            // Object 1: Catalog
+            startObj();
+            writeAscii("<< /Type /Catalog /Pages 2 0 R >>");
+            endObj();
+
+            // Object 2: Pages
+            startObj();
+            writeAscii("<< /Type /Pages /Count " + pageCount.ToString(CultureInfo.InvariantCulture) + " /Kids [");
+            for (int i = 0; i < pageObjIds.Count; i++)
+            {
+                if (i > 0) writeAscii(" ");
+                writeAscii(pageObjIds[i].ToString(CultureInfo.InvariantCulture) + " 0 R");
+            }
+            writeAscii("] >>");
+            endObj();
+
+            for (uint pageIdx = 0; pageIdx < pageCount; pageIdx++)
+            {
+                using (PdfPage page = pdfDoc.GetPage(pageIdx))
+                {
+                    double wPt = page.Size.Width * 72.0 / 96.0;
+                    double hPt = page.Size.Height * 72.0 / 96.0;
+                    uint renderW = Math.Max(1u, (uint)Math.Round(wPt * targetDpi / 72.0));
+                    uint renderH = Math.Max(1u, (uint)Math.Round(hPt * targetDpi / 72.0));
+
+                    byte[] compressedGray;
+                    int imgW, imgH;
+                    using (var memStream = new InMemoryRandomAccessStream())
+                    {
+                        var renderOpts = new PdfPageRenderOptions
+                        {
+                            DestinationWidth = renderW,
+                            DestinationHeight = renderH
+                        };
+                        WaitWinRtAction(page.RenderToStreamAsync(memStream, renderOpts));
+                        uint len = (uint)memStream.Size;
+                        memStream.Seek(0);
+                        byte[] imgBytes = new byte[len];
+                        using (var reader = new DataReader(memStream))
+                        {
+                            WaitWinRtOp(reader.LoadAsync(len));
+                            reader.ReadBytes(imgBytes);
+                        }
+                        using (var msImg = new MemoryStream(imgBytes))
+                        using (var rawBmp = new Bitmap(msImg))
+                        {
+                            Bitmap bmp24 = rawBmp.PixelFormat == PixelFormat.Format24bppRgb
+                                ? rawBmp
+                                : rawBmp.Clone(new Rectangle(0, 0, rawBmp.Width, rawBmp.Height), PixelFormat.Format24bppRgb);
+                            try
+                            {
+                                imgW = bmp24.Width;
+                                imgH = bmp24.Height;
+                                var bmpData = bmp24.LockBits(new Rectangle(0, 0, imgW, imgH), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                                try
+                                {
+                                    int stride = Math.Abs(bmpData.Stride);
+                                    byte[] rgbBuf = new byte[stride * imgH];
+                                    Marshal.Copy(bmpData.Scan0, rgbBuf, 0, rgbBuf.Length);
+                                    byte[] grayBuf = new byte[imgW * imgH];
+                                    int dst = 0;
+                                    for (int y = 0; y < imgH; y++)
+                                    {
+                                        int row = y * stride;
+                                        for (int x = 0; x < imgW; x++)
+                                        {
+                                            int p = row + x * 3;
+                                            int b = rgbBuf[p];
+                                            int g = rgbBuf[p + 1];
+                                            int r = rgbBuf[p + 2];
+                                            grayBuf[dst++] = (byte)((77 * r + 150 * g + 29 * b) >> 8);
+                                        }
+                                    }
+                                    compressedGray = ZlibCompress(grayBuf);
+                                }
+                                finally { bmp24.UnlockBits(bmpData); }
+                            }
+                            finally
+                            {
+                                if (!ReferenceEquals(bmp24, rawBmp)) bmp24.Dispose();
+                            }
+                        }
+                    }
+
+                    int pId = startObj(); // Page = 3 + pageIdx*3
+                    int imId = pId + 1;
+                    int csId = pId + 2;
+                    string wStr = wPt.ToString("0.###", CultureInfo.InvariantCulture);
+                    string hStr = hPt.ToString("0.###", CultureInfo.InvariantCulture);
+
+                    writeAscii("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + wStr + " " + hStr + "] /Resources << /XObject << /Im0 " + imId.ToString(CultureInfo.InvariantCulture) + " 0 R >> >> /Contents " + csId.ToString(CultureInfo.InvariantCulture) + " 0 R >>");
+                    endObj();
+
+                    startObj(); // Image XObject
+                    writeAscii("<< /Type /XObject /Subtype /Image /Width " + imgW.ToString(CultureInfo.InvariantCulture) + " /Height " + imgH.ToString(CultureInfo.InvariantCulture) + " /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length " + compressedGray.Length.ToString(CultureInfo.InvariantCulture) + " >>\nstream\n");
+                    outMs.Write(compressedGray, 0, compressedGray.Length);
+                    writeAscii("\nendstream");
+                    endObj();
+
+                    string contentStr = "q\n" + wStr + " 0 0 " + hStr + " 0 0 cm\n/Im0 Do\nQ\n";
+                    byte[] contentBytes = Encoding.ASCII.GetBytes(contentStr);
+                    startObj(); // Page contents
+                    writeAscii("<< /Length " + contentBytes.Length.ToString(CultureInfo.InvariantCulture) + " >>\nstream\n");
+                    outMs.Write(contentBytes, 0, contentBytes.Length);
+                    writeAscii("endstream");
+                    endObj();
+                }
+            }
+
+            long xrefPos = outMs.Position;
+            writeAscii("xref\n0 " + (offsets.Count + 1).ToString(CultureInfo.InvariantCulture) + "\n");
+            writeAscii("0000000000 65535 f \n");
+            for (int i = 0; i < offsets.Count; i++)
+            {
+                writeAscii(offsets[i].ToString("0000000000", CultureInfo.InvariantCulture) + " 00000 n \n");
+            }
+            writeAscii("trailer\n<< /Size " + (offsets.Count + 1).ToString(CultureInfo.InvariantCulture) + " /Root 1 0 R >>\nstartxref\n" + xrefPos.ToString(CultureInfo.InvariantCulture) + "\n%%EOF\n");
+
+            File.WriteAllBytes(fullOut, outMs.ToArray());
+            Console.WriteLine("{\"ok\":true,\"pages\":" + pageCount + ",\"dpi\":" + targetDpi + ",\"output_file\":" + JsonHelper.Esc(fullOut) + "}");
+            return 0;
         }
     }
 }

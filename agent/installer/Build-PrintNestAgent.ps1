@@ -150,6 +150,9 @@ if (-not $nativeBuildSucceeded -and (Test-Path -LiteralPath $cscPath)) {
     & $cscPath /nologo /target:exe /optimize+ /platform:anycpu `
         "/out:$nativeBinary" `
         "/reference:$fwDir\System.Drawing.dll" `
+        "/reference:$fwDir\System.Xml.dll" `
+        "/reference:$fwDir\WPF\System.Printing.dll" `
+        "/reference:$fwDir\WPF\ReachFramework.dll" `
         "/reference:$fwDir\UIAutomationClient.dll" `
         "/reference:$fwDir\UIAutomationTypes.dll" `
         "/reference:$fwDir\System.Runtime.WindowsRuntime.dll" `

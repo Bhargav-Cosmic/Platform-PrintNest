@@ -16,8 +16,15 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Xml" />
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationTypes" />
+    <Reference Include="System.Printing">
+      <HintPath>$(FrameworkCompilerPath)\WPF\System.Printing.dll</HintPath>
+    </Reference>
+    <Reference Include="ReachFramework">
+      <HintPath>$(FrameworkCompilerPath)\WPF\ReachFramework.dll</HintPath>
+    </Reference>
     <Reference Include="System.Runtime.WindowsRuntime">
       <HintPath>$(FrameworkCompilerPath)\System.Runtime.WindowsRuntime.dll</HintPath>
     </Reference>
