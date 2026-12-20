@@ -19,7 +19,8 @@ function shop(overrides = {}) {
 test('shop is open only with an active recent agent during configured hours', () => {
   assert.equal(getShopAvailability(shop(), monday).available, true);
   assert.equal(getShopAvailability(shop({ agent_status: { connected: false, last_seen: monday.toISOString() } }), monday).available, false);
-  assert.equal(getShopAvailability(shop(), new Date(monday.getTime() + 91_000)).available, false);
+  assert.equal(getShopAvailability(shop(), new Date(monday.getTime() + 91_000)).available, true);
+  assert.equal(getShopAvailability(shop(), new Date(monday.getTime() + 151_000)).available, false);
   assert.equal(getShopAvailability(shop(), new Date('2026-11-02T15:00:00.000Z')).available, false);
 });
 

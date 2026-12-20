@@ -662,9 +662,11 @@ export default function SuperAdmin() {
                             className="w-full h-9 px-3 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:border-indigo-400 focus:outline-none"
                           >
                             <option value="Starter">Starter (₹99/mo)</option>
-                            <option value="Growth">Growth (₹349/mo)</option>
-                            <option value="Professional">Professional (₹599/mo)</option>
-                            <option value="Business">Business (₹999/mo)</option>
+                            <option value="Growth">Growth (₹299/mo)</option>
+                            <option value="Professional">Professional (₹499/mo)</option>
+                            {shop.plan && !['Starter', 'Growth', 'Professional'].includes(shop.plan) && (
+                              <option value={shop.plan}>{shop.plan} (Legacy)</option>
+                            )}
                           </select>
                         </div>
 
@@ -951,9 +953,8 @@ export default function SuperAdmin() {
                   className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:bg-white focus:border-indigo-400 focus:outline-none"
                 >
                   <option value="Starter">Starter (₹99/mo)</option>
-                  <option value="Growth">Growth (₹249/mo)</option>
+                  <option value="Growth">Growth (₹299/mo)</option>
                   <option value="Professional">Professional (₹499/mo)</option>
-                  <option value="Business">Business (₹999/mo)</option>
                 </select>
               </div>
 

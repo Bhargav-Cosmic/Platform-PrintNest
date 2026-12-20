@@ -475,7 +475,7 @@ test('Tier 2 - Test 8: Agent periodic heartbeat renewal', async () => {
   assert.equal(hbEvent.payload.connected, true);
 });
 
-test('Tier 2 - Test 9: Strict 45-second timeout transition to offline (verifying 45s threshold)', () => {
+test('Tier 2 - Test 9: Heartbeat timeout transition to offline (150s default for 60s agent heartbeats + custom override)', () => {
   const now = new Date('2026-11-16T12:00:00.000Z');
   const baseShop = {
     id: 'shop_timeout_45s',
@@ -489,30 +489,39 @@ test('Tier 2 - Test 9: Strict 45-second timeout transition to offline (verifying
     }
   };
 
-  // Case A: Agent heartbeat received 30 seconds ago (<= 45s threshold) -> ONLINE
+  // Case A: Agent heartbeat received 90 seconds ago (<= 150s default threshold for 60s heartbeats) -> ONLINE
   const shopOnline = {
     ...baseShop,
     agent_status: {
       connected: true,
-      last_seen: new Date(now.getTime() - 30_000).toISOString()
+      last_seen: new Date(now.getTime() - 90_000).toISOString()
     }
   };
   const statusOnline = getShopAvailability(shopOnline, now);
-  assert.equal(statusOnline.available, true, 'Agent heartbeat within 45s must evaluate as online/available');
+  assert.equal(statusOnline.available, true, 'Agent heartbeat within 150s default must evaluate as online/available');
 
-  // Case B: Agent heartbeat received 46 seconds ago (> 45s threshold) -> OFFLINE
-  // Note: Under the obsolete 90s rule, 46s would be erroneously marked online.
-  // Phase 3D mandates a strict 45s expiration.
+  // Case B: Agent heartbeat received 151 seconds ago (> 150s threshold) -> OFFLINE
   const shopOffline = {
     ...baseShop,
+    agent_status: {
+      connected: true,
+      last_seen: new Date(now.getTime() - 151_000).toISOString()
+    }
+  };
+  const statusOffline = getShopAvailability(shopOffline, now);
+  assert.equal(statusOffline.available, false, 'Agent heartbeat older than 150s must evaluate as offline');
+  assert.match(statusOffline.reason, /offline/i, 'Reason must state print station is offline');
+
+  // Case C: Shop-specific heartbeat_timeout_ms (e.g., 45s) is still respected
+  const shopCustomOffline = {
+    ...baseShop,
+    settings: { ...baseShop.settings, heartbeat_timeout_ms: 45_000 },
     agent_status: {
       connected: true,
       last_seen: new Date(now.getTime() - 46_000).toISOString()
     }
   };
-  const statusOffline = getShopAvailability(shopOffline, now);
-  assert.equal(statusOffline.available, false, 'Agent heartbeat older than 45s must evaluate as offline');
-  assert.match(statusOffline.reason, /offline/i, 'Reason must state print station is offline');
+  assert.equal(getShopAvailability(shopCustomOffline, now).available, false);
 });
 
 test('Tier 2 - Test 10: Immediate socket disconnection handling', async () => {

@@ -108,7 +108,7 @@ export default function SuperAdminSubscriptionsTab({ authHeaders = {} }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {(data?.plans || []).map((plan) => (
             <div key={plan.name} className="rounded-xl border border-slate-200 p-3.5 space-y-2">
               <div className="flex items-center justify-between">
@@ -118,7 +118,9 @@ export default function SuperAdminSubscriptionsTab({ authHeaders = {} }) {
                 </span>
               </div>
               <div className="text-xs font-bold text-slate-700">₹{plan.priceMonthly}/mo · ₹{plan.priceYearly || plan.priceMonthly * 10}/yr</div>
-              <div className="text-[11px] text-slate-500">Orders: {plan.maxOrders ?? '∞'} · Printers: {plan.maxPrinters ?? '∞'}</div>
+              <div className="text-[11px] text-slate-500">
+                Printers: {plan.maxPrinters == null || plan.maxPrinters >= 999 ? '∞' : plan.maxPrinters} · Xerox: {plan.maxXerox == null || plan.maxXerox >= 999 ? '∞' : plan.maxXerox} · Jobs: {plan.maxOrders == null || plan.maxOrders >= 999999 ? '∞' : plan.maxOrders}
+              </div>
               <button
                 type="button"
                 onClick={() => setEditingPlan({ ...plan })}
@@ -133,10 +135,12 @@ export default function SuperAdminSubscriptionsTab({ authHeaders = {} }) {
         {editingPlan && (
           <form onSubmit={handleSavePlan} className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
             <div className="text-sm font-black text-slate-900">Configure Plan: {editingPlan.name || 'New Plan'}</div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
               <input value={editingPlan.name} onChange={e => setEditingPlan({ ...editingPlan, name: e.target.value })} placeholder="Plan Name" className="rounded-lg border px-2.5 py-1.5 bg-white" required />
               <input type="number" value={editingPlan.priceMonthly} onChange={e => setEditingPlan({ ...editingPlan, priceMonthly: Number(e.target.value) })} placeholder="Monthly ₹" className="rounded-lg border px-2.5 py-1.5 bg-white" />
               <input type="number" value={editingPlan.priceYearly || 0} onChange={e => setEditingPlan({ ...editingPlan, priceYearly: Number(e.target.value) })} placeholder="Yearly ₹" className="rounded-lg border px-2.5 py-1.5 bg-white" />
+              <input type="number" value={editingPlan.maxPrinters ?? ''} onChange={e => setEditingPlan({ ...editingPlan, maxPrinters: e.target.value === '' ? null : Number(e.target.value) })} placeholder="Max Printers" className="rounded-lg border px-2.5 py-1.5 bg-white" />
+              <input type="number" value={editingPlan.maxXerox ?? ''} onChange={e => setEditingPlan({ ...editingPlan, maxXerox: e.target.value === '' ? null : Number(e.target.value) })} placeholder="Max Xerox" className="rounded-lg border px-2.5 py-1.5 bg-white" />
               <input type="number" value={editingPlan.maxOrders ?? ''} onChange={e => setEditingPlan({ ...editingPlan, maxOrders: e.target.value === '' ? null : Number(e.target.value) })} placeholder="Order Limit" className="rounded-lg border px-2.5 py-1.5 bg-white" />
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">

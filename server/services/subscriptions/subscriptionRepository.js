@@ -136,12 +136,23 @@ function mapPlan(row) {
     ? (() => { try { return JSON.parse(row.features); } catch { return {}; } })()
     : (row.features || {});
   const servicesEnabled = row.services_enabled ?? true;
+  const maxPrinters = nullableNumber(row.max_printers ?? row.maxPrinters);
+  const rawPriceMonthly = Number(row.price_monthly ?? row.priceMonthly);
+  const derivedMaxXerox = maxPrinters === null
+    ? null
+    : (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+  const rawMaxXerox = features.maxXerox ?? row.max_xerox ?? row.maxXerox ?? defaultPlan.maxXerox ?? derivedMaxXerox;
+  const rawPriceYearly = features.priceYearly ?? row.price_yearly ?? row.priceYearly ?? defaultPlan.priceYearly;
   return {
     id: row.id,
     name: row.name,
-    priceMonthly: Number(row.price_monthly ?? row.priceMonthly),
+    priceMonthly: rawPriceMonthly,
+    priceYearly: rawPriceYearly != null && Number.isFinite(Number(rawPriceYearly)) && Number(rawPriceYearly) > 0
+      ? Number(rawPriceYearly)
+      : Math.round(rawPriceMonthly * 10),
     maxOrders: nullableNumber(row.max_orders ?? row.maxOrders),
-    maxPrinters: nullableNumber(row.max_printers ?? row.maxPrinters),
+    maxPrinters,
+    maxXerox: nullableNumber(rawMaxXerox),
     maxPrintPages: nullableNumber(row.max_print_pages ?? row.maxPrintPages),
     durationDays: Number(row.duration_days ?? row.durationDays ?? 30),
     trialDays: Number(row.trial_days ?? row.trialDays ?? 3),
@@ -197,6 +208,11 @@ function normalizePlanInput(plan, id = undefined) {
   const name = plan.name.trim();
   const maxOrders = integerOrNull(plan.maxOrders ?? null, 'maxOrders');
   const maxPrinters = integerOrNull(plan.maxPrinters ?? null, 'maxPrinters');
+  const defaultMaxXerox = maxPrinters === null ? null : (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+  const maxXerox = integerOrNull(plan.maxXerox ?? defaultMaxXerox, 'maxXerox');
+  const priceYearly = typeof plan.priceYearly === 'number' && Number.isFinite(plan.priceYearly) && plan.priceYearly > 0
+    ? plan.priceYearly
+    : Math.round(plan.priceMonthly * 10);
   const maxPrintPages = integerOrNull(plan.maxPrintPages ?? null, 'maxPrintPages');
   const maxStaffAccounts = integerOrNull(plan.maxStaffAccounts ?? null, 'maxStaffAccounts');
   const storageAllowanceBytes = integerOrNull(plan.storageAllowanceBytes ?? null, 'storageAllowanceBytes');
@@ -204,8 +220,10 @@ function normalizePlanInput(plan, id = undefined) {
     id: id || plan.id || `sub_${randomUUID()}`,
     name,
     priceMonthly: plan.priceMonthly,
+    priceYearly,
     maxOrders,
     maxPrinters,
+    maxXerox,
     maxPrintPages,
     durationDays: plan.durationDays,
     trialDays: plan.trialDays ?? 3,
@@ -236,7 +254,9 @@ function planToDatabase(plan, updatedAt = new Date().toISOString()) {
       allowedAgentTypes: plan.allowedAgentTypes,
       allowedAgentMethods: plan.allowedAgentMethods,
       capabilities: plan.capabilities,
-      commissionRate: plan.commissionRate
+      commissionRate: plan.commissionRate,
+      maxXerox: plan.maxXerox ?? null,
+      priceYearly: plan.priceYearly ?? Math.round(plan.priceMonthly * 10)
     },
     services_enabled: plan.capabilities.orderProcessing !== false
       && plan.capabilities.printerManagement !== false,

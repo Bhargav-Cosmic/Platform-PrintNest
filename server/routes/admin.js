@@ -257,7 +257,14 @@ router.get('/overview', async (req, res) => {
         last_seen: shop.agent_status.last_seen || null,
         ink_toner_status: shop.agent_status.ink_status,
         paper_alerts_status: shop.agent_status.paper_status,
-        detected_printers: shop.agent_status.detected_printers
+        detected_printers: shop.agent_status.detected_printers,
+        selected_printers: (() => {
+          const detected = Array.isArray(shop.agent_status.detected_printers) ? shop.agent_status.detected_printers : [];
+          const detectedNames = new Set(detected.map(p => p.name));
+          const raw = Array.isArray(shop.agent_status.selected_printers) ? shop.agent_status.selected_printers : [];
+          return detected.length > 0 ? raw.filter(name => detectedNames.has(name)) : raw;
+        })(),
+        default_printer: shop.agent_status.default_printer || null
       },
       metrics,
       recent_orders: allOrders.slice(0, 10).map(publicOrder)
@@ -815,7 +822,7 @@ router.get('/agent/status', async (req, res) => {
   let resolvedPlanName = shop.subscription_plan || 'Starter';
   let resolvedPlan = null;
   try {
-    const sub = await subscriptionService.getShopSubscription(shop.id);
+    const sub = await subscriptionService.getSubscription(shop.id);
     if (sub?.planName) resolvedPlanName = sub.planName;
     resolvedPlan = await subscriptionService.getPlan(resolvedPlanName);
   } catch (_) {}
@@ -823,10 +830,10 @@ router.get('/agent/status', async (req, res) => {
   const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
   const canonicalName = resolvedPlan?.name || resolvedPlanName;
   const effectivePrinterLimit = Number(
-    fallbackPrinterLimits[canonicalName] ?? resolvedPlan?.maxPrinters ?? resolvedPlan?.max_printers ?? 1
+    resolvedPlan?.maxPrinters ?? resolvedPlan?.max_printers ?? fallbackPrinterLimits[canonicalName] ?? 1
   );
   const effectiveXeroxLimit = Number(
-    fallbackXeroxLimits[canonicalName] ?? resolvedPlan?.maxXerox ?? resolvedPlan?.max_xerox ?? (effectivePrinterLimit >= 999 ? 999 : (effectivePrinterLimit >= 2 ? 1 : 0))
+    resolvedPlan?.maxXerox ?? resolvedPlan?.max_xerox ?? fallbackXeroxLimits[canonicalName] ?? (effectivePrinterLimit >= 999 ? 999 : (effectivePrinterLimit >= 2 ? 1 : 0))
   );
 
   return res.json({
@@ -924,7 +931,7 @@ router.post('/agent/select-printer', async (req, res) => {
 
   let activePlan = null;
   try {
-    const sub = await subscriptionService.getShopSubscription(shopId);
+    const sub = await subscriptionService.getSubscription(shopId);
     const planName = sub?.planName || shop.subscription_plan || 'Starter';
     activePlan = await subscriptionService.getPlan(planName);
   } catch (_) {}
@@ -934,8 +941,8 @@ router.post('/agent/select-printer', async (req, res) => {
   const fallbackPrinterLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
   const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
   const canonicalPlanName = activePlan.name || shop.subscription_plan || 'Starter';
-  const maxPrinters = Number(fallbackPrinterLimits[canonicalPlanName] ?? activePlan.maxPrinters ?? activePlan.max_printers ?? 1);
-  const maxXerox = Number(fallbackXeroxLimits[canonicalPlanName] ?? activePlan.maxXerox ?? activePlan.max_xerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
+  const maxPrinters = Number(activePlan.maxPrinters ?? activePlan.max_printers ?? fallbackPrinterLimits[canonicalPlanName] ?? 1);
+  const maxXerox = Number(activePlan.maxXerox ?? activePlan.max_xerox ?? fallbackXeroxLimits[canonicalPlanName] ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
 
   if (printerNames.some(name => !available.some(printer => printer.name === name))) {
     return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });
@@ -974,7 +981,12 @@ router.post('/agent/select-printer', async (req, res) => {
     : (printerNames[0] || null);
 
   // Merge preserved device configs even when a device is deactivated
-  const mergedConfigs = { ...existingConfigs };
+  const mergedConfigs = Object.fromEntries(
+    Object.entries(existingConfigs).map(([name, cfg]) => [
+      name,
+      { ...(cfg || {}), active: printerNames.includes(name) }
+    ])
+  );
   for (const p of available) {
     const prev = mergedConfigs[p.name] || {};
     const nextRole = deviceTypes[p.name] === 'xerox' || deviceTypes[p.name] === 'printer'
@@ -999,7 +1011,8 @@ router.post('/agent/select-printer', async (req, res) => {
     }))
   };
 
-  store.updateShop(shopId, { agent_status: updatedStatus });
+  store.updateShop(shopId, { agent_status: updatedStatus }, { skipDatabaseSync: true });
+  await store._syncShopUpdateToDb?.(shopId, { agent_status: updatedStatus });
 
   const io = req.app.get('io');
   if (io) {

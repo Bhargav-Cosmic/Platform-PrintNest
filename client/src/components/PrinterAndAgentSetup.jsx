@@ -348,7 +348,7 @@ export default function PrinterAndAgentSetup({
       return;
     }
     const roleForPrinter = (name) => {
-      const detected = printers.find(p => p.name === name);
+      const detected = detectedPrinters.find(p => p.name === name);
       return deviceTypes[name] || deviceConfigs[name]?.device_type || detected?.device_type || 'printer';
     };
     const nextRole = roleForPrinter(printer.name);
@@ -380,7 +380,9 @@ export default function PrinterAndAgentSetup({
   };
 
   const handleSetDefaultPrinter = (printerName) => {
-    const nextSelected = selectedPrinters.includes(printerName) ? selectedPrinters : [printerName, ...selectedPrinters].slice(0, agentData?.printer_limit || 10);
+    const livePhysicalNames = new Set(physicalPrinters.map(p => p.name));
+    const currentLiveSelected = selectedPrinters.filter(n => livePhysicalNames.has(n));
+    const nextSelected = currentLiveSelected.includes(printerName) ? currentLiveSelected : [printerName, ...currentLiveSelected];
     savePrinterSelection({
       nextSelected,
       nextDefault: printerName,
@@ -405,11 +407,13 @@ export default function PrinterAndAgentSetup({
   };
 
   const handleDefaultTrayChange = (printerName, trayRawName) => {
+    const livePhysicalNames = new Set(physicalPrinters.map(p => p.name));
+    const currentLiveSelected = selectedPrinters.filter(n => livePhysicalNames.has(n));
     const nextConfigs = { ...deviceConfigs, [printerName]: { ...(deviceConfigs[printerName] || {}), default_tray: trayRawName } };
     setDeviceConfigs(nextConfigs);
     savePrinterSelection({
-      nextSelected: selectedPrinters,
-      nextDefault: selectedPrinter,
+      nextSelected: currentLiveSelected,
+      nextDefault: currentLiveSelected.includes(selectedPrinter) ? selectedPrinter : (currentLiveSelected[0] || ''),
       nextConfigs,
       customSuccess: `Mapped default tray for "${printerName}" to "${trayRawName || 'Auto Select'}".`
     });

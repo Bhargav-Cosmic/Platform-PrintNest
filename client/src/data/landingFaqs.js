@@ -27,7 +27,7 @@ export const ALL_FAQS = [
   {
     category: 'general',
     q: 'How does PrintMe keep files private and also support WhatsApp document uploads?',
-    a: 'PrintMe never requires sharing files with a shopkeeper\u2019s personal phone. Customers can either upload directly in their mobile browser OR use PrintMe\u2019s centralized WhatsApp Document Upload tab (on Growth, Professional, and Business plans): tapping Open WhatsApp sends a shop tag, you attach your PDF, Office, or image files, and our bot replies with a private link that redirects straight back to that exact shop\u2019s Print Settings. All uploaded files are encrypted and automatically deleted 30 minutes after printing.'
+    a: 'PrintMe never requires sharing files with a shopkeeper\u2019s personal phone. Customers can either upload directly in their mobile browser OR use PrintMe\u2019s centralized WhatsApp Document Upload tab (on Growth and Professional plans): tapping Open WhatsApp sends a shop tag, you attach your PDF, Office, or image files, and our bot replies with a private link that redirects straight back to that exact shop\u2019s Print Settings. All uploaded files are encrypted and automatically deleted 30 minutes after printing.'
   },
   {
     category: 'general',

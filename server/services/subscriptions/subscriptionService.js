@@ -286,8 +286,8 @@ export function createSubscriptionService({
       const active = plans
         .filter(plan => plan.isActive !== false && plan.name !== 'Business')
         .map(plan => {
-          const override = catalogByName.get(plan.name);
-          return copyPlan(override ? { ...plan, ...override, id: plan.id } : plan);
+          const defaults = catalogByName.get(plan.name);
+          return copyPlan(defaults ? { ...defaults, ...plan, description: plan.description || defaults.description, popular: plan.popular ?? defaults.popular, id: plan.id } : plan);
         });
       return active.sort((a, b) => (Number(a.priceMonthly) || 0) - (Number(b.priceMonthly) || 0));
     }

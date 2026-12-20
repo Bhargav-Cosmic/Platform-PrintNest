@@ -58,7 +58,7 @@ export function getShopAvailability(shop, now = new Date()) {
   }
 
   const heartbeatAt = Date.parse(statusObj?.last_seen || '');
-  const heartbeatTimeout = Number(shop.settings?.heartbeat_timeout_ms || 45_000);
+  const heartbeatTimeout = Number(shop.settings?.heartbeat_timeout_ms || 150_000);
   const agentOnline = Boolean(statusObj?.connected && Number.isFinite(heartbeatAt) && (now.getTime() - heartbeatAt <= heartbeatTimeout));
   if (!agentOnline) {
     return {

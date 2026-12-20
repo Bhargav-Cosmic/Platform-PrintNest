@@ -379,13 +379,34 @@ router.patch('/shops/:id/plan', async (req, res) => {
     updated_at: subscription.updatedAt
   };
 
-  // Clamp selected printers if the downgraded plan allows fewer machines
-  const currentPrinters = shop.agent_status?.selected_printers || [];
-  if (selectedPlan.maxPrinters !== null && currentPrinters.length > selectedPlan.maxPrinters) {
-    updates.agent_status = {
-      ...shop.agent_status,
-      selected_printers: currentPrinters.slice(0, selectedPlan.maxPrinters)
-    };
+  // Clamp selected printers separately by role if the downgraded plan allows fewer machines
+  const detected = Array.isArray(shop.agent_status?.detected_printers) ? shop.agent_status.detected_printers : [];
+  const configs = shop.agent_status?.device_configs || {};
+  const detectedNames = new Set(detected.map(p => p.name));
+  const rawPrinters = Array.isArray(shop.agent_status?.selected_printers) ? shop.agent_status.selected_printers : [];
+  const currentPrinters = detected.length > 0 ? rawPrinters.filter(n => detectedNames.has(n)) : rawPrinters;
+  const maxPrinters = selectedPlan.maxPrinters ?? 999;
+  const maxXerox = selectedPlan.maxXerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+  if (maxPrinters < 999 || maxXerox < 999) {
+    let pCount = 0;
+    let xCount = 0;
+    const clamped = [];
+    for (const name of currentPrinters) {
+      const role = configs[name]?.device_type || detected.find(p => p.name === name)?.device_type || 'printer';
+      if (role === 'xerox') {
+        if (xCount < maxXerox) { clamped.push(name); xCount += 1; }
+      } else if (pCount < maxPrinters) {
+        clamped.push(name);
+        pCount += 1;
+      }
+    }
+    if (clamped.length !== rawPrinters.length) {
+      updates.agent_status = {
+        ...shop.agent_status,
+        selected_printers: clamped,
+        default_printer: clamped.includes(shop.agent_status?.default_printer) ? shop.agent_status.default_printer : (clamped[0] || null)
+      };
+    }
   }
 
   let updated;
@@ -440,7 +461,7 @@ router.post('/shops', async (req, res) => {
     return subscriptionUnavailableResponse(res, error);
   }
 
-  const validPlans = ['Starter', 'Growth', 'Professional', 'Business'];
+  const validPlans = ['Starter', 'Growth', 'Professional'];
   const selectedPlan = validPlans.includes(plan) ? plan : 'Starter';
 
   const id = `shop_${uuidv4().replaceAll('-', '').slice(0, 12)}`;
@@ -746,6 +767,7 @@ router.post('/subscriptions/plans', async (req, res) => {
       maxOrders: req.body?.maxOrders !== undefined ? (req.body.maxOrders === '' || req.body.maxOrders === null ? null : Number(req.body.maxOrders)) : base.maxOrders,
       maxPrintPages: req.body?.maxPrintPages !== undefined ? (req.body.maxPrintPages === '' || req.body.maxPrintPages === null ? null : Number(req.body.maxPrintPages)) : base.maxPrintPages,
       maxPrinters: req.body?.maxPrinters !== undefined ? (req.body.maxPrinters === '' || req.body.maxPrinters === null ? null : Number(req.body.maxPrinters)) : base.maxPrinters,
+      maxXerox: req.body?.maxXerox !== undefined ? (req.body.maxXerox === '' || req.body.maxXerox === null ? null : Number(req.body.maxXerox)) : (base.maxXerox ?? null),
       maxAgents: req.body?.maxAgents !== undefined ? (req.body.maxAgents === '' || req.body.maxAgents === null ? null : Number(req.body.maxAgents)) : (base.maxAgents ?? 2),
       isActive: req.body?.isActive !== undefined ? Boolean(req.body.isActive) : base.isActive,
       capabilities: { ...(base.capabilities || {}), ...mergedFeatures },
