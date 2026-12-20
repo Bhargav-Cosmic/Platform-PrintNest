@@ -160,11 +160,16 @@ test('Phase 3 - 2. Print Settings Normalization & Capability Checks', () => {
   assert.equal(valid.normalized.is_duplex, true);
   assert.equal(valid.normalized.pages_per_sheet, 4);
 
-  // Legacy 'double' normalized to 'double_short'
+  // Legacy 'double' normalized by orientation: Portrait -> double_long, Landscape -> double_short
   const legacyDouble = normalizeAndValidatePrintSettings(mockShopA, { sides: 'double' }, 5);
   assert.equal(legacyDouble.valid, true);
-  assert.equal(legacyDouble.normalized.sides, 'double_short');
+  assert.equal(legacyDouble.normalized.sides, 'double_long');
   assert.equal(legacyDouble.normalized.is_duplex, true);
+
+  const legacyDoubleLandscape = normalizeAndValidatePrintSettings(mockShopA, { sides: 'double', orientation: 'landscape' }, 5);
+  assert.equal(legacyDoubleLandscape.valid, true);
+  assert.equal(legacyDoubleLandscape.normalized.sides, 'double_short');
+  assert.equal(legacyDoubleLandscape.normalized.is_duplex, true);
 
   // Double short edge accepted
   const doubleShort = normalizeAndValidatePrintSettings(mockShopA, { sides: 'double_short' }, 5);

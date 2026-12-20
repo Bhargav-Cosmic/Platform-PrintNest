@@ -364,8 +364,10 @@ export function normalizeAndValidatePrintSettings(shop = {}, input = {}, totalDo
   if (!SUPPORTED_SIDES.includes(rawSides)) {
     return { valid: false, error: `Sides setting "${rawSides}" is invalid. Must be one of: ${SUPPORTED_SIDES.join(', ')}.` };
   }
-  // Default legacy 'double' to 'double_short' across all orientations and N-up layouts
-  const sides = rawSides === 'double' ? 'double_short' : rawSides;
+  // Default legacy 'double' based on orientation so Portrait flips Long Edge (book) and Landscape flips Short Edge (matching rotated feed)
+  const sides = rawSides === 'double'
+    ? (orientation === 'landscape' ? 'double_short' : 'double_long')
+    : rawSides;
   const isDuplex = sides === 'double_long' || sides === 'double_short';
 
   // 7. Pages per sheet (N-up)

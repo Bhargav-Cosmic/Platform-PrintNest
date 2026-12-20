@@ -135,7 +135,7 @@ function supportsPageRange(file) {
 function normalizePrintDocument(file) {
   const settings = { ...createDefaultSettings(), ...(file?.settings || {}) };
   if (settings.printType !== 'xerox') settings.sides = 'single';
-  else if (['double', 'double_long', 'double_short'].includes(settings.sides)) {
+  else if (settings.sides === 'double') {
     settings.sides = getRecommendedDuplexSide(settings.orientation, settings.pagesPerSheet);
   }
   if (!supportsPageRange(file)) {
@@ -886,6 +886,36 @@ export default function PrintSettingsPage() {
                   <small>Both sides</small>
                 </OptionBtn>}
               </div>
+              {isDuplex && (
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    id="opt-sides-double-long"
+                    onClick={() => updateFileSetting(activeDocument, 'sides', 'double_long')}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      currentSettings.sides !== 'double_short'
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <strong className="block text-[11px]">Flip on Long Edge</strong>
+                    <small className="text-[10px] text-slate-500">Portrait / Book flip</small>
+                  </button>
+                  <button
+                    type="button"
+                    id="opt-sides-double-short"
+                    onClick={() => updateFileSetting(activeDocument, 'sides', 'double_short')}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      currentSettings.sides === 'double_short'
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <strong className="block text-[11px]">Flip on Short Edge</strong>
+                    <small className="text-[10px] text-slate-500">Landscape / Top flip</small>
+                  </button>
+                </div>
+              )}
             </SettingsSection>
 
             {/* 5. PAGE RANGE */}

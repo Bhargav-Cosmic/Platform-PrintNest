@@ -69,10 +69,10 @@ export function normalizeOrientation(orientation) {
   return String(orientation || 'portrait').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
 }
 
-export function getRecommendedDuplexSide() {
-  // Short-edge binding is defaulted across all orientations and N-up layouts
-  // to prevent back-side inverted output on physical duplex printers & Xerox machines.
-  return 'double_short';
+export function getRecommendedDuplexSide(orientation = 'portrait', pagesPerSheet = 1) {
+  // Portrait sheets (all N-up) flip along Long Edge (book binding) so the backside stays upright.
+  // Landscape sheets are pre-rotated 90° onto Portrait sheets by printEngine, so Short Edge keeps the backside upright.
+  return normalizeOrientation(orientation) === 'landscape' ? 'double_short' : 'double_long';
 }
 
 export function getNupGrid(pagesPerSheet, orientation = 'portrait') {

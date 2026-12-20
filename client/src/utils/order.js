@@ -165,7 +165,9 @@ export function getPricePerUnit(settings, shopPricing = null) {
   const pricing = shopPricing || DEFAULT_PRICING;
   const isDuplex = safeSettings.sides === 'double' || safeSettings.sides === 'double_long' || safeSettings.sides === 'double_short';
   const duplexKey = isDuplex ? 'double' : 'single';
-  const sidesKey = safeSettings.sides === 'double' ? 'double_short' : (safeSettings.sides || 'single');
+  const sidesKey = safeSettings.sides === 'double'
+    ? (String(safeSettings.orientation || 'portrait').toLowerCase() === 'landscape' ? 'double_short' : 'double_long')
+    : (safeSettings.sides || 'single');
   const paperSize = safeSettings.paperSize || 'A4';
   const colorMode = safeSettings.color === 'color' ? 'color' : 'bw';
   const serviceType = safeSettings.printType === 'xerox' ? 'xerox' : 'printer';
