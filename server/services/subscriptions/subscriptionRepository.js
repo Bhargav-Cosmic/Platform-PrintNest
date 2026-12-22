@@ -140,7 +140,7 @@ function mapPlan(row) {
   const rawPriceMonthly = Number(row.price_monthly ?? row.priceMonthly);
   const derivedMaxXerox = maxPrinters === null
     ? null
-    : (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+    : (maxPrinters >= 999 ? 999 : maxPrinters);
   const rawMaxXerox = features.maxXerox ?? row.max_xerox ?? row.maxXerox ?? defaultPlan.maxXerox ?? derivedMaxXerox;
   const rawPriceYearly = features.priceYearly ?? row.price_yearly ?? row.priceYearly ?? defaultPlan.priceYearly;
   return {
@@ -208,7 +208,7 @@ function normalizePlanInput(plan, id = undefined) {
   const name = plan.name.trim();
   const maxOrders = integerOrNull(plan.maxOrders ?? null, 'maxOrders');
   const maxPrinters = integerOrNull(plan.maxPrinters ?? null, 'maxPrinters');
-  const defaultMaxXerox = maxPrinters === null ? null : (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+  const defaultMaxXerox = maxPrinters === null ? null : (maxPrinters >= 999 ? 999 : maxPrinters);
   const maxXerox = integerOrNull(plan.maxXerox ?? defaultMaxXerox, 'maxXerox');
   const priceYearly = typeof plan.priceYearly === 'number' && Number.isFinite(plan.priceYearly) && plan.priceYearly > 0
     ? plan.priceYearly

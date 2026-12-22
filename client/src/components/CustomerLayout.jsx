@@ -3,8 +3,9 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useCustomerAuth } from '../context/CustomerAuthContext';
 import { 
   Printer, LayoutDashboard, FileText, CreditCard, Bell, 
-  User, HelpCircle, LogOut, Upload, Plus, ChevronRight, Menu, X
+  User, HelpCircle, LogOut, Upload, Plus, ChevronRight, Menu, X, QrCode, ArrowRight
 } from 'lucide-react';
+import { getLastShopSlug, parseShopSlugFromInput, saveLastShopSlug } from '../utils/customerShopSession';
 
 export default function CustomerLayout({ children }) {
   const { customer, logout, token } = useCustomerAuth();
@@ -12,6 +13,9 @@ export default function CustomerLayout({ children }) {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [shopQrPromptOpen, setShopQrPromptOpen] = useState(false);
+  const [shopCodeInput, setShopCodeInput] = useState('');
+  const [shopCodeError, setShopCodeError] = useState('');
 
   // Poll or fetch unread notifications count
   useEffect(() => {
@@ -46,7 +50,26 @@ export default function CustomerLayout({ children }) {
   ];
 
   const handleStartNewPrint = () => {
-    navigate('/shop/smart-printing');
+    const lastSlug = getLastShopSlug();
+    if (lastSlug) {
+      navigate(`/shop/${lastSlug}`);
+      return;
+    }
+    setShopCodeInput('');
+    setShopCodeError('');
+    setShopQrPromptOpen(true);
+  };
+
+  const handleOpenShopFromPrompt = (e) => {
+    e.preventDefault();
+    const parsedSlug = parseShopSlugFromInput(shopCodeInput);
+    if (!parsedSlug) {
+      setShopCodeError('Scan the shop QR code with your phone camera, or paste the shop link / shop code (e.g. sagar-xerox).');
+      return;
+    }
+    saveLastShopSlug(parsedSlug);
+    setShopQrPromptOpen(false);
+    navigate(`/shop/${parsedSlug}`);
   };
 
   const handleLogout = async () => {
@@ -271,6 +294,81 @@ export default function CustomerLayout({ children }) {
           );
         })}
       </nav>
+
+      {/* Shop QR / Code Prompt when no shop is selected yet */}
+      {shopQrPromptOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Scan Shop QR Code"
+          onClick={() => setShopQrPromptOpen(false)}
+        >
+          <form
+            onSubmit={handleOpenShopFromPrompt}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center shrink-0">
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Select Your Print Shop</h3>
+                  <p className="text-xs text-slate-500">Scan the shop&apos;s counter QR code to open that shop directly.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShopQrPromptOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 leading-relaxed">
+              Point your phone camera at the <strong>PrintMe QR code</strong> on your print shop&apos;s counter to jump straight to their store, or paste their shop link/code below:
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Shop Link or Shop Code
+              </label>
+              <input
+                type="text"
+                value={shopCodeInput}
+                onChange={(e) => { setShopCodeInput(e.target.value); setShopCodeError(''); }}
+                placeholder="e.g. sagar-xerox or https://.../shop/sagar-xerox"
+                autoFocus
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {shopCodeError && (
+                <p className="mt-1.5 text-xs font-semibold text-red-600">{shopCodeError}</p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShopQrPromptOpen(false)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+              >
+                <span>Open Shop</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

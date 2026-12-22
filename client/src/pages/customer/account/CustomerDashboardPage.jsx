@@ -4,6 +4,8 @@ import { useCustomerAuth } from '../../../context/CustomerAuthContext';
 import CustomerLayout from '../../../components/CustomerLayout';
 import CustomerOrderDetailModal from './CustomerOrderDetailModal';
 import CustomerReceiptView from './CustomerReceiptView';
+import { ShopSearchBox, ShopQrScannerModal } from '../../../components/ShopFinderAndQrModal';
+import { saveLastShopSlug } from '../../../utils/customerShopSession';
 import { 
   Printer, FileText, CheckCircle2, Clock, Receipt, 
   ArrowRight, Upload, Bell, ChevronRight, Eye, RefreshCw, 
@@ -21,6 +23,13 @@ export default function CustomerDashboardPage() {
   // Modals
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [receiptOrderId, setReceiptOrderId] = useState(null);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+
+  const openShop = (shop) => {
+    if (!shop?.slug) return;
+    saveLastShopSlug(shop.slug);
+    navigate(`/shop/${shop.slug}`);
+  };
 
   const fetchDashboardData = async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -85,15 +94,27 @@ export default function CustomerDashboardPage() {
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-blue-600' : ''}`} />
             </button>
-            <button
-              onClick={() => navigate('/shop/smart-printing')}
-              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-md shadow-blue-500/20 flex items-center gap-2 transition"
-            >
-              <Upload className="w-4 h-4" />
-              <span>New Print Order</span>
-            </button>
           </div>
         </div>
+
+        {/* Find or Scan a Print Shop */}
+        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/90 shadow-xs space-y-3">
+          <div>
+            <h2 className="text-sm font-black text-slate-900">Find or Scan a Print Shop</h2>
+            <p className="text-xs text-slate-500">Search by shop name or shop ID, or scan a counter QR code to start printing.</p>
+          </div>
+          <ShopSearchBox
+            placeholder="Search shop by name, ID, or city..."
+            onSelectShop={openShop}
+            onOpenQrScanner={() => setQrScannerOpen(true)}
+          />
+        </div>
+
+        <ShopQrScannerModal
+          isOpen={qrScannerOpen}
+          onClose={() => setQrScannerOpen(false)}
+          onShopDetected={openShop}
+        />
 
         {error && (
           <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-2">

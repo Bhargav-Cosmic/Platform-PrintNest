@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
 import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import ProductDetailGalleryModal from '../../components/ProductDetailGalleryModal';
+import { saveLastShopSlug } from '../../utils/customerShopSession';
 import { 
   ShoppingBag, Plus, Minus, Trash2, CheckCircle2, 
   CreditCard, ArrowRight, PackageCheck, AlertCircle,
@@ -35,6 +37,8 @@ export default function CustomerStationeryPage() {
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState(null);
   const [fetchError, setFetchError] = useState('');
+  const [cartPulseKey, setCartPulseKey] = useState(0);
+  const [addedToast, setAddedToast] = useState(null);
 
   const currentSlug = shopSlug || 'smart-printing';
 
@@ -73,6 +77,7 @@ export default function CustomerStationeryPage() {
   };
 
   useEffect(() => {
+    if (shopSlug) saveLastShopSlug(shopSlug);
     loadShopAndProducts();
 
     // Load customer profile from local storage if available
@@ -102,9 +107,19 @@ export default function CustomerStationeryPage() {
       if (next > maxStock) {
         return prev;
       }
+      if (delta > 0 && prod) {
+        setCartPulseKey(k => k + 1);
+        setAddedToast({ id: prod.id, name: prod.name, ts: Date.now() });
+      }
       return { ...prev, [productId]: next };
     });
   };
+
+  useEffect(() => {
+    if (!addedToast) return;
+    const timer = setTimeout(() => setAddedToast(null), 1600);
+    return () => clearTimeout(timer);
+  }, [addedToast]);
 
   const removeFromCart = (productId) => {
     setCart(prev => {
@@ -224,53 +239,68 @@ export default function CustomerStationeryPage() {
           </div>
         </section>
 
-        {/* Order Success View */}
+        {/* Order Success View (Clean Product Receipt — no Track Order redirect) */}
         {orderSuccess ? (
-          <div className="max-w-md mx-auto p-8 text-center bg-white rounded-3xl border border-slate-200 shadow-md">
-            <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-3xl flex items-center justify-center mx-auto mb-4 border border-emerald-200">
-              <CheckCircle2 className="w-8 h-8" />
-            </div>
-            <h2 className="text-xl font-black text-slate-900">Pickup Order Confirmed!</h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Order #{orderSuccess.order_number || orderSuccess.id} has been submitted to <strong>{shop?.name}</strong>.
-            </p>
-
-            <div className="my-6 p-4 bg-slate-50 rounded-2xl text-left text-xs font-mono space-y-2 border border-slate-200">
-              <div className="flex justify-between font-bold text-slate-900">
-                <span>Items Ordered:</span>
-                <span>{orderSuccess.items?.length || 0} product line(s)</span>
+          <div className="max-w-lg mx-auto p-6 sm:p-8 bg-white rounded-3xl border border-slate-200 shadow-md space-y-5">
+            <div className="text-center">
+              <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-3xl flex items-center justify-center mx-auto mb-4 border border-emerald-200">
+                <CheckCircle2 className="w-8 h-8" />
               </div>
-              <div className="flex justify-between font-bold text-slate-900 pt-1 border-t border-slate-200">
-                <span>Total to Pay:</span>
-                <span className="text-blue-600 text-sm">₹{orderSuccess.pricing_breakdown?.total_amount}</span>
-              </div>
-              <div className="text-[11px] text-slate-500 pt-1">
-                Payment Method: {orderSuccess.payment?.method === 'cash' ? 'Cash at Counter' : 'Online / UPI'}
-              </div>
-              <div className="text-[11px] text-emerald-700 font-bold">
-                Status: {orderSuccess.payment?.status === 'pay_at_counter' ? 'Pay Cash upon Collection' : 'Pending Verification'}
-              </div>
+              <h2 className="text-2xl font-black text-slate-900">
+                {orderSuccess.payment?.method === 'cash' ? 'Order Confirmed!' : 'Payment & Order Confirmed!'}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Order <strong className="font-mono text-slate-800">#{orderSuccess.order_number || orderSuccess.id}</strong> at <strong>{shop?.name || 'the shop'}</strong>
+              </p>
+              <span className="inline-flex items-center gap-1.5 mt-3 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                {orderSuccess.payment?.method === 'cash' ? '💵 Pay Cash at Counter on Pickup' : '✅ Paid Successfully (UPI / Online)'}
+              </span>
             </div>
 
-            <div className="space-y-2">
-              <Link
-                to={`/shop/${currentSlug}/track/${orderSuccess.id}${(() => {
-                  try {
-                    const t = orderSuccess.trackingToken || sessionStorage.getItem(`printnest_track_${orderSuccess.id}`) || localStorage.getItem(`printnest_track_${orderSuccess.id}`) || '';
-                    return t ? `?token=${encodeURIComponent(t)}` : '';
-                  } catch { return ''; }
-                })()}`}
-                className="w-full py-3 bg-slate-900 hover:bg-black text-white font-bold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
-              >
-                <span>Track Order Status</span>
-                <ArrowRight className="w-4 h-4" />
-              </Link>
+            <div className="rounded-2xl bg-slate-50 border border-slate-200 overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                <span>Purchased Products ({(orderSuccess.items || []).reduce((s, it) => s + Number(it.quantity || 1), 0)} items)</span>
+                <span>Amount</span>
+              </div>
+              <div className="divide-y divide-slate-200">
+                {(orderSuccess.items || []).map((item, idx) => (
+                  <div key={item.id || idx} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">{item.name}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        ₹{Number(item.price || item.unit_price || 0).toFixed(2)} × {item.quantity || 1}
+                      </p>
+                    </div>
+                    <span className="font-mono font-extrabold text-slate-900 shrink-0">
+                      ₹{Number(item.subtotal ?? ((Number(item.price || item.unit_price || 0)) * Number(item.quantity || 1))).toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="px-4 py-3 bg-white border-t border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-extrabold text-slate-700">Total Amount</span>
+                <span className="text-lg font-black font-mono text-blue-600">
+                  ₹{Number(orderSuccess.pricing_breakdown?.total_amount || 0).toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
+                type="button"
                 onClick={() => setOrderSuccess(null)}
-                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition"
+                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
               >
-                Back to Store Catalogue
+                <ShoppingBag className="w-4 h-4" />
+                <span>Buy More Products</span>
               </button>
+              <Link
+                to={`/shop/${currentSlug}`}
+                className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Back to Shop Home</span>
+              </Link>
             </div>
           </div>
         ) : (
@@ -454,40 +484,64 @@ export default function CustomerStationeryPage() {
                         {/* Quantity Controls */}
                         {inStock && (
                           <div className="shrink-0">
-                            {qty > 0 ? (
-                              <div className="inline-flex items-center bg-blue-50/90 border border-blue-300 rounded-xl p-0.5 shadow-2xs gap-1 transition-all">
-                                <button
-                                  type="button"
-                                  onClick={() => updateQuantity(prod.id, -1)}
-                                  aria-label="Decrease quantity"
-                                  className="w-7 h-7 bg-white hover:bg-slate-50 text-slate-700 hover:text-rose-600 rounded-lg flex items-center justify-center font-bold shadow-2xs active:scale-90 transition-transform"
+                            <AnimatePresence mode="wait" initial={false}>
+                              {qty > 0 ? (
+                                <motion.div
+                                  key="qty-stepper"
+                                  initial={{ scale: 0.85, opacity: 0 }}
+                                  animate={{ scale: 1, opacity: 1 }}
+                                  exit={{ scale: 0.85, opacity: 0 }}
+                                  transition={{ type: 'spring', stiffness: 450, damping: 26 }}
+                                  className="inline-flex items-center bg-blue-50/90 border border-blue-300 rounded-xl p-0.5 shadow-2xs gap-1"
                                 >
-                                  {qty === 1 ? <Trash2 className="w-3.5 h-3.5 text-rose-500" /> : <Minus className="w-3.5 h-3.5" />}
-                                </button>
-                                <span className="font-mono font-black text-xs text-blue-900 px-1.5 min-w-[20px] text-center select-none">
-                                  {qty}
-                                </span>
-                                <button
+                                  <motion.button
+                                    whileTap={{ scale: 0.82 }}
+                                    type="button"
+                                    onClick={() => updateQuantity(prod.id, -1)}
+                                    aria-label="Decrease quantity"
+                                    className="w-7 h-7 bg-white hover:bg-slate-50 text-slate-700 hover:text-rose-600 rounded-lg flex items-center justify-center font-bold shadow-2xs"
+                                  >
+                                    {qty === 1 ? <Trash2 className="w-3.5 h-3.5 text-rose-500" /> : <Minus className="w-3.5 h-3.5" />}
+                                  </motion.button>
+                                  <motion.span
+                                    key={qty}
+                                    initial={{ scale: 1.35, color: '#2563EB' }}
+                                    animate={{ scale: 1, color: '#1E3A8A' }}
+                                    transition={{ duration: 0.2 }}
+                                    className="font-mono font-black text-xs px-1.5 min-w-[20px] text-center select-none"
+                                  >
+                                    {qty}
+                                  </motion.span>
+                                  <motion.button
+                                    whileTap={{ scale: 0.82 }}
+                                    type="button"
+                                    onClick={() => updateQuantity(prod.id, 1)}
+                                    disabled={qty >= prod.stock}
+                                    aria-label="Increase quantity"
+                                    className="w-7 h-7 bg-white hover:bg-slate-50 text-slate-700 hover:text-blue-600 rounded-lg flex items-center justify-center font-bold shadow-2xs disabled:opacity-35"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </motion.button>
+                                </motion.div>
+                              ) : (
+                                <motion.button
+                                  key="add-btn"
+                                  initial={{ scale: 0.88, opacity: 0 }}
+                                  animate={{ scale: 1, opacity: 1 }}
+                                  exit={{ scale: 0.88, opacity: 0 }}
+                                  whileHover={{ scale: 1.04 }}
+                                  whileTap={{ scale: 0.9 }}
+                                  transition={{ type: 'spring', stiffness: 450, damping: 24 }}
                                   type="button"
                                   onClick={() => updateQuantity(prod.id, 1)}
-                                  disabled={qty >= prod.stock}
-                                  aria-label="Increase quantity"
-                                  className="w-7 h-7 bg-white hover:bg-slate-50 text-slate-700 hover:text-blue-600 rounded-lg flex items-center justify-center font-bold shadow-2xs active:scale-90 disabled:opacity-35 transition-transform"
+                                  aria-label={`Add ${prod.name} to cart`}
+                                  className="inline-flex min-h-9 min-w-[62px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-sm hover:from-blue-700 hover:to-indigo-700 hover:shadow-md group select-none cursor-pointer"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => updateQuantity(prod.id, 1)}
-                                aria-label={`Add ${prod.name} to cart`}
-                                className="inline-flex min-h-9 min-w-[62px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-sm transition-all hover:from-blue-700 hover:to-indigo-700 hover:shadow-md active:scale-95 group select-none cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5 group-hover:scale-125 transition-transform" />
-                                <span>Add</span>
-                              </button>
-                            )}
+                                  <Plus className="w-3.5 h-3.5 group-hover:rotate-90 transition-transform duration-200" />
+                                  <span>Add</span>
+                                </motion.button>
+                              )}
+                            </AnimatePresence>
                           </div>
                         )}
                       </div>
@@ -508,31 +562,67 @@ export default function CustomerStationeryPage() {
           primaryButtonLabel="Add to Pickup Cart"
         />
 
-        {/* Floating Cart Pill (Mobile & Desktop) */}
-        {totalCartCount > 0 && !cartDrawerOpen && (
-          <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4">
-            <button
-              type="button"
-              onClick={() => setCartDrawerOpen(true)}
-              className="w-full p-4 bg-slate-900 hover:bg-black text-white rounded-2xl shadow-xl flex items-center justify-between gap-3 transition-all hover:scale-[1.01] active:scale-[0.99]"
+        {/* Added-to-Cart Toast Feedback */}
+        <AnimatePresence>
+          {addedToast && (
+            <motion.div
+              key={addedToast.ts}
+              initial={{ opacity: 0, y: 18, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -12, scale: 0.94 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+              className="fixed bottom-40 md:bottom-24 inset-x-0 z-40 pointer-events-none flex justify-center px-4"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xs">
-                  {totalCartCount}
-                </div>
-                <div className="text-left">
-                  <div className="text-xs font-bold">Stationery Pickup Cart</div>
-                  <div className="text-[11px] text-slate-400">{cartItems.length} unique item(s)</div>
-                </div>
+              <div className="max-w-full px-3.5 py-2 rounded-full bg-emerald-600 text-white text-xs font-extrabold shadow-lg flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Added {addedToast.name} to cart</span>
               </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-              <div className="flex items-center gap-2">
-                <span className="font-mono font-bold text-sm text-emerald-400">₹{cartTotal}</span>
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              </div>
-            </button>
-          </div>
-        )}
+        {/* Floating Cart Pill (Mobile & Desktop) */}
+        <AnimatePresence>
+          {totalCartCount > 0 && !cartDrawerOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: 36, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 36, scale: 0.94 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 26 }}
+              className="fixed bottom-20 md:bottom-6 inset-x-0 z-40 pointer-events-none flex justify-center px-3 sm:px-4"
+            >
+              <motion.button
+                key={cartPulseKey}
+                animate={{ scale: [1, 1.03, 1] }}
+                transition={{ duration: 0.28 }}
+                type="button"
+                onClick={() => setCartDrawerOpen(true)}
+                className="pointer-events-auto w-full max-w-md p-3.5 sm:p-4 bg-slate-900 hover:bg-black text-white rounded-2xl shadow-xl flex items-center justify-between gap-3 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <motion.div
+                    key={`badge-${totalCartCount}`}
+                    initial={{ scale: 0.6, rotate: -12 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    transition={{ type: 'spring', stiffness: 500, damping: 20 }}
+                    className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xs"
+                  >
+                    {totalCartCount}
+                  </motion.div>
+                  <div className="text-left">
+                    <div className="text-xs font-bold">Stationery Pickup Cart</div>
+                    <div className="text-[11px] text-slate-400">{cartItems.length} unique item(s)</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-sm text-emerald-400">₹{cartTotal}</span>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </div>
+              </motion.button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Cart Slide-Over / Modal Drawer */}
         {cartDrawerOpen && (

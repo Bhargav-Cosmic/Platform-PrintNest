@@ -14,7 +14,7 @@ import { writeAuditEvent } from '../services/auditLog.js';
 import { fileStorage, localFileStorage, activeStorageMode } from '../services/storage/index.js';
 import { resolveInstallerPath, readSignedUpdateManifest } from './agent.js';
 import { appendShopAgentLog, getShopAgentLogs, buildHonestDiagnosticsSummary } from '../services/agentDiagnostics.js';
-import { orderRepository } from '../repositories/index.js';
+import { orderRepository, activeDatabaseMode } from '../repositories/index.js';
 import { paymentRepository, isModeReadyForOnlinePayments } from '../services/payments/paymentRepository.js';
 import { resolvePublicServerUrl } from '../services/publicUrl.js';
 import { subscriptionService } from '../services/subscriptions/index.js';
@@ -272,14 +272,28 @@ router.get('/overview', async (req, res) => {
   });
 });
 
+async function resolveAdminOrder(orderId) {
+  if (activeDatabaseMode !== 'local') {
+    const dbOrder = await orderRepository.getById(orderId).catch(() => null);
+    if (dbOrder) return dbOrder;
+  }
+  return store.getOrderById(orderId) || (await orderRepository.getById(orderId).catch(() => null));
+}
+
 /**
  * Orders Feed & Queue
  */
-router.get('/orders', (req, res) => {
+router.get('/orders', async (req, res) => {
   const shopId = resolveShopId(req);
   const statusFilter = req.query.status;
 
   let orders = store.getOrdersByShopId(shopId);
+  if (activeDatabaseMode !== 'local') {
+    const dbOrders = await orderRepository.getByShopId(shopId).catch(() => null);
+    if (Array.isArray(dbOrders) && dbOrders.length > 0) {
+      orders = dbOrders;
+    }
+  }
   if (statusFilter && statusFilter !== 'all') {
     orders = orders.filter(o => o.status === statusFilter);
   }
@@ -292,68 +306,81 @@ router.get('/orders', (req, res) => {
  * POST /api/admin/orders/:id/unlock-file
  */
 router.post('/orders/:id/unlock-file', rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'admin-file-unlock' }), async (req, res) => {
-  const shopId = resolveShopId(req);
-  const order = store.getOrderById(req.params.id);
-  if (!order || order.shop_id !== shopId) {
-    return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
-  }
-  if (order.file_expired) {
-    return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
-  }
+  try {
+    const shopId = resolveShopId(req);
+    const order = await resolveAdminOrder(req.params.id);
+    if (!order || order.shop_id !== shopId) {
+      return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
+    }
+    if (order.file_expired) {
+      return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+    }
 
-  const expectedPin = String(order.summary?.file_privacy?.pin || '').trim();
-  const suppliedPin = String(req.body?.pin || '').trim();
-  if (!expectedPin || !/^\d{4}$/.test(suppliedPin)) {
-    return res.status(400).json({ success: false, message: 'Enter the valid 4-digit customer Access PIN.' });
-  }
+    const expectedPin = String(order.summary?.file_privacy?.pin || '').trim();
+    const suppliedPin = String(req.body?.pin || '').trim();
+    if (!expectedPin) {
+      return res.status(400).json({ success: false, message: 'This order does not have a customer privacy PIN. Ask the customer to tap Share with Shop or use Reprint.' });
+    }
+    if (!/^\d{4}$/.test(suppliedPin)) {
+      return res.status(400).json({ success: false, message: 'Enter the valid 4-digit customer Access PIN.' });
+    }
 
-  const a = Buffer.from(expectedPin, 'utf8');
-  const b = Buffer.from(suppliedPin, 'utf8');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    const a = Buffer.from(expectedPin, 'utf8');
+    const b = Buffer.from(suppliedPin, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      writeAuditEvent({
+        shopId,
+        actorType: 'shop_admin',
+        actorId: req.shopAdmin?.id || shopId,
+        action: 'ORDER_FILE_UNLOCK_FAILED',
+        details: { order_id: order.id }
+      });
+      return res.status(403).json({ success: false, message: 'Incorrect 4-digit Access PIN. Ask the customer to check their Track Order screen.' });
+    }
+
+    const unlockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const updatedAt = new Date().toISOString();
+    const updatedSummary = {
+      ...(order.summary || {}),
+      file_privacy: {
+        ...(order.summary?.file_privacy || { pin: expectedPin }),
+        unlocked_until: unlockedUntil,
+        last_unlocked_by: req.shopAdmin?.id || 'shop_admin'
+      }
+    };
+
+    const updatedInRepo = await orderRepository.update(order.id, {
+      summary: updatedSummary,
+      updated_at: updatedAt
+    }).catch(() => null);
+    const updatedInStore = store.updateOrder(order.id, {
+      summary: updatedSummary,
+      updated_at: updatedAt
+    });
+    const updated = updatedInRepo || updatedInStore || { ...order, summary: updatedSummary, updated_at: updatedAt };
+
     writeAuditEvent({
       shopId,
       actorType: 'shop_admin',
       actorId: req.shopAdmin?.id || shopId,
-      action: 'ORDER_FILE_UNLOCK_FAILED',
-      details: { order_id: order.id }
+      action: 'ORDER_FILE_UNLOCKED',
+      details: { order_id: order.id, unlocked_until: unlockedUntil }
     });
-    return res.status(403).json({ success: false, message: 'Incorrect 4-digit Access PIN. Ask the customer to check their Track Order screen.' });
-  }
 
-  const unlockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-  const updatedSummary = {
-    ...(order.summary || {}),
-    file_privacy: {
-      ...(order.summary?.file_privacy || { pin: expectedPin }),
-      unlocked_until: unlockedUntil,
-      last_unlocked_by: req.shopAdmin?.id || 'shop_admin'
+    const io = req.app?.get ? req.app.get('io') : null;
+    if (io) {
+      io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     }
-  };
 
-  const updated = await persistOrder({
-    ...order,
-    summary: updatedSummary,
-    updated_at: new Date().toISOString()
-  });
-
-  writeAuditEvent({
-    shopId,
-    actorType: 'shop_admin',
-    actorId: req.shopAdmin?.id || shopId,
-    action: 'ORDER_FILE_UNLOCKED',
-    details: { order_id: order.id, unlocked_until: unlockedUntil }
-  });
-
-  const io = req.app?.get ? req.app.get('io') : null;
-  if (io) {
-    io.to(`order_${order.id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
+    return res.json({
+      success: true,
+      data: publicOrder(updated),
+      message: 'Document unlocked for 10 minutes.'
+    });
+  } catch (err) {
+    console.error('[Admin] Unlock file error:', err);
+    return res.status(500).json({ success: false, message: err.message || 'Unable to unlock document right now.' });
   }
-
-  return res.json({
-    success: true,
-    data: publicOrder(updated),
-    message: 'Document unlocked for 10 minutes.'
-  });
 });
 
 /**
@@ -362,7 +389,7 @@ router.post('/orders/:id/unlock-file', rateLimit({ windowMs: 15 * 60 * 1000, max
  */
 router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
   const shopId = resolveShopId(req);
-  const order = store.getOrderById(req.params.id);
+  const order = await resolveAdminOrder(req.params.id);
   if (!order || order.shop_id !== shopId) {
     return res.status(404).json({ success: false, message: 'Order not found for this shop.' });
   }
@@ -399,7 +426,8 @@ router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
         const cleanStored = path.basename(file.stored_name);
         const candidates = [
           path.join(localFileStorage.directory('processing'), cleanStored),
-          path.join(localFileStorage.directory('temporary'), cleanStored)
+          path.join(localFileStorage.directory('temporary'), cleanStored),
+          path.join(localFileStorage.root, cleanStored)
         ];
         localPath = candidates.find(p => fs.existsSync(p)) || null;
       }
@@ -936,13 +964,13 @@ router.post('/agent/select-printer', async (req, res) => {
     activePlan = await subscriptionService.getPlan(planName);
   } catch (_) {}
   if (!activePlan) {
-    activePlan = store.subscriptions.find(plan => plan.name === (shop.subscription_plan || 'Starter')) || { name: 'Starter', maxPrinters: 1, maxXerox: 0 };
+    activePlan = store.subscriptions.find(plan => plan.name === (shop.subscription_plan || 'Starter')) || { name: 'Starter', maxPrinters: 1, maxXerox: 1 };
   }
   const fallbackPrinterLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
-  const fallbackXeroxLimits = { Starter: 0, Growth: 1, Professional: 999, Business: 999 };
+  const fallbackXeroxLimits = { Starter: 1, Growth: 2, Professional: 999, Business: 999 };
   const canonicalPlanName = activePlan.name || shop.subscription_plan || 'Starter';
   const maxPrinters = Number(activePlan.maxPrinters ?? activePlan.max_printers ?? fallbackPrinterLimits[canonicalPlanName] ?? 1);
-  const maxXerox = Number(activePlan.maxXerox ?? activePlan.max_xerox ?? fallbackXeroxLimits[canonicalPlanName] ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0)));
+  const maxXerox = Number(activePlan.maxXerox ?? activePlan.max_xerox ?? fallbackXeroxLimits[canonicalPlanName] ?? (maxPrinters >= 999 ? 999 : maxPrinters));
 
   if (printerNames.some(name => !available.some(printer => printer.name === name))) {
     return res.status(400).json({ success: false, message: 'One or more selected printers were not found in detected printers.' });

@@ -358,9 +358,13 @@ export default function BillPage() {
         }
       } catch (_) {}
 
-      navigate(`/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
-        state: { trackingToken, orderSummary }
-      });
+      const isProductOnlyOrder = orderFiles.length === 0 && selectedProductItems.length > 0;
+      navigate(
+        isProductOnlyOrder
+          ? `/shop/${currentSlug}/payment-success`
+          : `/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`,
+        { state: { trackingToken, ...orderSummary, orderSummary } }
+      );
     } catch (err) {
       console.error('Counter order error:', err);
       window.alert(err.message || 'Could not process cash order. Please try again.');
@@ -469,9 +473,13 @@ export default function BillPage() {
                 localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
               }
             } catch (_) {}
-            navigate(`/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
-        state: { trackingToken, orderSummary }
-      });
+            const isProductOnlyOrder = orderFiles.length === 0 && selectedProductItems.length > 0;
+      navigate(
+        isProductOnlyOrder
+          ? `/shop/${currentSlug}/payment-success`
+          : `/shop/${currentSlug}/track/${finalOrderId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`,
+        { state: { trackingToken, ...orderSummary, orderSummary } }
+      );
           } catch (verifyErr) {
             setPaymentError(verifyErr.message || 'Could not verify Razorpay signature.');
             setSubmittingOnline(false);

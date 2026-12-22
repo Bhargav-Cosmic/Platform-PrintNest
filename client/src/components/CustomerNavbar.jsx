@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { getLastShopSlug } from '../utils/customerShopSession';
 import { 
   Printer, Upload, ShoppingBag, User, LogOut, FileText, QrCode, CreditCard,
   UserPlus, LogIn
@@ -29,7 +30,7 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
     window.location.reload();
   };
 
-  const slug = routeShopSlug || 'smart-printing';
+  const slug = routeShopSlug || getLastShopSlug() || 'smart-printing';
   const activeShop = shop?.slug === slug ? shop : null;
   const shopName = activeShop?.name || (routeShopSlug ? 'Loading shop…' : 'Smart Printing & Xerox');
   const shopLogo = activeShop?.logo || activeShop?.logo_url;

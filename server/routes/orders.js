@@ -1179,6 +1179,7 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       };
     }
 
+    const legacyFilePin = uploadedFiles.length > 0 ? String(randomInt(1000, 10000)) : null;
     const newOrder = {
       id: orderId,
       shop_id: shop.id,
@@ -1187,7 +1188,16 @@ router.post('/create', rateLimit({ windowMs: 60 * 60 * 1000, max: 20, keyPrefix:
       customer_id: finalCustomerId,
       type,
       files: uploadedFiles,
-      summary: { subscription_quota_reservations: quotaReservationIds },
+      summary: {
+        subscription_quota_reservations: quotaReservationIds,
+        ...(legacyFilePin ? {
+          file_privacy: {
+            pin: legacyFilePin,
+            unlocked_until: null,
+            last_unlocked_by: null
+          }
+        } : {})
+      },
       print_config: validatedOptions || {},
       pricing_version: shop.pricing_version || 1,
       pricing_snapshot: structuredClone(shop.pricing || {}),
@@ -1496,12 +1506,29 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
     return res.status(403).json({ success: false, message: 'You are not authorized to view this order.' });
   }
 
+  let resolvedPin = order.summary?.file_privacy?.pin || null;
+  if (!resolvedPin && Array.isArray(order.files) && order.files.length > 0 && !order.file_expired) {
+    resolvedPin = String(randomInt(1000, 10000));
+    const nextSummary = {
+      ...(order.summary || {}),
+      file_privacy: {
+        ...(order.summary?.file_privacy || {}),
+        pin: resolvedPin,
+        unlocked_until: order.summary?.file_privacy?.unlocked_until || null,
+        last_unlocked_by: order.summary?.file_privacy?.last_unlocked_by || null
+      }
+    };
+    order.summary = nextSummary;
+    store.updateOrder(order.id, { summary: nextSummary });
+    await orderRepository.update(order.id, { summary: nextSummary }).catch(() => null);
+  }
+
   const shop = (await shopRepository.getById(order.shop_id).catch(() => null)) || store.getShopById(order.shop_id);
   return res.json({
     success: true,
     data: {
       ...customerOrder(order),
-      file_access_pin: order.summary?.file_privacy?.pin || null,
+      file_access_pin: resolvedPin,
       shop_name: shop ? shop.name : 'Print Shop',
       shop_phone: shop ? shop.phone : ''
     }
@@ -1513,7 +1540,10 @@ router.get('/:id/track', authorizeOrderTrackRequest, async (req, res) => {
  * POST /api/orders/:id/privacy-grant
  */
 router.post('/:id/privacy-grant', async (req, res) => {
-  const order = store.getOrderById(req.params.id) || (await orderRepository.getById(req.params.id).catch(() => null));
+  const repoOrder = activeDatabaseMode !== 'local'
+    ? await orderRepository.getById(req.params.id).catch(() => null)
+    : null;
+  const order = repoOrder || store.getOrderById(req.params.id) || (await orderRepository.getById(req.params.id).catch(() => null));
   if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
 
   const tokenCandidate = String(req.get('x-track-token') || req.body?.trackingToken || req.query?.track || '').trim();
@@ -1551,11 +1581,16 @@ router.post('/:id/privacy-grant', async (req, res) => {
     }
   };
 
-  const updated = await persistOrder({
-    ...order,
+  const updatedAt = new Date().toISOString();
+  const updatedInRepo = await orderRepository.update(order.id, {
     summary: updatedSummary,
-    updated_at: new Date().toISOString()
+    updated_at: updatedAt
+  }).catch(() => null);
+  const updatedInStore = store.updateOrder(order.id, {
+    summary: updatedSummary,
+    updated_at: updatedAt
   });
+  const updated = updatedInRepo || updatedInStore || { ...order, summary: updatedSummary, updated_at: updatedAt };
 
   const io = req.app?.get ? req.app.get('io') : null;
   if (io) {

@@ -9,6 +9,54 @@ import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
 const router = express.Router();
 
 /**
+ * Public Endpoint: Search active print shops by name, slug, ID, or city.
+ * E.g., /api/shops/search?q=mahesh
+ */
+router.get('/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    let shops = [];
+    if (activeDatabaseMode === 'local') {
+      shops = Array.isArray(store.shops) ? store.shops : [];
+    } else {
+      shops = await shopRepository.getAll().catch(() => []);
+      if (!Array.isArray(shops) || shops.length === 0) {
+        shops = Array.isArray(store.shops) ? store.shops : [];
+      }
+    }
+
+    const active = shops.filter(s => s && s.slug && s.status !== 'suspended' && s.status !== 'deleted');
+    const filtered = q
+      ? active.filter(s => {
+          const haystack = [s.name, s.slug, s.id, s.city, s.address]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return haystack.includes(q);
+        })
+      : active;
+
+    const results = filtered.slice(0, 10).map(s => {
+      const avail = getShopAvailability(s);
+      return {
+        id: s.id,
+        name: s.name,
+        slug: s.slug,
+        city: s.city || '',
+        address: s.address || '',
+        logo: s.logo || s.logo_url || null,
+        agent_online: avail.available,
+        open: avail.open
+      };
+    });
+
+    return res.json({ success: true, data: results });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to search shops.' });
+  }
+});
+
+/**
  * Public Endpoint: Used by customers scanning the QR code at the shop.
  * E.g., /api/shops/smart-printing
  */

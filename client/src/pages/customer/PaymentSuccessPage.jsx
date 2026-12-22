@@ -47,6 +47,12 @@ export default function PaymentSuccessPage() {
     } catch { return ''; }
   })();
 
+  const files = Array.isArray(orderData?.files) ? orderData.files : [];
+  const products = Array.isArray(orderData?.products) ? orderData.products : [];
+  const isProductOnly = files.length === 0 && products.length > 0;
+  const couponCode = orderData?.couponCode || null;
+  const couponDiscount = Number(orderData?.couponDiscount || 0);
+
   useEffect(() => {
     if (trackingToken && jobId) {
       try {
@@ -54,7 +60,7 @@ export default function PaymentSuccessPage() {
         localStorage.setItem(`printnest_track_${jobId}`, trackingToken);
       } catch (_) {}
     }
-    if (jobId && !String(jobId).startsWith('ORD-') || trackingToken) {
+    if (!isProductOnly && ((jobId && !String(jobId).startsWith('ORD-')) || trackingToken)) {
       const timer = setTimeout(() => {
         navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
           replace: true,
@@ -63,12 +69,7 @@ export default function PaymentSuccessPage() {
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [trackingToken, jobId, shopSlug, navigate]);
-
-  const files = Array.isArray(orderData?.files) ? orderData.files : [];
-  const products = Array.isArray(orderData?.products) ? orderData.products : [];
-  const couponCode = orderData?.couponCode || null;
-  const couponDiscount = Number(orderData?.couponDiscount || 0);
+  }, [trackingToken, jobId, shopSlug, navigate, isProductOnly]);
 
   const handleCopyOrder = () => {
     navigator.clipboard?.writeText(jobId);
@@ -94,12 +95,16 @@ export default function PaymentSuccessPage() {
           </div>
 
           <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-4">
-            {isCash ? 'Order queued for counter payment' : 'Payment & order confirmed'}
+            {isCash
+              ? 'Order queued for counter payment'
+              : (isProductOnly ? 'Payment successful! Products ordered' : 'Payment & order confirmed')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-1.5 max-w-sm mx-auto leading-relaxed">
             {isCash
-              ? `Show this reference ID at ${shop?.name || 'the counter'} and pay ${formatCurrency(total)} to start printing.`
-              : `Your payment succeeded and files are being sent straight to ${shop?.name || 'the shop'}'s printer queue.`}
+              ? `Show this reference ID at ${shop?.name || 'the counter'} and pay ${formatCurrency(total)} to collect your items.`
+              : (isProductOnly
+                  ? `Your payment succeeded! Show order #${orderData?.orderNumber || jobId} at ${shop?.name || 'the counter'} to pick up your products.`
+                  : `Your payment succeeded and files are being sent straight to ${shop?.name || 'the shop'}'s printer queue.`)}
           </p>
 
           <div className="mt-4 flex justify-center">
@@ -108,7 +113,7 @@ export default function PaymentSuccessPage() {
                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                 : 'bg-emerald-50 text-emerald-800 border-emerald-200'
             }`}>
-              {isCash ? 'Awaiting cash collection at desk' : 'Paid — Dispatched to Print Agent'}
+              {isCash ? 'Awaiting cash collection at desk' : (isProductOnly ? 'Paid — Ready for Counter Pickup' : 'Paid — Dispatched to Print Agent')}
             </span>
           </div>
 
@@ -136,12 +141,23 @@ export default function PaymentSuccessPage() {
               </strong>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Printable Pages</span>
-              <strong className="block mt-1 text-sm sm:text-base font-black text-slate-900 tabular-nums">
-                {totalPages} {totalPages === 1 ? 'page' : 'pages'}
-              </strong>
-            </div>
+            {!isProductOnly && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+                <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Printable Pages</span>
+                <strong className="block mt-1 text-sm sm:text-base font-black text-slate-900 tabular-nums">
+                  {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+                </strong>
+              </div>
+            )}
+
+            {isProductOnly && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+                <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Items Purchased</span>
+                <strong className="block mt-1 text-sm sm:text-base font-black text-slate-900 tabular-nums">
+                  {products.reduce((s, p) => s + Number(p.quantity || 1), 0)} item(s)
+                </strong>
+              </div>
+            )}
 
             {files.length > 0 && (
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 sm:col-span-2">
@@ -152,11 +168,26 @@ export default function PaymentSuccessPage() {
               </div>
             )}
             {products.length > 0 && (
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 sm:col-span-2">
-                <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Shop Products ({products.reduce((s, p) => s + (p.quantity || 1), 0)})</span>
-                <strong className="block mt-1 text-xs font-bold text-slate-900 truncate">
-                  {products.map((p) => `${p.name} × ${p.quantity || 1}`).join(', ')}
-                </strong>
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 sm:col-span-2 overflow-hidden">
+                <div className="px-3.5 py-2 bg-slate-100/80 border-b border-slate-200 flex justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  <span>Purchased Products ({products.reduce((s, p) => s + Number(p.quantity || 1), 0)})</span>
+                  <span>Subtotal</span>
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {products.map((p, idx) => (
+                    <div key={p.id || idx} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <strong className="block text-slate-900 truncate">{p.name}</strong>
+                        <span className="text-[11px] text-slate-500">
+                          {formatCurrency(p.price || p.unit_price || 0)} × {p.quantity || 1}
+                        </span>
+                      </div>
+                      <span className="font-mono font-extrabold text-slate-900 shrink-0">
+                        {formatCurrency(p.subtotal ?? (Number(p.price || p.unit_price || 0) * Number(p.quantity || 1)))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             {couponCode && couponDiscount > 0 && (
@@ -170,16 +201,27 @@ export default function PaymentSuccessPage() {
           </div>
 
           <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
-                state: { trackingToken }
-              })}
-              className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
-            >
-              <span>Track Live Print Status</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            {isProductOnly ? (
+              <button
+                type="button"
+                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/products`)}
+                className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+              >
+                <span>Buy More Products</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                  state: { trackingToken }
+                })}
+                className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+              >
+                <span>Track Live Print Status</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"

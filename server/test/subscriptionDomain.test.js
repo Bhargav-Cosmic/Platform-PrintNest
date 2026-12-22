@@ -144,8 +144,8 @@ test('exposes the established monthly plan pricing and quota limits', async () =
       name, priceMonthly, maxPrinters, maxXerox, maxOrders, commissionRate
     })),
     [
-      { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 0, maxOrders: 999999, commissionRate: 0.1 },
-      { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 1, maxOrders: 999999, commissionRate: 0.05 },
+      { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 1, maxOrders: 999999, commissionRate: 0.1 },
+      { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 2, maxOrders: 999999, commissionRate: 0.05 },
       { name: 'Professional', priceMonthly: 499, maxPrinters: 999, maxXerox: 999, maxOrders: 999999, commissionRate: 0 }
     ]
   );

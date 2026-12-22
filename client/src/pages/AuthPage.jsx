@@ -8,6 +8,8 @@ import {
 
 import { useCustomerAuth } from '../context/CustomerAuthContext';
 import PrintMeLogo from '../components/PrintMeLogo';
+import { ShopSearchBox, ShopQrScannerModal } from '../components/ShopFinderAndQrModal';
+import { saveLastShopSlug } from '../utils/customerShopSession';
 
 export default function AuthPage({ mode: initialMode = 'login' }) {
   const location = useLocation();
@@ -34,6 +36,12 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [selectedCustomerShop, setSelectedCustomerShop] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    const shopParam = params.get('shop')?.trim();
+    return shopParam ? { slug: shopParam, name: shopParam } : null;
+  });
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
 
   useEffect(() => {
     setMode(initialMode);
@@ -116,8 +124,13 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
         } else {
           await customerLogin(trimmedEmail || form.phone.trim(), form.password);
         }
-        const destination = location.state?.from?.pathname || '/customer/dashboard';
-        navigate(destination, { replace: true });
+        if (selectedCustomerShop?.slug) {
+          saveLastShopSlug(selectedCustomerShop.slug);
+          navigate(`/shop/${selectedCustomerShop.slug}`, { replace: true });
+        } else {
+          const destination = location.state?.from?.pathname || '/customer/dashboard';
+          navigate(destination, { replace: true });
+        }
       }
     } catch (err) {
       setError(err.message);
@@ -322,6 +335,25 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
               )}
             </div>
 
+            {role === 'customer' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Print Shop (Optional — Name, ID, or QR)
+                </label>
+                <ShopSearchBox
+                  placeholder="Enter shop name or ID to open after login..."
+                  initialValue={selectedCustomerShop?.name || ''}
+                  selectedShop={selectedCustomerShop}
+                  onClearSelected={() => setSelectedCustomerShop(null)}
+                  onSelectShop={(shop) => setSelectedCustomerShop(shop)}
+                  onOpenQrScanner={() => setQrScannerOpen(true)}
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Leave blank to open your Customer Dashboard, or pick/scan a shop to redirect there directly.
+                </p>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={loading}
@@ -379,6 +411,12 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
           </Link>
         </div>
       </div>
+
+      <ShopQrScannerModal
+        isOpen={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onShopDetected={(shop) => setSelectedCustomerShop(shop)}
+      />
     </div>
   );
 }

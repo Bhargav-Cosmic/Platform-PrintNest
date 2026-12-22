@@ -3,10 +3,11 @@ import { Check, AlertTriangle, CreditCard, RefreshCw, ShieldCheck, Award } from 
 
 const PLAN_PRESENTATION = {
   Starter: {
-    subtitle: 'For single-printer print counters getting started',
+    subtitle: 'For single-printer & Xerox counters getting started',
     cta: 'Get Starter',
     features: [
-      '1 Printer access',
+      '1 Printer + 1 Xerox machine',
+      'WhatsApp support & order allowance',
       'Unlimited print jobs',
       'Silent Print Agent (PDF, Office, Images)',
       'Online Razorpay & Counter Cash',
@@ -14,11 +15,11 @@ const PLAN_PRESENTATION = {
     ]
   },
   Growth: {
-    subtitle: 'For busy shops running printers + Xerox together',
+    subtitle: 'For busy shops running multiple printers + Xerox together',
     badge: 'POPULAR',
     cta: 'Upgrade to Growth',
     features: [
-      '2 Printers + 1 Xerox machine',
+      '2 Printers + 2 Xerox machines',
       'Unlimited print jobs',
       'Everything in Starter (₹99)',
       'WhatsApp support & Stationery store',

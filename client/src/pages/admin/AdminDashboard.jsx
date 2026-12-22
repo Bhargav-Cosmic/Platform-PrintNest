@@ -133,6 +133,130 @@ export default function AdminDashboard() {
   const [unlockPin, setUnlockPin] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlockSubmitting, setUnlockSubmitting] = useState(false);
+  const [previewModal, setPreviewModal] = useState(null);
+  const [hardwareAlertMuted, setHardwareAlertMuted] = useState(false);
+  const lastAlertKeyRef = React.useRef('');
+  const qrPosterRef = useRef(null);
+
+  const handlePrintQrPoster = () => {
+    document.body.classList.add('printing-qr-poster');
+    const cleanup = () => {
+      document.body.classList.remove('printing-qr-poster');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(() => {
+      try {
+        window.print();
+      } finally {
+        setTimeout(cleanup, 1200);
+      }
+    }, 60);
+  };
+
+  const handleDownloadQrPoster = async () => {
+    try {
+      const svgEl = qrPosterRef.current?.querySelector('svg#qr-poster-svg') || qrPosterRef.current?.querySelector('svg');
+      if (!svgEl) {
+        showToast('QR code is not ready yet.');
+        return;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 900;
+      canvas.height = 1160;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const drawRoundedRect = (x, y, w, h, r) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.closePath();
+      };
+
+      // Outer black border matching poster preview
+      drawRoundedRect(24, 24, canvas.width - 48, canvas.height - 48, 44);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#0F172A';
+      ctx.stroke();
+
+      // Shop Name
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '800 34px Inter, system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(shopInfo?.name || 'PRINTME SHOP').toUpperCase().slice(0, 32), canvas.width / 2, 128);
+
+      // Headline
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '900 56px Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText('SCAN TO PRINT', canvas.width / 2, 206);
+
+      // Subtitle
+      ctx.fillStyle = '#475569';
+      ctx.font = '700 24px Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText('No WhatsApp • No Pendrive • Instant Print', canvas.width / 2, 254);
+
+      // Dashed inner container for QR
+      ctx.save();
+      drawRoundedRect(130, 305, 640, 640, 34);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.setLineDash([14, 10]);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.stroke();
+      ctx.restore();
+
+      // Render SVG QR crisp inside dashed box
+      const clonedSvg = svgEl.cloneNode(true);
+      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const svgMarkup = new XMLSerializer().serializeToString(clonedSvg);
+      const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+      const svgUrl = URL.createObjectURL(svgBlob);
+      const img = new window.Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = svgUrl;
+      });
+      ctx.drawImage(img, 185, 360, 530, 530);
+      URL.revokeObjectURL(svgUrl);
+
+      // Bottom Steps Bar
+      drawRoundedRect(90, 995, 720, 94, 24);
+      ctx.fillStyle = '#EFF6FF';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#BFDBFE';
+      ctx.stroke();
+
+      ctx.fillStyle = '#1E293B';
+      ctx.font = '800 24px Inter, system-ui, -apple-system, sans-serif';
+      ctx.fillText('1. Scan QR  ->  2. Upload Document  ->  3. Pay & Collect', canvas.width / 2, 1051);
+
+      const pngUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = `printme-qr-${shopInfo?.slug || 'counter'}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Counter QR Poster PNG downloaded.');
+    } catch (err) {
+      showToast('Could not export QR poster image.');
+    }
+  };
 
   // Pricing State
   const [pricingData, setPricingData] = useState(null);
@@ -546,9 +670,11 @@ export default function AdminDashboard() {
       if (updated) {
         setOrders(prev => prev.map(o => o.id === unlockModalOrder.id ? updated : o));
       }
+      const unlockedOrder = updated || unlockModalOrder;
       showToast('Document unlocked for 10 minutes.');
       setUnlockModalOrder(null);
       setUnlockPin('');
+      await openOrderDocumentPreview(unlockedOrder, 0);
     } catch (error) {
       setUnlockError(error.message || 'Incorrect Access PIN.');
     } finally {
@@ -556,9 +682,72 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleOrderFileAction = async (orderId, fileIndex = 0, originalName = 'Document.pdf', inline = false) => {
+  const closeOrderDocumentPreview = () => {
+    setPreviewModal((prev) => {
+      if (prev?.blobUrl) {
+        try { URL.revokeObjectURL(prev.blobUrl); } catch (_) {}
+      }
+      return null;
+    });
+  };
+
+  const openOrderDocumentPreview = async (orderOrId, fileIndex = 0) => {
+    const targetOrder = typeof orderOrId === 'object' && orderOrId !== null
+      ? orderOrId
+      : (orders.find(o => o.id === orderOrId) || { id: orderOrId, files: [] });
+    const filesList = Array.isArray(targetOrder.files) ? targetOrder.files : [];
+    const targetFile = filesList[fileIndex] || filesList[0];
+    const originalName = targetFile?.original_name || targetFile?.name || 'Document.pdf';
+
+    setPreviewModal((prev) => {
+      if (prev?.blobUrl) {
+        try { URL.revokeObjectURL(prev.blobUrl); } catch (_) {}
+      }
+      return {
+        order: targetOrder,
+        fileIndex,
+        originalName,
+        blobUrl: '',
+        loading: true,
+        error: ''
+      };
+    });
+
     try {
-      const url = `/api/admin/orders/${orderId}/files/${fileIndex}/download${inline ? '?inline=1' : ''}`;
+      const url = `/api/admin/orders/${targetOrder.id}/files/${fileIndex}/download?inline=1`;
+      const res = await fetch(url, { headers: authHeaders });
+      if (!res.ok) {
+        if (res.status === 403) {
+          setOrders(prev => prev.map(o => o.id === targetOrder.id ? { ...o, file_access_unlocked: false } : o));
+        }
+        let msg = 'Could not load document preview.';
+        try {
+          const errJson = await res.json();
+          msg = errJson.message || msg;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const rawBlob = await res.blob();
+      const ct = res.headers.get('content-type') || rawBlob.type || 'application/pdf';
+      const pdfBlob = rawBlob.type === ct ? rawBlob : new Blob([rawBlob], { type: ct });
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      setPreviewModal(prev => prev && prev.order?.id === targetOrder.id && prev.fileIndex === fileIndex
+        ? { ...prev, blobUrl, loading: false, error: '' }
+        : prev);
+    } catch (err) {
+      setPreviewModal(prev => prev && prev.order?.id === targetOrder.id
+        ? { ...prev, loading: false, error: err.message || 'Document preview failed.' }
+        : prev);
+    }
+  };
+
+  const handleOrderFileAction = async (orderId, fileIndex = 0, originalName = 'Document.pdf', inline = false) => {
+    if (inline) {
+      await openOrderDocumentPreview(orderId, fileIndex);
+      return;
+    }
+    try {
+      const url = `/api/admin/orders/${orderId}/files/${fileIndex}/download`;
       const res = await fetch(url, { headers: authHeaders });
       if (!res.ok) {
         let msg = 'Could not retrieve file.';
@@ -570,19 +759,15 @@ export default function AdminDashboard() {
       }
       const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
-      if (inline) {
-        window.open(blobUrl, '_blank', 'noopener,noreferrer');
-      } else {
-        const a = document.createElement('a');
-        const downloadName = String(originalName || 'Document.pdf').toLowerCase().endsWith('.pdf')
-          ? originalName
-          : `${originalName}.pdf`;
-        a.href = blobUrl;
-        a.download = downloadName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
+      const a = document.createElement('a');
+      const downloadName = String(originalName || 'Document.pdf').toLowerCase().endsWith('.pdf')
+        ? originalName
+        : `${originalName}.pdf`;
+      a.href = blobUrl;
+      a.download = downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
       window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     } catch (err) {
       showToast(err.message || 'File download failed');
@@ -773,8 +958,8 @@ export default function AdminDashboard() {
   const planCards = (subscriptionPlans.length
     ? subscriptionPlans.filter(p => p.name !== 'Business')
     : [
-        { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 0, maxOrders: 999999, maxPrintPages: null, durationDays: 30 },
-        { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 1, maxOrders: 999999, maxPrintPages: null, durationDays: 30, popular: true },
+        { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 1, maxOrders: 999999, maxPrintPages: null, durationDays: 30 },
+        { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 2, maxOrders: 999999, maxPrintPages: null, durationDays: 30, popular: true },
         { name: 'Professional', priceMonthly: 499, maxPrinters: 999, maxXerox: 999, maxOrders: 999999, maxPrintPages: null, durationDays: 30 }
       ]
   ).sort((a, b) => (Number(a.priceMonthly) || 0) - (Number(b.priceMonthly) || 0));
@@ -1546,6 +1731,100 @@ export default function AdminDashboard() {
             </button>
               </div>
             </header>
+          );
+        })()}
+
+        {/* Hardware Alert Banner (Paper Jam / Paper Out / Machine Error — auto-clears when resolved) */}
+        {(() => {
+          const hw = overview?.hardware_status || {};
+          const det = Array.isArray(hw.detected_printers) ? hw.detected_printers : [];
+          const sel = Array.isArray(hw.selected_printers) ? hw.selected_printers : [];
+          const activeList = sel.length > 0 ? det.filter(p => sel.includes(p.name)) : det;
+          const alertedPrinters = activeList.filter(p =>
+            p.has_blocking_alert ||
+            p.status?.state === 'error' ||
+            (Array.isArray(p.alerts) && p.alerts.length > 0)
+          );
+          const alertKey = alertedPrinters.map(p => `${p.name}:${(p.alerts || []).join(',')}`).sort().join('|');
+
+          if (alertKey && alertKey !== lastAlertKeyRef.current) {
+            lastAlertKeyRef.current = alertKey;
+            if (!hardwareAlertMuted && typeof window !== 'undefined') {
+              try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                  const ctx = new AudioCtx();
+                  const playTone = (freq, startOffset, dur) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+                    gain.gain.setValueAtTime(0.22, ctx.currentTime + startOffset);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + startOffset);
+                    osc.stop(ctx.currentTime + startOffset + dur);
+                  };
+                  playTone(880, 0, 0.18);
+                  playTone(660, 0.22, 0.24);
+                  setTimeout(() => { try { ctx.close(); } catch (_) {} }, 700);
+                }
+              } catch (_) {}
+            }
+          } else if (!alertKey && lastAlertKeyRef.current) {
+            lastAlertKeyRef.current = '';
+            if (hardwareAlertMuted) setHardwareAlertMuted(false);
+          }
+
+          if (alertedPrinters.length === 0) return null;
+
+          const formatAlertLabel = (code) => {
+            const k = String(code || '').toLowerCase();
+            if (k.includes('paper_jam') || k.includes('jam')) return 'Paper Jam — Clear jammed sheets';
+            if (k.includes('paper_out') || k.includes('empty')) return 'Paper Completed / Out — Refill paper tray';
+            if (k.includes('door') || k.includes('cover')) return 'Cover / Door Open — Close machine cover';
+            if (k.includes('toner') || k.includes('ink')) return 'Toner / Ink Low or Empty';
+            return String(code).replace(/_/g, ' ');
+          };
+
+          return (
+            <div role="alert" data-testid="hardware-alert-banner" className="bg-rose-600 text-white px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-bold shadow-md">
+              <div className="flex items-start sm:items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5 shrink-0 text-amber-200 animate-pulse" />
+                <div>
+                  <span className="font-black uppercase tracking-wide">Machine Attention Needed: </span>
+                  {alertedPrinters.map((p, idx) => {
+                    const labels = (Array.isArray(p.alerts) && p.alerts.length > 0 ? p.alerts : ['error']).map(formatAlertLabel);
+                    return (
+                      <span key={p.name}>
+                        {idx > 0 ? ' • ' : ''}
+                        <strong>{p.name}</strong> ({labels.join(', ')})
+                      </span>
+                    );
+                  })}
+                  <span className="block text-[11px] font-medium text-rose-100 mt-0.5">
+                    This alert clears automatically as soon as paper is refilled or the jam is cleared.
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setHardwareAlertMuted(m => !m)}
+                  className="bg-rose-700 hover:bg-rose-800 text-white px-3 py-1.5 rounded-lg font-bold border border-rose-400/50 transition"
+                >
+                  {hardwareAlertMuted ? 'Sound Muted' : 'Mute Sound'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('agent')}
+                  className="bg-white text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-lg font-extrabold transition"
+                >
+                  View Device
+                </button>
+              </div>
+            </div>
           );
         })()}
 
@@ -2755,8 +3034,12 @@ export default function AdminDashboard() {
                 Customers scan this QR code with their mobile phone camera to upload documents and print directly without saving phone numbers or sharing files on WhatsApp.
               </p>
 
-              {/* Printable Flyer */}
-              <div className="bg-white text-slate-900 p-8 rounded-3xl mt-6 shadow-md max-w-sm mx-auto border-4 border-slate-900 text-center">
+              {/* Printable Flyer — ONLY this black-bordered card prints or downloads */}
+              <div
+                id="qr-printable-poster"
+                ref={qrPosterRef}
+                className="bg-white text-slate-900 p-8 rounded-3xl mt-6 shadow-md max-w-sm mx-auto border-4 border-slate-900 text-center"
+              >
                 <div className="flex items-center justify-center gap-2 mb-2">
                   <Printer className="w-6 h-6 text-blue-600" />
                   <span className="text-base font-black tracking-tight uppercase">{shopInfo.name}</span>
@@ -2765,7 +3048,8 @@ export default function AdminDashboard() {
                 <p className="text-[11px] text-slate-600 font-bold mt-0.5">No WhatsApp • No Pendrive • Instant Print</p>
 
                 <div className="my-5 p-3 bg-slate-50 border-2 border-dashed border-slate-300 rounded-2xl flex items-center justify-center">
-                  <QRCodeSVG 
+                  <QRCodeSVG
+                    id="qr-poster-svg"
                     value={`${window.location.origin}/shop/${shopInfo.slug}`}
                     size={200}
                     level="H"
@@ -2778,12 +3062,22 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              <button
-                onClick={() => window.print()}
-                className="btn-primary mt-6 text-xs"
-              >
-                <Download className="w-4 h-4" /> Print A4 Counter Flyer
-              </button>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handlePrintQrPoster}
+                  className="btn-primary text-xs inline-flex items-center gap-2"
+                >
+                  <Printer className="w-4 h-4" /> Print QR Poster
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadQrPoster}
+                  className="btn-secondary text-xs inline-flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" /> Download QR Poster
+                </button>
+              </div>
             </div>
           )}
 
@@ -3607,6 +3901,100 @@ export default function AdminDashboard() {
           </form>
         </div>
       )}
+
+      {/* In-Page Customer Document Preview Modal (after 4-digit PIN unlock) */}
+      {previewModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Unlocked Customer Document Preview"
+          onClick={closeOrderDocumentPreview}
+        >
+          <div
+            className="w-full max-w-4xl h-[85vh] rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="text-sm font-black text-slate-900 truncate">
+                  {previewModal.originalName || 'Document Preview'}
+                </h3>
+                <p className="text-[11px] text-emerald-700 font-bold">
+                  Order #{previewModal.order?.order_number || previewModal.order?.id?.slice(-4)} • Unlocked for 10 mins
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {previewModal.blobUrl && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => window.open(previewModal.blobUrl, '_blank', 'noopener,noreferrer')}
+                      className="px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Open Tab
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOrderFileAction(previewModal.order?.id, previewModal.fileIndex, previewModal.originalName, false)}
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={closeOrderDocumentPreview}
+                  className="p-1.5 rounded-xl bg-slate-200/80 hover:bg-slate-300 text-slate-700"
+                  aria-label="Close document preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {Array.isArray(previewModal.order?.files) && previewModal.order.files.length > 1 && (
+              <div className="px-5 py-2 border-b border-slate-200 bg-white flex flex-wrap gap-1.5">
+                {previewModal.order.files.map((f, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => openOrderDocumentPreview(previewModal.order, idx)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                      previewModal.fileIndex === idx
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {idx + 1}. {f.original_name || f.name || `File ${idx + 1}`}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex-1 bg-slate-100 relative">
+              {previewModal.loading ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-600 text-xs font-bold">
+                  <RefreshCw className="w-6 h-6 animate-spin text-blue-600" />
+                  Loading unlocked document...
+                </div>
+              ) : previewModal.error ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-2">
+                  <XCircle className="w-8 h-8 text-red-500" />
+                  <p className="text-sm font-bold text-slate-800">{previewModal.error}</p>
+                </div>
+              ) : (
+                <iframe
+                  title={previewModal.originalName || 'Customer Document Preview'}
+                  src={previewModal.blobUrl}
+                  className="w-full h-full border-0 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -3618,6 +4006,10 @@ export default function AdminDashboard() {
 function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onReprintJob, onRequestUnlock }) {
   const files = Array.isArray(order.files) ? order.files : [];
   const file = files[0];
+  const products = Array.isArray(order.products) && order.products.length > 0
+    ? order.products
+    : (Array.isArray(order.pricing_breakdown?.products) ? order.pricing_breakdown.products : []);
+  const totalProductUnits = products.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
   const config = order.print_config || {};
   const isCashDue = order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending';
   const isPaid = order.payment?.status === 'paid';
@@ -3718,48 +4110,102 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
         </div>
       )}
 
-      {/* Middle Row: Document & Print Specifications */}
-      <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-        {/* Document Info */}
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
-            <FileText className="w-4 h-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            {files.length <= 1 ? (
-              <>
-                <div className="font-bold text-slate-900 truncate" title={file?.original_name || order.service_item?.name}>
-                  {file?.original_name || order.service_item?.name || 'Document Printing'}
-                </div>
-                <div className="text-[11px] text-slate-500 truncate">
-                  {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'}
-                  {(() => {
-                    const sheets = Number(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 0);
-                    return sheets ? ` • ${sheets} physical ${sheets === 1 ? 'sheet' : 'sheets'}` : '';
-                  })()}
-                </div>
-              </>
+      {/* Middle Row: Document, Stationery Products & Print Specifications */}
+      <div className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3 text-xs">
+        {/* Document & Product Info */}
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+            files.length === 0 && products.length > 0
+              ? 'bg-indigo-50 text-indigo-700'
+              : 'bg-blue-50 text-blue-700'
+          }`}>
+            {files.length === 0 && products.length > 0 ? (
+              <ShoppingBag className="w-4 h-4" />
             ) : (
-              <div className="space-y-1">
-                <div className="text-xs font-black text-slate-900">
-                  {files.length} Documents Uploaded
+              <FileText className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            {files.length > 0 && (
+              files.length <= 1 ? (
+                <div>
+                  <div className="font-bold text-slate-900 truncate" title={file?.original_name || order.service_item?.name}>
+                    {file?.original_name || order.service_item?.name || 'Document Printing'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {file?.page_count || file?.pages ? `${file.page_count || file.pages} pages` : 'Document'}
+                    {(() => {
+                      const sheets = Number(order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 0);
+                      return sheets ? ` • ${sheets} physical ${sheets === 1 ? 'sheet' : 'sheets'}` : '';
+                    })()}
+                  </div>
                 </div>
-                <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                  {files.map((f, idx) => {
-                    const fs = f.settings || {};
-                    const fColor = (fs.color || fs.color_mode || config.color_mode) === 'color' ? 'Color' : 'B&W';
-                    const fSides = fs.sides || config.sides || 'single';
-                    const fSidesLabel = ['double', 'double_long', 'double_short'].includes(fSides)
-                      ? (fSides === 'double_short' ? '2-Side Short' : '2-Side Long')
-                      : '1-Side';
-                    const fCopies = Number(fs.copies || config.copies || 1);
+              ) : (
+                <div className="space-y-1">
+                  <div className="text-xs font-black text-slate-900">
+                    {files.length} Documents Uploaded
+                  </div>
+                  <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                    {files.map((f, idx) => {
+                      const fs = f.settings || {};
+                      const fColor = (fs.color || fs.color_mode || config.color_mode) === 'color' ? 'Color' : 'B&W';
+                      const fSides = fs.sides || config.sides || 'single';
+                      const fSidesLabel = ['double', 'double_long', 'double_short'].includes(fSides)
+                        ? (fSides === 'double_short' ? '2-Side Short' : '2-Side Long')
+                        : '1-Side';
+                      const fCopies = Number(fs.copies || config.copies || 1);
+                      return (
+                        <div key={idx} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-100 rounded-lg px-2 py-1">
+                          <span className="font-semibold text-slate-800 truncate" title={f.original_name}>
+                            {idx + 1}. {f.original_name || `Document ${idx + 1}`}
+                          </span>
+                          <span className="shrink-0 text-[10px] font-bold text-slate-500">
+                            {f.page_count || f.pages || 1}p • {fColor} • {fSidesLabel} • {fCopies}x
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )
+            )}
+
+            {files.length === 0 && products.length === 0 && (
+              <div>
+                <div className="font-bold text-slate-900 truncate" title={order.service_item?.name}>
+                  {order.service_item?.name || 'Document Printing'}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">Document</div>
+              </div>
+            )}
+
+            {products.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+                  <span>Stationery Products ({products.length} {products.length === 1 ? 'item' : 'items'})</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+                    {totalProductUnits} {totalProductUnits === 1 ? 'unit' : 'units'}
+                  </span>
+                </div>
+                <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+                  {products.map((item, idx) => {
+                    const qty = Number(item.quantity) || 1;
+                    const unitPrice = Number(item.price) || 0;
+                    const lineTotal = Number(item.subtotal ?? (unitPrice * qty));
                     return (
-                      <div key={idx} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-100 rounded-lg px-2 py-1">
-                        <span className="font-semibold text-slate-800 truncate" title={f.original_name}>
-                          {idx + 1}. {f.original_name || `Document ${idx + 1}`}
-                        </span>
-                        <span className="shrink-0 text-[10px] font-bold text-slate-500">
-                          {f.page_count || f.pages || 1}p • {fColor} • {fSidesLabel} • {fCopies}x
+                      <div key={item.id || idx} className="flex items-center justify-between gap-2 text-[11px] bg-indigo-50/50 border border-indigo-100 rounded-lg px-2.5 py-1.5">
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className="font-bold text-slate-900 truncate" title={item.name}>
+                            {item.name || `Product ${idx + 1}`}
+                          </span>
+                          {item.category && (
+                            <span className="hidden sm:inline-block shrink-0 text-[10px] font-semibold text-indigo-600 bg-white px-1.5 py-0.5 rounded border border-indigo-100">
+                              {item.category}
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono font-bold text-slate-700">
+                          {qty} × ₹{unitPrice} = <span className="text-slate-900">₹{lineTotal}</span>
                         </span>
                       </div>
                     );
@@ -3770,8 +4216,8 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
           </div>
         </div>
 
-        {/* Clear Print Specification Badges */}
-        {config.color_mode ? (
+        {/* Clear Print / Product Specification Badges */}
+        {files.length > 0 && config.color_mode ? (
           <div className="flex flex-wrap items-center gap-1.5">
             {/* Color Mode */}
             <span className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${
@@ -3810,6 +4256,12 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
                 ✨ Laminated
               </span>
             )}
+          </div>
+        ) : products.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <span className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200">
+              🛍️ Stationery Pickup
+            </span>
           </div>
         ) : (
           <span className="text-slate-400 text-xs italic">Stationery product order</span>

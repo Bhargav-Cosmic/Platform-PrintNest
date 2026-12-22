@@ -56,16 +56,16 @@ test('store.subscriptions and subscriptionService.listPlans expose the same 3 ca
   assert.deepEqual(
     svcPlans.map(p => ({ name: p.name, priceMonthly: p.priceMonthly, maxPrinters: p.maxPrinters, maxXerox: p.maxXerox })),
     [
-      { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 0 },
-      { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 1 },
+      { name: 'Starter', priceMonthly: 99, maxPrinters: 1, maxXerox: 1 },
+      { name: 'Growth', priceMonthly: 299, maxPrinters: 2, maxXerox: 2 },
       { name: 'Professional', priceMonthly: 499, maxPrinters: 999, maxXerox: 999 }
     ]
   );
   assert.deepEqual(
     store.subscriptions.map(p => ({ name: p.name, price: p.price, max_printers: p.max_printers, max_xerox: p.max_xerox })),
     [
-      { name: 'Starter', price: 99, max_printers: 1, max_xerox: 0 },
-      { name: 'Growth', price: 299, max_printers: 2, max_xerox: 1 },
+      { name: 'Starter', price: 99, max_printers: 1, max_xerox: 1 },
+      { name: 'Growth', price: 299, max_printers: 2, max_xerox: 2 },
       { name: 'Professional', price: 499, max_printers: 999, max_xerox: 999 }
     ]
   );
@@ -128,48 +128,51 @@ test('select-printer enforces Starter/Growth/Professional limits, clears stale f
   const statusHandler = findRouteHandler(adminRoutes, 'get', '/agent/status');
   const emitted = [];
 
-  // 1) Starter rejects activating a device currently marked as xerox
+  // 1) Starter allows 1 printer + 1 xerox, and rejects activating 2 xerox machines
   const starterXerox = await callHandler(selectHandler, {
     shopId,
     emitted,
     body: {
       shop_id: shopId,
-      printer_names: ['EPSON L3150 Series'],
-      device_types: { 'EPSON L3150 Series': 'xerox' }
+      printer_names: ['EPSON L3150 Series', 'Canon iR3035'],
+      device_types: { 'EPSON L3150 Series': 'xerox', 'Canon iR3035': 'xerox' }
     }
   });
   assert.equal(starterXerox.statusCode, 403);
-  assert.match(starterXerox.body.message, /Standard Printer|Starter/i);
+  assert.match(starterXerox.body.message, /Starter/i);
 
-  // 2) Switching role to General Printer on Starter activates it, clears stale active flags, and opens shop for orders
+  // 2) Starter activates 1 General Printer + 1 Xerox, clears stale active flags, and opens shop for orders
   const starterOk = await callHandler(selectHandler, {
     shopId,
     emitted,
     body: {
       shop_id: shopId,
-      printer_names: ['Old Stale PC Printer', 'EPSON L3150 Series'],
-      device_types: { 'EPSON L3150 Series': 'printer' }
+      printer_names: ['Old Stale PC Printer', 'EPSON L3150 Series', 'Canon iR3035'],
+      device_types: { 'EPSON L3150 Series': 'printer', 'Canon iR3035': 'xerox' }
     }
   });
   assert.equal(starterOk.statusCode, 200);
-  assert.deepEqual(starterOk.body.selected_printers, ['EPSON L3150 Series']);
+  assert.deepEqual(starterOk.body.selected_printers, ['EPSON L3150 Series', 'Canon iR3035']);
   assert.equal(starterOk.body.default_printer, 'EPSON L3150 Series');
   assert.equal(starterOk.body.device_configs['Old Stale PC Printer'].active, false);
   assert.equal(starterOk.body.device_configs['EPSON L3150 Series'].active, true);
   assert.equal(starterOk.body.device_configs['EPSON L3150 Series'].device_type, 'printer');
+  assert.equal(starterOk.body.device_configs['Canon iR3035'].active, true);
+  assert.equal(starterOk.body.device_configs['Canon iR3035'].device_type, 'xerox');
   assert.ok(emitted.some(e => e.room === `agent_${shopId}` && e.event === 'agent:set_printers'));
 
   const avail = getShopAvailability(store.getShopById(shopId), now);
   assert.equal(avail.available, true);
   assert.equal(avail.accepting_orders, true);
   assert.equal(avail.device_capabilities.has_printer, true);
+  assert.equal(avail.device_capabilities.has_xerox, true);
 
-  // 3) Growth allows 2 printers + 1 xerox simultaneously (3 total devices)
+  // 3) Growth allows 2 printers + 2 xerox simultaneously (4 total devices)
   await subscriptionService.setPlan({ shopId, planName: 'Growth', reason: 'Test upgrade to Growth', actorId: 'test' });
   store.updateShop(shopId, { subscription_plan: 'Growth', subscription_status: 'active' }, { skipDatabaseSync: true });
   const growthStatus = await callHandler(statusHandler, { shopId, query: { shop_id: shopId } });
   assert.equal(growthStatus.body.data.printer_limit, 2);
-  assert.equal(growthStatus.body.data.xerox_limit, 1);
+  assert.equal(growthStatus.body.data.xerox_limit, 2);
 
   const growthOk = await callHandler(selectHandler, {
     shopId,

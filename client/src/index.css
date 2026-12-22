@@ -1201,3 +1201,42 @@ textarea:focus {
     animation: none !important;
   }
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body.printing-qr-poster {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.printing-qr-poster #root * {
+    visibility: hidden !important;
+  }
+
+  body.printing-qr-poster #qr-printable-poster,
+  body.printing-qr-poster #qr-printable-poster * {
+    visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-qr-poster #qr-printable-poster {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    margin: 0 !important;
+    width: 420px !important;
+    max-width: 92vw !important;
+    box-shadow: none !important;
+    border-color: #0f172a !important;
+    background: #ffffff !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+}

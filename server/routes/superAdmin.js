@@ -1,10 +1,14 @@
 import express from 'express';
-import { randomBytes } from 'crypto';
+import path from 'path';
+import fs from 'fs';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { store } from '../data/store.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { paymentRepository, sanitizePaymentConfigForAdmin } from '../services/payments/paymentRepository.js';
-import { shopRepository } from '../repositories/index.js';
+import { shopRepository, orderRepository, activeDatabaseMode } from '../repositories/index.js';
+import { localFileStorage, fileStorage, activeStorageMode } from '../services/storage/index.js';
+import { writeAuditEvent } from '../services/auditLog.js';
 import { subscriptionRepository, subscriptionService } from '../services/subscriptions/index.js';
 import { ensureSubscription } from '../services/subscriptions/orderQuota.js';
 import {
@@ -386,7 +390,7 @@ router.patch('/shops/:id/plan', async (req, res) => {
   const rawPrinters = Array.isArray(shop.agent_status?.selected_printers) ? shop.agent_status.selected_printers : [];
   const currentPrinters = detected.length > 0 ? rawPrinters.filter(n => detectedNames.has(n)) : rawPrinters;
   const maxPrinters = selectedPlan.maxPrinters ?? 999;
-  const maxXerox = selectedPlan.maxXerox ?? (maxPrinters >= 999 ? 999 : (maxPrinters >= 2 ? 1 : 0));
+  const maxXerox = selectedPlan.maxXerox ?? (maxPrinters >= 999 ? 999 : maxPrinters);
   if (maxPrinters < 999 || maxXerox < 999) {
     let pCount = 0;
     let xCount = 0;
@@ -498,12 +502,14 @@ router.post('/shops', async (req, res) => {
 /**
  * Inspect Specific Shop Dashboard
  */
-router.get('/shops/:id/dashboard', (req, res) => {
+router.get('/shops/:id/dashboard', async (req, res) => {
   const { id } = req.params;
   const shop = store.getShopById(id);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found' });
 
-  const shopOrders = store.getOrdersByShopId(id);
+  const shopOrders = activeDatabaseMode !== 'local'
+    ? (await orderRepository.getByShopId(id).catch(() => null)) || store.getOrdersByShopId(id)
+    : store.getOrdersByShopId(id);
   const revenue = shopOrders
     .filter(o => o.payment?.status === 'paid')
     .reduce((sum, o) => sum + (o.pricing_breakdown?.total_amount || 0), 0);
@@ -515,7 +521,15 @@ router.get('/shops/:id/dashboard', (req, res) => {
     success: true,
     data: {
       shop: serializePlatformShop(shop),
-      orders: shopOrders.map(serializePlatformOrder),
+      orders: shopOrders.map((order) => {
+        const unlockedUntil = order.summary?.file_privacy?.unlocked_until || null;
+        const unlocked = Boolean(unlockedUntil && Number.isFinite(Date.parse(unlockedUntil)) && Date.parse(unlockedUntil) > Date.now());
+        return {
+          ...serializePlatformOrder(order),
+          file_expired: Boolean(order.file_expired),
+          file_access_unlocked: unlocked
+        };
+      }),
       metrics: {
         total_revenue: Math.round(revenue),
         counter_due: Math.round(counterDue),
@@ -524,6 +538,165 @@ router.get('/shops/:id/dashboard', (req, res) => {
       }
     }
   });
+});
+
+async function resolveSuperAdminOrder(orderId) {
+  if (activeDatabaseMode !== 'local') {
+    const dbOrder = await orderRepository.getById(orderId).catch(() => null);
+    if (dbOrder) return dbOrder;
+  }
+  return store.getOrderById(orderId) || (await orderRepository.getById(orderId).catch(() => null));
+}
+
+/**
+ * Unlock Customer Document Preview for SuperAdmin (requires customer's 4-digit Access PIN)
+ * POST /api/super-admin/orders/:id/unlock-file
+ */
+router.post('/orders/:id/unlock-file', rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'superadmin-file-unlock' }), async (req, res) => {
+  try {
+    const order = await resolveSuperAdminOrder(req.params.id);
+    if (!order) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    if (order.file_expired) {
+      return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+    }
+
+    const expectedPin = String(order.summary?.file_privacy?.pin || '').trim();
+    const suppliedPin = String(req.body?.pin || '').trim();
+    if (!expectedPin) {
+      return res.status(400).json({ success: false, message: 'This order does not have a customer privacy PIN. Ask the customer to open Track Order first.' });
+    }
+    if (!/^\d{4}$/.test(suppliedPin)) {
+      return res.status(400).json({ success: false, message: 'Enter the valid 4-digit customer Access PIN.' });
+    }
+
+    const a = Buffer.from(expectedPin, 'utf8');
+    const b = Buffer.from(suppliedPin, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      writeAuditEvent({
+        shopId: order.shop_id,
+        actorType: 'platform_super_admin',
+        actorId: 'super_admin',
+        action: 'ORDER_FILE_UNLOCK_FAILED',
+        details: { order_id: order.id }
+      });
+      return res.status(403).json({ success: false, message: 'Incorrect 4-digit Access PIN. Ask the customer to check their Track Order screen.' });
+    }
+
+    const unlockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const updatedAt = new Date().toISOString();
+    const updatedSummary = {
+      ...(order.summary || {}),
+      file_privacy: {
+        ...(order.summary?.file_privacy || { pin: expectedPin }),
+        unlocked_until: unlockedUntil,
+        last_unlocked_by: 'platform_super_admin'
+      }
+    };
+
+    const updatedInRepo = await orderRepository.update(order.id, {
+      summary: updatedSummary,
+      updated_at: updatedAt
+    }).catch(() => null);
+    const updatedInStore = store.updateOrder(order.id, {
+      summary: updatedSummary,
+      updated_at: updatedAt
+    });
+    const updated = updatedInRepo || updatedInStore || { ...order, summary: updatedSummary, updated_at: updatedAt };
+
+    writeAuditEvent({
+      shopId: order.shop_id,
+      actorType: 'platform_super_admin',
+      actorId: 'super_admin',
+      action: 'ORDER_FILE_UNLOCKED',
+      details: { order_id: order.id, unlocked_until: unlockedUntil }
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        ...serializePlatformOrder(updated),
+        file_expired: Boolean(updated.file_expired),
+        file_access_unlocked: true,
+        file_access_unlocked_until: unlockedUntil
+      },
+      message: 'Document unlocked for 10 minutes.'
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || 'Unable to unlock document.' });
+  }
+});
+
+/**
+ * Authenticated SuperAdmin Preview / Download for PIN-unlocked Customer Documents
+ * GET /api/super-admin/orders/:id/files/:fileIndex/download
+ */
+router.get('/orders/:id/files/:fileIndex/download', async (req, res) => {
+  const order = await resolveSuperAdminOrder(req.params.id);
+  if (!order) {
+    return res.status(404).json({ success: false, message: 'Order not found.' });
+  }
+  if (order.file_expired) {
+    return res.status(410).json({ success: false, message: 'Order files expired after the retention window.' });
+  }
+  const unlockedUntil = order.summary?.file_privacy?.unlocked_until || null;
+  const isUnlocked = Boolean(unlockedUntil && Number.isFinite(Date.parse(unlockedUntil)) && Date.parse(unlockedUntil) > Date.now());
+  if (!isUnlocked) {
+    return res.status(403).json({
+      success: false,
+      code: 'CUSTOMER_FILE_LOCKED',
+      message: 'Customer document is privacy-locked. Enter the customer 4-digit Access PIN to unlock.'
+    });
+  }
+
+  const idx = Math.max(0, parseInt(req.params.fileIndex, 10) || 0);
+  const file = (order.files || [])[idx];
+  if (!file) {
+    return res.status(404).json({ success: false, message: 'Requested document not found in this order.' });
+  }
+
+  const safeBase = path.basename(file.original_name || file.stored_name || 'Document.pdf').replace(/[^a-zA-Z0-9_.\- ]+/g, '_');
+  const downloadName = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
+  const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
+
+  try {
+    let localPath = null;
+    try {
+      localPath = localFileStorage.resolveForRead(file.storage_key || null, file.stored_name);
+    } catch (_) {}
+
+    if (!localPath || !fs.existsSync(localPath)) {
+      if (file.stored_name) {
+        const cleanStored = path.basename(file.stored_name);
+        const candidates = [
+          path.join(localFileStorage.directory('processing'), cleanStored),
+          path.join(localFileStorage.directory('temporary'), cleanStored),
+          path.join(localFileStorage.root, cleanStored)
+        ];
+        localPath = candidates.find(p => fs.existsSync(p)) || null;
+      }
+    }
+
+    if (localPath && fs.existsSync(localPath)) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      return res.sendFile(localPath);
+    }
+
+    if (activeStorageMode === 'supabase' && file.storage_key) {
+      const buffer = await fileStorage.downloadBuffer(file.storage_key);
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      return res.send(buffer);
+    }
+
+    return res.status(404).json({ success: false, message: 'Document file is no longer available on disk or cloud storage.' });
+  } catch (err) {
+    return res.status(404).json({ success: false, message: 'Could not retrieve document file.' });
+  }
 });
 
 /**

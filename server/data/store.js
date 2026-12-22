@@ -350,8 +350,8 @@ class DataStore {
     this.notifications = readPersistedNotifications();
     this.supportRequests = readPersistedSupport();
     this.subscriptions = [
-      { id: "sub_1", name: "Starter", price: 99, period: "monthly", max_printers: 1, max_xerox: 0, max_orders: 999999, commission: "0.1%" },
-      { id: "sub_2", name: "Growth", price: 299, period: "monthly", max_printers: 2, max_xerox: 1, max_orders: 999999, commission: "0.1%", popular: true },
+      { id: "sub_1", name: "Starter", price: 99, period: "monthly", max_printers: 1, max_xerox: 1, max_orders: 999999, commission: "0.1%" },
+      { id: "sub_2", name: "Growth", price: 299, period: "monthly", max_printers: 2, max_xerox: 2, max_orders: 999999, commission: "0.1%", popular: true },
       { id: "sub_3", name: "Professional", price: 499, period: "monthly", max_printers: 999, max_xerox: 999, max_orders: 999999, commission: "0.0%" }
     ];
     this._pendingShopSyncs = new Map();

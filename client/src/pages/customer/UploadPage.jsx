@@ -9,6 +9,7 @@ import CustomerNavbar from '../../components/CustomerNavbar';
 import CustomerAuthModal from '../../components/CustomerAuthModal';
 import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { createDefaultSettings, formatFileSize, getFileName } from '../../utils/order';
+import { saveLastShopSlug } from '../../utils/customerShopSession';
 
 const MAX_FILES = 50;
 const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
@@ -120,6 +121,7 @@ export default function UploadPage() {
 
   useEffect(() => {
     const waSession = searchParams.get('wa_session');
+    if (shopSlug) saveLastShopSlug(shopSlug);
     if (!waSession) return;
     let cancelled = false;
     setLoadingWhatsApp(true);

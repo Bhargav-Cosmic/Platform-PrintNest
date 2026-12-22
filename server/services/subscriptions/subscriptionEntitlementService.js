@@ -46,7 +46,7 @@ const DEFAULT_PLAN_FEATURES = Object.freeze({
     multiple_printers: false,
     printer_management: true,
     auto_printing: true,
-    whatsapp_integration: false,
+    whatsapp_integration: true,
     shop_products: true,
     sales_analytics: true,
     advanced_reports: false,
