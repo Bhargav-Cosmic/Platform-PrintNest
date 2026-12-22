@@ -37,10 +37,20 @@ export default function CustomerStationeryPage() {
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [detailProduct, setDetailProduct] = useState(null);
   const [fetchError, setFetchError] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
   const [cartPulseKey, setCartPulseKey] = useState(0);
   const [addedToast, setAddedToast] = useState(null);
 
   const currentSlug = shopSlug || 'smart-printing';
+  const gw = shop?.payment_gateway || {};
+  const onlineAvailable = Boolean(shop?.accept_online_payments && gw.pay_online_enabled && gw.razorpay_key_id);
+  const counterAvailable = shop ? shop.accept_cash_at_counter !== false : true;
+
+  useEffect(() => {
+    if (paymentMethod === 'upi' && !onlineAvailable && counterAvailable) {
+      setPaymentMethod('counter');
+    }
+  }, [onlineAvailable, counterAvailable, paymentMethod]);
 
   const loadShopAndProducts = async () => {
     setLoading(true);
@@ -167,35 +177,178 @@ export default function CustomerStationeryPage() {
     return Number(cartItems.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
   }, [cartItems]);
 
+  const navigateToSuccessReceipt = ({ orderId, orderNumber, trackingToken, cashPending, total, items }) => {
+    const orderSummary = {
+      cashPending,
+      paymentStatus: cashPending ? 'pay_at_counter' : 'paid',
+      files: [],
+      products: items,
+      total: Number(total ?? cartTotal),
+      totalPages: 0,
+      jobId: orderId,
+      orderNumber: orderNumber || orderId,
+      trackingToken: trackingToken || ''
+    };
+    try {
+      sessionStorage.setItem('printnest_last_order_summary', JSON.stringify(orderSummary));
+      if (trackingToken && orderId) {
+        sessionStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+        localStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+      }
+    } catch (_) {}
+    setCart({});
+    setCartDrawerOpen(false);
+    navigate(`/shop/${currentSlug}/payment-success`, {
+      state: { trackingToken: trackingToken || '', ...orderSummary, orderSummary }
+    });
+  };
+
   const handleCheckout = async (e) => {
     e.preventDefault();
     if (cartItems.length === 0) return;
-    setSubmitting(true);
+    setCheckoutError('');
 
+    const savedCustomer = (() => {
+      try { return JSON.parse(localStorage.getItem('printonlineqr_customer') || localStorage.getItem('printnest_customer')); } catch { return null; }
+    })();
+    const token = localStorage.getItem('printonlineqr_customer_token');
+
+    if (paymentMethod === 'upi') {
+      if (!onlineAvailable) {
+        setCheckoutError('Online / UPI payment is not enabled by this shop yet. Choose Pay at Counter.');
+        return;
+      }
+      if (typeof window.Razorpay !== 'function') {
+        setCheckoutError('Razorpay checkout script could not load. Please check your connection or choose Pay at Counter.');
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+
+        const createRes = await fetch('/api/payments/checkout/create-order', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            shopId: shop?.id || currentSlug,
+            shopSlug: currentSlug,
+            customer_name: customerName || savedCustomer?.name || 'Walk-in Customer',
+            customer_phone: customerPhone || savedCustomer?.phone || '',
+            customer_email: customerEmail || savedCustomer?.email || '',
+            customer_id: savedCustomer?.id || undefined,
+            paymentMethod: 'razorpay',
+            notes: orderNotes || '',
+            files: [],
+            products: cartItems.map(item => ({ id: item.id, quantity: item.quantity }))
+          })
+        });
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData.success) {
+          throw new Error(createData.message || 'Unable to start Razorpay UPI checkout.');
+        }
+
+        const rzp = new window.Razorpay({
+          key: createData.keyId,
+          amount: createData.amountPaise,
+          currency: createData.currency || 'INR',
+          name: createData.shopName || shop?.name || 'PrintMe Shop',
+          description: `Stationery Order ${createData.orderNumber || createData.orderId}`,
+          order_id: createData.razorpayOrderId,
+          prefill: {
+            name: customerName || savedCustomer?.name || undefined,
+            contact: customerPhone || savedCustomer?.phone || undefined,
+            email: customerEmail || savedCustomer?.email || undefined
+          },
+          theme: { color: '#2563eb' },
+          handler: async (response) => {
+            try {
+              setSubmitting(true);
+              const verifyRes = await fetch('/api/payments/checkout/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  orderId: createData.orderId,
+                  shopId: createData.shopId || shop?.id,
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature
+                })
+              });
+              const verifyData = await verifyRes.json().catch(() => ({}));
+              if (!verifyRes.ok || !verifyData.success) {
+                throw new Error(verifyData.message || 'Payment verification failed.');
+              }
+              navigateToSuccessReceipt({
+                orderId: verifyData.orderId || createData.orderId,
+                orderNumber: verifyData.orderNumber || createData.orderNumber,
+                trackingToken: verifyData.trackingToken || createData.trackingToken || '',
+                cashPending: false,
+                total: createData.amountInr ?? cartTotal,
+                items: cartItems
+              });
+            } catch (verifyErr) {
+              setCheckoutError(verifyErr.message || 'Could not verify Razorpay payment.');
+              setSubmitting(false);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              setSubmitting(false);
+              setCheckoutError('Payment window was closed before completion. Your items are still in your cart.');
+            }
+          }
+        });
+        rzp.on('payment.failed', (failEvent) => {
+          setSubmitting(false);
+          setCheckoutError(failEvent?.error?.description || 'Transaction failed at Razorpay. Please try again.');
+        });
+        rzp.open();
+      } catch (err) {
+        setCheckoutError(err.message || 'Unable to start online payment.');
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const res = await fetch(`/api/products/shop/${currentSlug}/order`, {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          customer_name: customerName,
-          customer_phone: customerPhone,
-          customer_email: customerEmail,
-          payment_method: paymentMethod,
-          notes: orderNotes,
-          items: cartItems.map(item => ({ id: item.id, quantity: item.quantity }))
+          shopId: shop?.id || currentSlug,
+          shopSlug: currentSlug,
+          customer_name: customerName || savedCustomer?.name || 'Walk-in Customer',
+          customer_phone: customerPhone || savedCustomer?.phone || '',
+          customer_email: customerEmail || savedCustomer?.email || '',
+          customer_id: savedCustomer?.id || undefined,
+          paymentMethod: 'cash',
+          notes: orderNotes || '',
+          files: [],
+          products: cartItems.map(item => ({ id: item.id, quantity: item.quantity }))
         })
       });
 
-      const data = await res.json();
-      if (data.success) {
-        setOrderSuccess(data.data);
-        setCart({});
-        setCartDrawerOpen(false);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        const finalOrderId = data.orderId || data.data?.id;
+        navigateToSuccessReceipt({
+          orderId: finalOrderId,
+          orderNumber: data.orderNumber || data.data?.order_number || finalOrderId,
+          trackingToken: data.trackingToken || data.data?.tracking_token || '',
+          cashPending: true,
+          total: data.amount ?? data.data?.pricing_breakdown?.total_amount ?? cartTotal,
+          items: cartItems
+        });
       } else {
-        alert(data.message || 'Could not place order. Please check item stock.');
+        setCheckoutError(data.message || 'Could not place order. Please check item stock.');
       }
     } catch (err) {
-      alert('Network error while placing order.');
+      setCheckoutError('Network error while placing order.');
     } finally {
       setSubmitting(false);
     }
@@ -749,29 +902,42 @@ export default function CustomerStationeryPage() {
 
                   {/* Payment Method Selector */}
                   <div className="grid grid-cols-2 gap-2 pt-1">
+                    {counterAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => { setPaymentMethod('counter'); setCheckoutError(''); }}
+                        className={`p-2.5 rounded-xl border text-xs font-bold text-center transition ${
+                          paymentMethod === 'counter'
+                            ? 'bg-blue-50 border-blue-600 text-blue-700'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        💵 Pay at Counter
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setPaymentMethod('counter')}
+                      disabled={!onlineAvailable}
+                      onClick={() => { setPaymentMethod('upi'); setCheckoutError(''); }}
                       className={`p-2.5 rounded-xl border text-xs font-bold text-center transition ${
-                        paymentMethod === 'counter'
+                        !onlineAvailable
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                          : paymentMethod === 'upi'
                           ? 'bg-blue-50 border-blue-600 text-blue-700'
                           : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
                       }`}
+                      title={onlineAvailable ? 'Pay online using UPI, PhonePe, GPay, Paytm, or Card via Razorpay' : 'Online payment is not enabled by this shop'}
                     >
-                      💵 Pay at Counter
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMethod('upi')}
-                      className={`p-2.5 rounded-xl border text-xs font-bold text-center transition ${
-                        paymentMethod === 'upi'
-                          ? 'bg-blue-50 border-blue-600 text-blue-700'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      📱 Pay via UPI
+                      📱 {onlineAvailable ? 'Pay via UPI / Online' : 'UPI Unavailable'}
                     </button>
                   </div>
+
+                  {checkoutError && (
+                    <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] font-bold text-red-700 flex items-start gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{checkoutError}</span>
+                    </div>
+                  )}
 
                   <button
                     type="submit"
@@ -779,7 +945,13 @@ export default function CustomerStationeryPage() {
                     className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-brand flex items-center justify-center gap-2 transition disabled:opacity-50"
                   >
                     <PackageCheck className="w-4 h-4" />
-                    <span>{submitting ? 'Placing Order...' : `Reserve for Pickup (₹${cartTotal})`}</span>
+                    <span>
+                      {submitting
+                        ? (paymentMethod === 'upi' ? 'Opening Razorpay...' : 'Placing Order...')
+                        : paymentMethod === 'upi'
+                        ? `Pay ₹${cartTotal} via Razorpay`
+                        : `Reserve for Pickup (₹${cartTotal})`}
+                    </span>
                   </button>
                 </form>
               )}

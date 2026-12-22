@@ -990,14 +990,22 @@ export default function AdminDashboard() {
   const [ordersPage, setOrdersPage] = useState(1);
   const ORDERS_PER_PAGE = 25;
 
+  const isStationeryOnlyOrder = (o) => {
+    const f = Array.isArray(o?.files) ? o.files : [];
+    const p = Array.isArray(o?.products) && o.products.length > 0
+      ? o.products
+      : (Array.isArray(o?.pricing_breakdown?.products) ? o.pricing_breakdown.products : []);
+    return f.length === 0 && (o?.type === 'product_pickup' || p.length > 0);
+  };
+
   // Smart Filtered Orders
   const filteredOrders = useMemo(() => {
     let list = orders;
     if (activeTab === 'queue') {
-      list = list.filter(o => o.status === 'queued' || o.status === 'printing');
+      list = list.filter(o => !isStationeryOnlyOrder(o) && (o.status === 'queued' || o.status === 'printing'));
     } else {
       if (orderStatusFilter === 'needs_print') {
-        list = list.filter(o => o.status === 'queued' || o.status === 'printing');
+        list = list.filter(o => !isStationeryOnlyOrder(o) && (o.status === 'queued' || o.status === 'printing'));
       } else if (orderStatusFilter === 'cash_due') {
         list = list.filter(o => o.payment?.status === 'pay_at_counter' || o.payment?.status === 'pending');
       } else if (orderStatusFilter === 'ready') {
@@ -1011,14 +1019,18 @@ export default function AdminDashboard() {
 
     if (orderSearchQuery.trim()) {
       const q = orderSearchQuery.toLowerCase().replace(/^#/, '');
-      list = list.filter(o => 
-        (o.id || '').toLowerCase().includes(q) ||
-        (o.order_number || '').toLowerCase().includes(q) ||
-        (o.customer_name || '').toLowerCase().includes(q) ||
-        (o.customer_phone || '').includes(q) ||
-        (o.files?.[0]?.original_name || '').toLowerCase().includes(q) ||
-        (o.service_item?.name || '').toLowerCase().includes(q)
-      );
+      list = list.filter(o => {
+        const prods = Array.isArray(o.products) && o.products.length > 0 ? o.products : (o.pricing_breakdown?.products || []);
+        return (
+          (o.id || '').toLowerCase().includes(q) ||
+          (o.order_number || '').toLowerCase().includes(q) ||
+          (o.customer_name || '').toLowerCase().includes(q) ||
+          (o.customer_phone || '').includes(q) ||
+          (o.files?.[0]?.original_name || '').toLowerCase().includes(q) ||
+          (o.service_item?.name || '').toLowerCase().includes(q) ||
+          prods.some(p => (p.name || '').toLowerCase().includes(q))
+        );
+      });
     }
     return list;
   }, [orders, activeTab, orderStatusFilter, orderSearchQuery]);
@@ -1034,7 +1046,7 @@ export default function AdminDashboard() {
   }, [filteredOrders, ordersPage]);
 
   // Counts for Badges
-  const needsPrintCount = orders.filter(o => o.status === 'queued' || o.status === 'printing').length;
+  const needsPrintCount = orders.filter(o => !isStationeryOnlyOrder(o) && (o.status === 'queued' || o.status === 'printing')).length;
   const cashDueCount = orders.filter(o => o.payment?.status === 'pay_at_counter' || o.payment?.status === 'pending').length;
   const readyCount = orders.filter(o => o.status === 'ready').length;
   const completedCount = orders.filter(o => o.status === 'completed').length;
@@ -4010,9 +4022,11 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
     ? order.products
     : (Array.isArray(order.pricing_breakdown?.products) ? order.pricing_breakdown.products : []);
   const totalProductUnits = products.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
+  const isStationeryOnly = files.length === 0 && (order.type === 'product_pickup' || products.length > 0);
   const config = order.print_config || {};
-  const isCashDue = order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending';
   const isPaid = order.payment?.status === 'paid';
+  const isOnlinePending = !isPaid && ['razorpay', 'upi'].includes(String(order.payment?.method || '').toLowerCase());
+  const isCashDue = !isPaid && !isOnlinePending && (order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending');
   const waitingForPrinter = order.print_agent?.status === 'waiting_for_printer';
 
   // Format short order number
@@ -4077,25 +4091,27 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
           ) : isPaid ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              {order.payment?.method === 'cash' ? 'Paid (Cash)' : 'Paid Online'}
+              {order.payment?.method === 'cash' ? 'Paid (Cash)' : (isStationeryOnly ? 'Paid Online (UPI)' : 'Paid Online')}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 whitespace-nowrap">
-              Payment Pending
+              {isOnlinePending ? 'UPI Payment Pending' : 'Payment Pending'}
             </span>
           )}
 
-          {/* Print Status Pill */}
+          {/* Print / Pickup Status Pill */}
           <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase whitespace-nowrap ${
             order.status === 'ready' 
               ? 'bg-blue-100 text-blue-800 border border-blue-200' 
               : order.status === 'completed'
               ? 'bg-slate-100 text-slate-700'
-              : order.status === 'printing'
+              : order.status === 'printing' && !isStationeryOnly
               ? 'bg-blue-600 text-white animate-pulse'
               : 'bg-amber-100 text-amber-900 border border-amber-200'
           }`}>
-            {order.status === 'queued' ? 'In Queue' : order.status}
+            {isStationeryOnly
+              ? (order.status === 'ready' ? 'Ready for Pickup' : order.status === 'completed' ? 'Picked Up' : 'Pending Pickup')
+              : (order.status === 'queued' ? 'In Queue' : order.status)}
           </span>
         </div>
       </div>
@@ -4345,34 +4361,59 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
           )}
 
           {/* Workflow Status Progression Buttons */}
-          {order.status === 'queued' && (
-            <button
-              onClick={() => onUpdateStatus(order.id, 'printing')}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Start Printing
-            </button>
-          )}
+          {isStationeryOnly ? (
+            <>
+              {(order.status === 'queued' || order.status === 'printing') && (
+                <button
+                  onClick={() => onUpdateStatus(order.id, 'ready')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                >
+                  <PackageCheck className="w-3.5 h-3.5" />
+                  Mark Ready for Pickup
+                </button>
+              )}
+              {order.status === 'ready' && (
+                <button
+                  onClick={() => onUpdateStatus(order.id, 'completed')}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Handover & Complete
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {order.status === 'queued' && (
+                <button
+                  onClick={() => onUpdateStatus(order.id, 'printing')}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Start Printing
+                </button>
+              )}
 
-          {order.status === 'printing' && (
-            <button
-              onClick={() => onUpdateStatus(order.id, 'ready')}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
-            >
-              <PackageCheck className="w-3.5 h-3.5" />
-              Mark as Ready
-            </button>
-          )}
+              {order.status === 'printing' && (
+                <button
+                  onClick={() => onUpdateStatus(order.id, 'ready')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                >
+                  <PackageCheck className="w-3.5 h-3.5" />
+                  Mark as Ready
+                </button>
+              )}
 
-          {order.status === 'ready' && (
-            <button
-              onClick={() => onUpdateStatus(order.id, 'completed')}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Handover & Complete
-            </button>
+              {order.status === 'ready' && (
+                <button
+                  onClick={() => onUpdateStatus(order.id, 'completed')}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Handover & Complete
+                </button>
+              )}
+            </>
           )}
 
           {order.status === 'completed' && (

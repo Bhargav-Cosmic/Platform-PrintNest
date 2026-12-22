@@ -60,7 +60,7 @@ export default function PaymentSuccessPage() {
         localStorage.setItem(`printnest_track_${jobId}`, trackingToken);
       } catch (_) {}
     }
-    if (!isProductOnly && ((jobId && !String(jobId).startsWith('ORD-')) || trackingToken)) {
+    if (!isProductOnly && orderData?.jobId) {
       const timer = setTimeout(() => {
         navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
           replace: true,
@@ -69,7 +69,7 @@ export default function PaymentSuccessPage() {
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [trackingToken, jobId, shopSlug, navigate, isProductOnly]);
+  }, [trackingToken, jobId, shopSlug, navigate, isProductOnly, orderData?.jobId]);
 
   const handleCopyOrder = () => {
     navigator.clipboard?.writeText(jobId);
@@ -202,14 +202,28 @@ export default function PaymentSuccessPage() {
 
           <div className="space-y-2.5">
             {isProductOnly ? (
-              <button
-                type="button"
-                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/products`)}
-                className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
-              >
-                <span>Buy More Products</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <>
+                {orderData?.jobId && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                      state: { trackingToken }
+                    })}
+                    className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+                  >
+                    <span>Track Pickup Order</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/products`)}
+                  className="w-full py-3 px-6 rounded-2xl font-bold text-xs text-slate-800 bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center gap-1.5 transition"
+                >
+                  <span>Buy More Products</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </>
             ) : (
               <button
                 type="button"
