@@ -1,89 +1,142 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  CheckCircle2, ChevronLeft, ChevronRight, Copy, Check, ExternalLink,
-  ZoomIn, X, Play, ShieldCheck, AlertTriangle, RefreshCw, Languages, BookOpen
+  CheckCircle2, Copy, Check, ExternalLink, ZoomIn, X, Play,
+  ShieldCheck, AlertTriangle, RefreshCw, Languages, ArrowRight, KeyRound
 } from 'lucide-react';
 import guideManifest from '../assets/razorpay-guide/manifest.json';
 
-function AnnotatedIllustration({ stepId, webhookUrl, lang }) {
+const DOC_STEPS = [
+  {
+    id: 1,
+    titleEn: 'Sign Up & Complete KYC (PAN + Bank Account)',
+    titleTe: 'Razorpay ఖాతా & KYC (PAN + బ్యాంక్ వివరాలు) పూర్తి చేయండి',
+    image: '/razorpay-guide/step1-pan-kyc.png',
+    imageAlt: 'Razorpay Onboarding PAN and KYC verification screen',
+    link: { label: 'Open Razorpay Signup', url: 'https://dashboard.razorpay.com/signup' },
+    actionsEn: [
+      'Create a Razorpay account with your business email and mobile number.',
+      'Enter your Personal PAN, Business details, and Bank Account details where customer payments should settle.',
+      'Click Continue to complete KYC verification.'
+    ],
+    actionsTe: [
+      'మీ బిజినెస్ ఇమెయిల్ మరియు మొబైల్ నంబర్‌తో Razorpay ఖాతా సృష్టించండి.',
+      'మీ Personal PAN, బిజినెస్ వివరాలు మరియు డబ్బు జమ కావాల్సిన బ్యాంక్ ఖాతా వివరాలు నమోదు చేయండి.',
+      'KYC పూర్తి చేయడానికి Continue క్లిక్ చేయండి.'
+    ]
+  },
+  {
+    id: 2,
+    titleEn: 'Open Account & Settings → Website and App Settings',
+    titleTe: 'Account & Settings → Website and app settings తెరవండి',
+    image: '/razorpay-guide/step2-account-settings.png',
+    imageAlt: 'Razorpay Account & Settings showing Business website detail, API keys, and Webhooks',
+    link: { label: 'Open Account & Settings', url: 'https://dashboard.razorpay.com/app/website-app-settings' },
+    actionsEn: [
+      'In the left sidebar of Razorpay Dashboard, click Account & Settings (bottom-left).',
+      'Locate the Website and app settings card (highlighted in blue): you will use Business website detail, API keys, and Webhooks from here.'
+    ],
+    actionsTe: [
+      'Razorpay డాష్‌బోర్డ్ ఎడమ వైపు కింద Account & Settings పై క్లిక్ చేయండి.',
+      'Website and app settings కార్డులో ఉన్న Business website detail, API keys, మరియు Webhooks లను మనం ఉపయోగిస్తాము.'
+    ]
+  },
+  {
+    id: 3,
+    titleEn: 'Click "+ Add additional website/app"',
+    titleTe: '"+ Add additional website/app" బటన్ క్లిక్ చేయండి',
+    image: '/razorpay-guide/step3-website-details.png',
+    imageAlt: 'Razorpay Business website details page highlighting + Add additional website/app button',
+    actionsEn: [
+      'Open Business website detail under Website and app settings.',
+      'Click the blue + Add additional website/app button (highlighted in red).'
+    ],
+    actionsTe: [
+      'Website and app settings లో Business website detail తెరవండి.',
+      'ఎరుపు బాక్స్‌లో చూపిన + Add additional website/app బటన్‌ను క్లిక్ చేయండి.'
+    ]
+  },
+  {
+    id: 4,
+    titleEn: 'Enter Website Link, Choose "No" for Login & Submit',
+    titleTe: 'వెబ్‌సైట్ లింక్ ఇచ్చి, Login వద్ద "No" ఎంచుకుని Submit చేయండి',
+    image: '/razorpay-guide/step4-website-verify-modal.png',
+    imageAlt: 'Razorpay Submit details for verification modal with Website URL and No selected',
+    showWebsiteCopy: true,
+    actionsEn: [
+      'Select Website under "Where do you want to accept payments?".',
+      'Paste the PrintMe Website Link shown below into "Add your website link" (do NOT paste the webhook URL here).',
+      'Under "Does your website require users to login to complete a payment?", select No (walk-in customers pay without logging in).',
+      'Click Submit and wait for Approved / Verified status.'
+    ],
+    actionsTe: [
+      '"Where do you want to accept payments?" వద్ద Website ఎంచుకోండి.',
+      '"Add your website link" బాక్స్‌లో కింద ఉన్న PrintMe Website Link పేస్ట్ చేయండి (Webhook URL ఇక్కడ వేయకండి).',
+      'Login required ప్రశ్న వద్ద No ఎంచుకోండి.',
+      'Submit పై క్లిక్ చేయండి.'
+    ]
+  },
+  {
+    id: 5,
+    titleEn: 'Generate Live API Key ID & Key Secret',
+    titleTe: 'Live API Key ID & Key Secret జనరేట్ చేయండి',
+    image: '/razorpay-guide/step5-api-keys.png',
+    imageAlt: 'Razorpay API Keys page highlighting Public keys and + Generate secret button',
+    link: { label: 'Open API Keys', url: 'https://dashboard.razorpay.com/app/website-app-settings/api-keys' },
+    actionsEn: [
+      'Make sure Test Mode toggle (bottom-left) is OFF for Live payments (or ON only while testing with rzp_test_ keys).',
+      'Go to Account & Settings → API keys and click + Generate secret (or Generate Key).',
+      'Copy the Key ID (rzp_live_...) and Key Secret immediately — Razorpay shows the Key Secret only once.'
+    ],
+    actionsTe: [
+      'నిజమైన పేమెంట్స్ కోసం Test Mode టోగుల్ OFF లో ఉంచండి.',
+      'Account & Settings → API keys లో + Generate secret క్లిక్ చేయండి.',
+      'వచ్చిన Key ID (rzp_live_...) మరియు Key Secret ను కాపీ చేసుకోండి (Key Secret ఒక్కసారి మాత్రమే కనిపిస్తుంది).'
+    ]
+  },
+  {
+    id: 6,
+    titleEn: 'Open Webhooks Tab & Click "+ Add New Webhook"',
+    titleTe: 'Webhooks ట్యాబ్ తెరిచి "+ Add New Webhook" క్లిక్ చేయండి',
+    image: '/razorpay-guide/step6-webhooks-tab.png',
+    imageAlt: 'Razorpay Webhooks page highlighting + Add New Webhook button',
+    link: { label: 'Open Webhooks', url: 'https://dashboard.razorpay.com/app/webhooks' },
+    actionsEn: [
+      'Go to Account & Settings → Webhooks.',
+      'Click the blue + Add New Webhook button on the top right.'
+    ],
+    actionsTe: [
+      'Account & Settings → Webhooks లోకి వెళ్ళండి.',
+      'కుడి వైపు పైన ఉన్న + Add New Webhook బటన్ క్లిక్ చేయండి.'
+    ]
+  },
+  {
+    id: 7,
+    titleEn: 'Paste Shop Webhook URL, Secret, Events & Click Create Webhook',
+    titleTe: 'Shop Webhook URL, Secret, Events ఇచ్చి Create Webhook క్లిక్ చేయండి',
+    image: '/razorpay-guide/step7-webhook-modal.png',
+    imageAlt: 'Razorpay Webhook Setup popup showing Webhook URL, Secret, Alert Email, Events, and Create Webhook button',
+    showWebhookCopy: true,
+    actionsEn: [
+      'Webhook URL: Copy Your Shop Webhook URL below and paste it in the first box.',
+      'Secret: Type any strong secret string (you will paste the exact same secret in Gateway Configuration).',
+      'Alert Email: Enter your shop email address.',
+      'Active Events: Search and tick payment.captured, payment.failed, and order.paid.',
+      'Click Create Webhook to save.'
+    ],
+    actionsTe: [
+      'Webhook URL: కింద ఉన్న మీ షాప్ Webhook URL కాపీ చేసి మొదటి బాక్స్‌లో పేస్ట్ చేయండి.',
+      'Secret: ఒక స్ట్రాంగ్ సీక్రెట్ టైప్ చేసి, అదే సీక్రెట్‌ను Gateway Configuration లో కూడా సేవ్ చేయండి.',
+      'Alert Email: మీ షాప్ ఇమెయిల్ ఇవ్వండి.',
+      'Active Events: payment.captured, payment.failed, order.paid టిక్ చేసి Create Webhook క్లిక్ చేయండి.'
+    ]
+  }
+];
+
+function ScreenshotViewer({ src, alt }) {
   const [zoomed, setZoomed] = useState(false);
 
-  const renderSvg = (large = false) => {
-    const cls = large ? 'w-full max-w-3xl h-auto' : 'w-full h-auto';
-    if (stepId <= 2) {
-      return (
-        <svg viewBox="0 0 640 300" className={cls} role="img" aria-label="Razorpay Account Illustration">
-          <rect width="640" height="300" rx="16" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="2" />
-          <rect x="0" y="0" width="640" height="44" rx="16" fill="#0f172a" />
-          <text x="20" y="27" fill="#ffffff" fontSize="14" fontWeight="700">Illustration — Razorpay Dashboard</text>
-          <rect x="24" y="64" width="160" height="210" rx="10" fill="#ffffff" stroke="#e2e8f0" />
-          <text x="38" y="92" fill="#475569" fontSize="12" fontWeight="700">Home</text>
-          <text x="38" y="118" fill="#475569" fontSize="12">Transactions</text>
-          <rect x="30" y="132" width="148" height="30" rx="6" fill="#eef2ff" stroke="#ef4444" strokeWidth="2.5" />
-          <text x="38" y="151" fill="#3730a3" fontSize="12" fontWeight="700">Account &amp; Settings</text>
-          <rect x="206" y="64" width="410" height="210" rx="10" fill="#ffffff" stroke="#e2e8f0" />
-          <text x="226" y="96" fill="#0f172a" fontSize="15" fontWeight="800">
-            {stepId === 1 ? '1. Sign Up at razorpay.com & Verify Email' : '2. Complete KYC & Website Activation'}
-          </text>
-          <rect x="226" y="116" width="368" height="54" rx="8" fill="#fef3c7" stroke="#f59e0b" />
-          <text x="240" y="140" fill="#92400e" fontSize="12" fontWeight="700">
-            {stepId === 1 ? 'Business PAN / Bank Account / Contact Details' : 'Test Mode works immediately; Live Mode needs KYC approval'}
-          </text>
-          <text x="240" y="158" fill="#78350f" fontSize="11">
-            {lang === 'te' ? 'ముందుగా Test Mode లో setup పూర్తి చేయండి.' : 'Complete Test Mode verification before enabling Live Mode.'}
-          </text>
-          <path d="M 195 147 L 178 147" stroke="#ef4444" strokeWidth="3" markerEnd="url(#arrowRed)" />
-          <defs>
-            <marker id="arrowRed" markerWidth="10" markerHeight="10" refX="6" refY="3" orient="auto">
-              <path d="M0,0 L0,6 L9,3 z" fill="#ef4444" />
-            </marker>
-          </defs>
-        </svg>
-      );
-    }
-    if (stepId === 3 || stepId === 4) {
-      return (
-        <svg viewBox="0 0 640 300" className={cls} role="img" aria-label="Razorpay API Keys Illustration">
-          <rect width="640" height="300" rx="16" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="2" />
-          <rect x="0" y="0" width="640" height="44" rx="16" fill="#0f172a" />
-          <text x="20" y="27" fill="#ffffff" fontSize="14" fontWeight="700">Illustration — Account &amp; Settings → API Keys</text>
-          <rect x="440" y="9" width="120" height="26" rx="13" fill="#f59e0b" stroke="#ef4444" strokeWidth="2.5" />
-          <text x="466" y="26" fill="#ffffff" fontSize="12" fontWeight="800">Test Mode</text>
-          <rect x="30" y="66" width="580" height="210" rx="12" fill="#ffffff" stroke="#e2e8f0" />
-          <text x="50" y="96" fill="#0f172a" fontSize="14" fontWeight="800">Website and app settings → API Keys</text>
-          <rect x="50" y="114" width="250" height="36" rx="8" fill="#f1f5f9" stroke="#cbd5e1" />
-          <text x="62" y="137" fill="#334155" fontSize="12" fontWeight="700">Key ID: rzp_test_xxxxxxxx</text>
-          <rect x="320" y="114" width="260" height="36" rx="8" fill="#fef2f2" stroke="#ef4444" strokeWidth="2" />
-          <text x="332" y="137" fill="#991b1b" fontSize="12" fontWeight="700">Key Secret (shown once — copy!)</text>
-          <rect x="50" y="172" width="180" height="38" rx="8" fill="#2563eb" stroke="#ef4444" strokeWidth="2.5" />
-          <text x="86" y="196" fill="#ffffff" fontSize="13" fontWeight="800">Generate Key</text>
-          <text x="250" y="196" fill="#ef4444" fontSize="12" fontWeight="800">← Click here to generate Test Key ID &amp; Secret</text>
-        </svg>
-      );
-    }
-    return (
-      <svg viewBox="0 0 640 310" className={cls} role="img" aria-label="Razorpay Webhooks Illustration">
-        <rect width="640" height="310" rx="16" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="2" />
-        <rect x="0" y="0" width="640" height="44" rx="16" fill="#0f172a" />
-        <text x="20" y="27" fill="#ffffff" fontSize="14" fontWeight="700">Illustration — Accounts &amp; Settings → Webhooks → + Add New Webhook</text>
-        <rect x="30" y="62" width="580" height="226" rx="12" fill="#ffffff" stroke="#e2e8f0" />
-        <text x="50" y="88" fill="#334155" fontSize="11" fontWeight="700">1. Webhook URL (HTTPS required, no localhost):</text>
-        <rect x="50" y="96" width="530" height="30" rx="6" fill="#eef2ff" stroke="#ef4444" strokeWidth="2" />
-        <text x="60" y="115" fill="#1e3a8a" fontSize="11" fontWeight="700">{(webhookUrl || 'https://your-domain/api/webhooks/razorpay/shop_id').slice(0, 68)}</text>
-        <text x="50" y="148" fill="#334155" fontSize="11" fontWeight="700">2. Secret (different from API Key Secret):</text>
-        <rect x="50" y="156" width="530" height="28" rx="6" fill="#fef2f2" stroke="#ef4444" strokeWidth="2" />
-        <text x="60" y="174" fill="#991b1b" fontSize="11" fontWeight="700">Enter your Webhook Secret here AND paste the exact same secret in PrintNest</text>
-        <text x="50" y="206" fill="#334155" fontSize="11" fontWeight="700">3. Active Events (select all 4):</text>
-        <rect x="50" y="214" width="530" height="30" rx="6" fill="#ecfdf5" stroke="#10b981" />
-        <text x="60" y="233" fill="#065f46" fontSize="11" fontWeight="700">☑ payment.authorized   ☑ payment.captured   ☑ payment.failed   ☑ order.paid</text>
-        <rect x="50" y="254" width="160" height="26" rx="6" fill="#2563eb" stroke="#ef4444" strokeWidth="2" />
-        <text x="80" y="271" fill="#ffffff" fontSize="11" fontWeight="800">Create Webhook</text>
-      </svg>
-    );
-  };
-
   useEffect(() => {
-    if (!zoomed) return;
+    if (!zoomed) return undefined;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') setZoomed(false);
     };
@@ -92,62 +145,51 @@ function AnnotatedIllustration({ stepId, webhookUrl, lang }) {
   }, [zoomed]);
 
   return (
-    <div className="space-y-2">
-      <div className="relative rounded-2xl border border-slate-200 bg-white p-2 overflow-hidden">
-        {renderSvg(false)}
+    <>
+      <div className="relative rounded-xl border border-slate-200 bg-slate-50 overflow-hidden group">
+        <img src={src} alt={alt} className="w-full h-auto block" loading="lazy" />
         <button
           type="button"
           onClick={() => setZoomed(true)}
-          className="absolute top-4 right-4 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-bold inline-flex items-center gap-1 hover:bg-slate-900"
+          className="absolute bottom-2.5 right-2.5 px-2.5 py-1.5 rounded-lg bg-slate-900/85 hover:bg-slate-900 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-sm"
         >
-          <ZoomIn className="w-3.5 h-3.5" /> Zoom
+          <ZoomIn className="w-3.5 h-3.5" /> Zoom Image
         </button>
       </div>
+
       {zoomed && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Step ${stepId} illustration preview`}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setZoomed(false)}
         >
-          <div className="bg-white rounded-2xl p-5 max-w-4xl w-full mx-auto space-y-3 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-slate-700">Step {stepId} — Instructional Illustration</span>
+          <div
+            className="bg-white rounded-2xl max-w-5xl w-full p-3 space-y-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center px-1">
+              <span className="text-xs font-extrabold text-slate-800">{alt}</span>
               <button
                 type="button"
-                aria-label="Close zoom preview"
                 onClick={() => setZoomed(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600"
+                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="w-full flex justify-center">
-              {renderSvg(true)}
-            </div>
+            <img src={src} alt={alt} className="w-full h-auto rounded-xl border border-slate-200" />
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
 
-export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }) {
-  const [step, setStep] = useState(1);
-  const [lang, setLang] = useState('en'); // 'te' | 'en'
-  const [completedSteps, setCompletedSteps] = useState(() => new Set());
+export default function RazorpaySetupGuide({ shopId, authHeaders, onSaved, onOpenConfig }) {
+  const [lang, setLang] = useState('en');
   const [webhookStatus, setWebhookStatus] = useState(null);
-  const [webhookCheck, setWebhookCheck] = useState(null);
-  const [copiedUrl, setCopiedUrl] = useState(false);
-
-  // Embedded Step 4/6 form state
-  const [mode, setMode] = useState('test');
-  const [keyId, setKeyId] = useState('');
-  const [keySecret, setKeySecret] = useState('');
-  const [webhookSecret, setWebhookSecret] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
   const [testing, setTesting] = useState(false);
+  const [webhookCheck, setWebhookCheck] = useState(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
@@ -156,159 +198,28 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
       const q = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
       const res = await fetch(`/api/payments/admin/webhook-status${q}`, { headers: authHeaders });
       const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) {
-        setWebhookStatus(json.data);
-        setMode(json.data.active_mode === 'live' ? 'live' : 'test');
-      }
+      if (res.ok && json.success) setWebhookStatus(json.data);
     } catch (_) {}
-  }, [shopId]);
+  }, [shopId, authHeaders]);
 
   useEffect(() => {
     loadStatus();
   }, [loadStatus]);
 
-  const webhookUrl = webhookStatus?.webhook_url || `${window.location.origin}/api/webhooks/razorpay/${shopId || 'SHOP_ID'}`;
+  const publicOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://printme-oblq.onrender.com';
+  const websiteUrl = publicOrigin.includes('localhost') ? 'https://printme-oblq.onrender.com' : publicOrigin;
+  const webhookUrl = webhookStatus?.webhook_url || `${publicOrigin}/api/webhooks/razorpay/${shopId || 'your_shop'}`;
 
-  const STEPS = [
-    {
-      id: 1,
-      titleEn: 'Create a Razorpay Account',
-      titleTe: 'Razorpay అకౌంట్ క్రియేట్ చేయండి',
-      descEn: 'Visit the official Razorpay website, register with your business email & mobile number, and verify your contact details.',
-      descTe: 'అధికారిక Razorpay వెబ్‌సైట్ (razorpay.com) ఓపెన్ చేసి మీ బిజినెస్ ఇమెయిల్ మరియు మొబైల్ నంబర్‌తో Sign Up అవ్వండి.',
-      expectedEn: 'You can log in to the Razorpay Dashboard.',
-      expectedTe: 'మీరు Razorpay Dashboard లోకి లాగిన్ అవ్వగలరు.',
-      link: { label: 'Open Razorpay Signup', url: 'https://razorpay.com/' }
-    },
-    {
-      id: 2,
-      titleEn: 'Activate Your Account (KYC) & Website Details',
-      titleTe: 'మీ అకౌంట్ Activate (KYC) & Website వివరాలు ఇవ్వండి',
-      descEn: `Complete PAN & bank account in Account & Settings. When Razorpay opens "Submit details for verification", select Website, enter ${window.location.origin} as your website link (never paste the webhook URL here), and choose "No" for login required.`,
-      descTe: `Account & Settings లో మీ PAN మరియు బ్యాంక్ అకౌంట్ ఇవ్వండి. "Submit details for verification" పాప్‌అప్‌లో Website ఎంచుకుని ${window.location.origin} లింక్ ఇవ్వండి (webhook URL ఇవ్వకూడదు) మరియు login required కు "No" ఎంచుకోండి.`,
-      expectedEn: 'Website verification is submitted cleanly and Test Mode is unlocked immediately.',
-      expectedTe: 'Website verification పూర్తవుతుంది మరియు Test Mode వెంటనే సిద్ధంగా ఉంటుంది.',
-      link: { label: 'Razorpay API Keys Docs', url: 'https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/' }
-    },
-    {
-      id: 3,
-      titleEn: 'Generate Test API Keys',
-      titleTe: 'Test API Keys Generate చేయండి',
-      descEn: 'Open Razorpay Dashboard → switch ribbon to Test Mode → go to Account & Settings → API Keys (under Website and app settings) → click Generate Key. Copy Key ID and Key Secret (shown once).',
-      descTe: 'Razorpay Dashboard open చేసి ముందుగా Test Mode select చేయండి → Account & Settings → API Keys మీద click చేసి Generate Key నొక్కండి. Key ID మరియు Key Secret copy చేయండి.',
-      expectedEn: 'You have a rzp_test_... Key ID and its Key Secret.',
-      expectedTe: 'మీ వద్ద rzp_test_... Key ID మరియు Key Secret ఉంటాయి.',
-      link: { label: 'Official API Keys Guide', url: 'https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/' }
-    },
-    {
-      id: 4,
-      titleEn: 'Enter API Keys in PrintNest',
-      titleTe: 'PrintNest లో API Keys Save చేయండి',
-      descEn: 'Paste your Key ID and Key Secret below. Key ID is public; Key Secret must stay private (stored encrypted on our server and never shown again).',
-      descTe: 'కింద ఉన్న ఫారమ్‌లో మీ Key ID మరియు Key Secret ఎంటర్ చేసి Save & Test Connection click చేయండి. Key Secret ఎవరికీ షేర్ చేయవద్దు.',
-      expectedEn: 'Test Connection reports "Connected".',
-      expectedTe: 'Test Connection "Connected" అని చూపిస్తుంది.'
-    },
-    {
-      id: 5,
-      titleEn: 'Configure Shop Webhook in Razorpay',
-      titleTe: 'Razorpay లో Webhook Setup చేయండి',
-      descEn: 'In Razorpay Dashboard → Account & Settings → Webhooks → + Add New Webhook: paste your PrintNest Webhook URL, enter a Secret, add your Alert Email, tick 3 Active Events (payment.captured, payment.failed, order.paid), and click Create Webhook.',
-      descTe: 'Razorpay Dashboard లో Account & Settings → Webhooks → + Add New Webhook click చేసి: Webhook URL, Secret, Alert Email ఎంటర్ చేయండి. Active Events లో payment.captured, payment.failed, order.paid ఎంచుకుని Create Webhook నొక్కండి.',
-      expectedEn: 'Webhook is created & Enabled in Razorpay (Note: localhost URLs are rejected by Razorpay; use your live HTTPS domain).',
-      expectedTe: 'Razorpay లో Webhook Enabled అవుతుంది (గమనిక: localhost URL పనిచేయదు, HTTPS domain కావాలి).',
-      link: { label: 'Official Webhooks Docs', url: 'https://razorpay.com/docs/payments/dashboard/account-settings/webhooks/' }
-    },
-    {
-      id: 6,
-      titleEn: 'Enter Webhook Secret in PrintNest',
-      titleTe: 'PrintNest లో Webhook Secret Save చేయండి',
-      descEn: 'Enter the exact Webhook Secret you configured in Razorpay. Remember: API Key Secret and Webhook Secret are different.',
-      descTe: 'Razorpay Webhook లో మీరు ఇచ్చిన అదే Webhook Secret ని ఇక్కడ enter చేయండి. API Key Secret మరియు Webhook Secret వేర్వేరు అని గుర్తుంచుకోండి.',
-      expectedEn: 'Webhook Secret is saved encrypted on the server.',
-      expectedTe: 'Webhook Secret సురక్షితంగా Save అవుతుంది.'
-    },
-    {
-      id: 7,
-      titleEn: 'Verify Connection & Test Payment',
-      titleTe: 'Integration & Webhook Verify చేయండి',
-      descEn: 'Run Test Connection and Webhook Check below, then complete one Test Mode order on your shop page to confirm payment.captured arrives.',
-      descTe: 'కింద Test Connection & Webhook Check నొక్కండి. తర్వాత మీ shop page లో ఒక Test Mode ఆర్డర్ చేసి payment.captured వచ్చిందో చూడండి.',
-      expectedEn: 'All verification checks pass.',
-      expectedTe: 'అన్ని verification checks PASS అవుతాయి.',
-      link: { label: 'Webhook Validation Docs', url: 'https://razorpay.com/docs/webhooks/validate-test/' }
-    },
-    {
-      id: 8,
-      titleEn: 'Switch to Live Payments',
-      titleTe: 'Live Payments On చేయండి',
-      descEn: 'Only after Test Mode succeeds: switch Razorpay Dashboard to Live Mode, generate Live API Keys (rzp_live_...), create a Live Webhook with a Live Secret, save them in Live Mode, and enable Online Payments.',
-      descTe: 'Test Mode విజయవంతమైన తర్వాత మాత్రమే: Razorpay లో Live Mode కి మార్చి Live API Keys & Live Webhook Secret ఇక్కడ Save చేసి Online Payments ON చేయండి.',
-      expectedEn: 'Customers can pay online safely to your Razorpay account.',
-      expectedTe: 'కస్టమర్లు మీ Razorpay అకౌంట్‌కు ఆన్‌లైన్ చెల్లింపులు చేయగలరు.'
-    }
-  ];
-
-  const current = STEPS[step - 1];
-
-  const handleSaveKeys = async (e) => {
-    e?.preventDefault?.();
-    setSaving(true);
-    setErr('');
-    setMsg('');
-    try {
-      const q = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-      const res = await fetch(`/api/payments/admin/config${q}`, {
-        method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          active_mode: mode,
-          mode,
-          key_id: keyId.trim(),
-          key_secret: keySecret.trim() || undefined,
-          webhook_secret: webhookSecret.trim() || undefined
-        })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) throw new Error(json.message || 'Could not save Razorpay settings.');
-      setKeySecret('');
-      setWebhookSecret('');
-      setMsg('Credentials saved securely (secrets masked).');
-      setCompletedSteps(prev => new Set([...prev, step]));
-      await loadStatus();
-      onSaved?.();
-    } catch (e2) {
-      setErr(e2.message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleTestConnection = async () => {
-    setTesting(true);
-    setErr('');
-    setMsg('');
-    try {
-      const q = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
-      const res = await fetch(`/api/payments/admin/test-connection${q}`, {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) throw new Error(json.message || 'Connection test failed.');
-      setMsg(`Connection verified in ${mode.toUpperCase()} mode!`);
-      setCompletedSteps(prev => new Set([...prev, 4, 7]));
-      await loadStatus();
-    } catch (e2) {
-      setErr(e2.message);
-    } finally {
-      setTesting(false);
-    }
+  const copyValue = (key, value) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(''), 2000);
   };
 
   const handleWebhookCheck = async () => {
     setErr('');
+    setMsg('');
+    setTesting(true);
     try {
       const q = shopId ? `?shop_id=${encodeURIComponent(shopId)}` : '';
       const res = await fetch(`/api/payments/admin/test-webhook-check${q}`, {
@@ -317,25 +228,32 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
         body: JSON.stringify({})
       });
       const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) setWebhookCheck(json.data);
-    } catch (_) {}
+      if (!res.ok || !json.success) throw new Error(json.message || 'Check failed.');
+      setWebhookCheck(json.data);
+      setMsg('Gateway readiness status refreshed.');
+      onSaved?.();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header & Language Toggle */}
+    <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-indigo-50 border border-indigo-200">
         <div>
           <h3 className="text-base font-black text-slate-900">
-            {lang === 'te' ? 'Razorpay సెటప్ గైడ్ (దశలవారీగా)' : 'Razorpay Setup Guide (Step-by-Step)'}
+            {lang === 'te' ? 'Razorpay సెటప్ డాక్యుమెంటేషన్' : 'Razorpay Setup Guide (Step-by-Step Visual Documentation)'}
           </h3>
-          <p className="text-xs text-slate-600">
+          <p className="text-xs text-slate-600 mt-0.5">
             {lang === 'te'
-              ? 'మీ కస్టమర్ల నుండి ఆన్‌లైన్ పేమెంట్స్ స్వీకరించడానికి మీ స్వంత Razorpay అకౌంట్ కనెక్ట్ చేయండి.'
-              : 'Connect your own Razorpay account to accept online payments from your customers.'}
+              ? 'క్రింది స్టెప్స్ మరియు రియల్ Razorpay స్క్రీన్‌షాట్‌లను ఫాలో అయ్యి మీ ఖాతాను కనెక్ట్ చేయండి.'
+              : 'Follow Steps 1 to 7 below in order, then paste your keys in Gateway Configuration to enable Online Payments.'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setLang(lang === 'te' ? 'en' : 'te')}
@@ -344,204 +262,142 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
             <Languages className="w-4 h-4" />
             {lang === 'te' ? 'Switch to English' : 'తెలుగులో చూడండి'}
           </button>
-        </div>
-      </div>
-
-      {/* Progress Bar & Step Pills */}
-      <div className="space-y-2">
-        <div className="flex justify-between text-xs font-bold text-slate-600">
-          <span>Step {step} of {STEPS.length}</span>
-          <span>{Math.round((step / STEPS.length) * 100)}%</span>
-        </div>
-        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-          <div className="h-full bg-indigo-600 transition-all" style={{ width: `${(step / STEPS.length) * 100}%` }} />
-        </div>
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 pt-1">
-          {STEPS.map((s) => (
+          {onOpenConfig && (
             <button
-              key={s.id}
               type="button"
-              onClick={() => setStep(s.id)}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition ${
-                step === s.id
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : completedSteps.has(s.id)
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              }`}
+              onClick={onOpenConfig}
+              className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
             >
-              {completedSteps.has(s.id) ? `✓ ${s.id}` : `Step ${s.id}`}
+              <KeyRound className="w-3.5 h-3.5" />
+              {lang === 'te' ? 'Gateway Configuration తెరవండి' : 'Go to Gateway Configuration'}
             </button>
-          ))}
-        </div>
-      </div>
-
-      {err && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">{err}</div>
-      )}
-      {msg && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">{msg}</div>
-      )}
-
-      {/* Active Step Card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-lg font-black text-slate-900">
-            Step {current.id}: {lang === 'te' ? current.titleTe : current.titleEn}
-          </h4>
-          {current.link && (
-            <a
-              href={current.link.url}
-              target="_blank"
-              rel="noreferrer"
-              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1.5"
-            >
-              {current.link.label} <ExternalLink className="w-3.5 h-3.5" />
-            </a>
           )}
         </div>
+      </div>
 
-        <p className="text-sm text-slate-700 leading-relaxed">
-          {lang === 'te' ? current.descTe : current.descEn}
-        </p>
-
-        <AnnotatedIllustration stepId={current.id} webhookUrl={webhookUrl} lang={lang} />
-
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900">
-          <strong>{lang === 'te' ? 'ఫలితం:' : 'Expected Result:'}</strong> {lang === 'te' ? current.expectedTe : current.expectedEn}
-        </div>
-
-        {/* Interactive Form for Steps 4, 5, 6, 7, 8 */}
-        {(step === 4 || step === 6 || step === 8) && (
-          <form onSubmit={handleSaveKeys} className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setMode('test')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${mode === 'test' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 border-slate-300'}`}
-              >
-                Test Mode (rzp_test_...)
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('live')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${mode === 'live' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-700 border-slate-300'}`}
-              >
-                Live Mode (rzp_live_...)
-              </button>
+      {/* Vertical Documentation Steps */}
+      <div className="space-y-4">
+        {DOC_STEPS.map((s) => (
+          <div key={s.id} className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3.5 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0">
+                  {s.id}
+                </span>
+                <h4 className="text-sm sm:text-base font-black text-slate-900">
+                  {lang === 'te' ? s.titleTe : s.titleEn}
+                </h4>
+              </div>
+              {s.link && (
+                <a
+                  href={s.link.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  {s.link.label} <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </div>
-            {(step === 4 || step === 8) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  value={keyId}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setKeyId(val);
-                    const trimmed = val.trim();
-                    if (trimmed.startsWith('rzp_live_') && mode !== 'live') setMode('live');
-                    else if (trimmed.startsWith('rzp_test_') && mode !== 'test') setMode('test');
-                  }}
-                  placeholder={mode === 'live' ? 'rzp_live_xxxxxxxxxxxx' : 'rzp_test_xxxxxxxxxxxx'}
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
-                />
-                <input
-                  type="password"
-                  value={keySecret}
-                  onChange={(e) => setKeySecret(e.target.value)}
-                  placeholder="API Key Secret (never shared publicly)"
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
-                />
+
+            <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 list-disc pl-5">
+              {(lang === 'te' ? s.actionsTe : s.actionsEn).map((line, i) => (
+                <li key={i} className="leading-relaxed">{line}</li>
+              ))}
+            </ul>
+
+            {s.showWebsiteCopy && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-[11px] font-extrabold text-blue-900 uppercase">Website Link to Paste</div>
+                  <code className="text-xs font-mono text-slate-900 break-all">{websiteUrl}</code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyValue('website', websiteUrl)}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                >
+                  {copiedKey === 'website' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'website' ? 'Copied' : 'Copy Link'}
+                </button>
               </div>
             )}
-            {(step === 6 || step === 8) && (
-              <input
-                type="password"
-                value={webhookSecret}
-                onChange={(e) => setWebhookSecret(e.target.value)}
-                placeholder="Webhook Secret (different from API Key Secret)"
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
-              />
-            )}
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={saving} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50">
-                {saving ? 'Saving...' : 'Save Configuration'}
-              </button>
-              <button type="button" disabled={testing} onClick={handleTestConnection} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50">
-                {testing ? 'Testing...' : 'Test Connection'}
-              </button>
-            </div>
-          </form>
-        )}
 
-        {step === 5 && (
-          <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 space-y-2">
-            <div className="text-xs font-extrabold text-indigo-900">Your Shop-Specific Webhook URL:</div>
-            <div className="flex items-center justify-between gap-2 bg-white rounded-xl border border-indigo-200 px-3 py-2">
-              <code className="text-xs font-mono text-slate-800 break-all">{webhookUrl}</code>
-              <button
-                type="button"
-                onClick={() => { navigator.clipboard?.writeText(webhookUrl); setCopiedUrl(true); setTimeout(() => setCopiedUrl(false), 2000); }}
-                className="shrink-0 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
-              >
-                {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedUrl ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-            {webhookStatus?.is_localhost && (
-              <p className="text-[11px] text-amber-800 font-semibold">
-                Note: Localhost URLs cannot receive Razorpay webhooks directly. Use your public HTTPS URL in production.
-              </p>
-            )}
-          </div>
-        )}
-
-        {step === 7 && (
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={handleTestConnection} className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
-                <RefreshCw className="w-3.5 h-3.5" /> Run Test Connection
-              </button>
-              <button type="button" onClick={handleWebhookCheck} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5" /> Check Webhook Readiness
-              </button>
-            </div>
-            {webhookCheck && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.keys_connected ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
-                  API Keys: <strong>{webhookCheck.checks?.keys_connected ? 'Connected' : 'Not Tested'}</strong>
+            {s.showWebhookCopy && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0 flex-1">
+                  <div className="text-[11px] font-extrabold text-indigo-900 uppercase">Your Shop Webhook URL</div>
+                  <code className="text-xs font-mono text-slate-900 break-all">{webhookUrl}</code>
                 </div>
-                <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.webhook_secret_saved ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
-                  Webhook Secret: <strong>{webhookCheck.checks?.webhook_secret_saved ? 'Saved' : 'Missing'}</strong>
-                </div>
-                <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.https_reachable_url ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
-                  HTTPS URL: <strong>{webhookCheck.checks?.https_reachable_url ? 'Public HTTPS' : 'Localhost / HTTP'}</strong>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => copyValue('webhook', webhookUrl)}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                >
+                  {copiedKey === 'webhook' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'webhook' ? 'Copied' : 'Copy Webhook URL'}
+                </button>
               </div>
             )}
-          </div>
-        )}
 
-        {/* Navigation */}
-        <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-          <button
-            type="button"
-            disabled={step === 1}
-            onClick={() => setStep(s => Math.max(1, s - 1))}
-            className="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 disabled:opacity-40 inline-flex items-center gap-1"
-          >
-            <ChevronLeft className="w-4 h-4" /> Previous
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCompletedSteps(prev => new Set([...prev, step]));
-              if (step < STEPS.length) setStep(step + 1);
-            }}
-            className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 inline-flex items-center gap-1"
-          >
-            {step < STEPS.length ? 'Mark Done & Next' : 'Finish Checklist'} <ChevronRight className="w-4 h-4" />
-          </button>
+            <ScreenshotViewer src={s.image} alt={s.imageAlt} />
+          </div>
+        ))}
+
+        {/* Final Step 8: Connect & Enable */}
+        <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-black flex items-center justify-center shrink-0">
+                8
+              </span>
+              <h4 className="text-sm sm:text-base font-black text-slate-900">
+                {lang === 'te'
+                  ? 'Gateway Configuration లో వివరాలు సేవ్ చేసి Online Payments ఆన్ చేయండి'
+                  : 'Paste Keys in Gateway Configuration & Enable Online Payments'}
+              </h4>
+            </div>
+            {onOpenConfig && (
+              <button
+                type="button"
+                onClick={onOpenConfig}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+              >
+                Open Gateway Configuration <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <ul className="space-y-1 text-xs sm:text-sm text-slate-700 list-disc pl-5">
+            <li>Open the <strong>Gateway Configuration</strong> tab and choose <strong>Live Mode</strong>.</li>
+            <li>Paste your <strong>Key ID</strong> (<code>rzp_live_...</code>), <strong>Key Secret</strong>, and <strong>Webhook Secret</strong>.</li>
+            <li>Click <strong>Test &amp; Verify Connection</strong>, click <strong>Save Settings</strong>, and toggle on <strong>Accept Online Payments</strong>.</li>
+          </ul>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={testing}
+              onClick={handleWebhookCheck}
+              className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {testing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />}
+              Check Current Setup Readiness
+            </button>
+            {msg && <span className="text-xs font-bold text-emerald-700">{msg}</span>}
+            {err && <span className="text-xs font-bold text-red-700">{err}</span>}
+          </div>
+          {webhookCheck && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
+              <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.keys_connected ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                API Keys: <strong>{webhookCheck.checks?.keys_connected ? 'Connected' : 'Pending'}</strong>
+              </div>
+              <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.webhook_secret_saved ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                Webhook Secret: <strong>{webhookCheck.checks?.webhook_secret_saved ? 'Saved' : 'Missing'}</strong>
+              </div>
+              <div className={`p-2.5 rounded-xl border ${webhookCheck.checks?.https_reachable_url ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                HTTPS URL: <strong>{webhookCheck.checks?.https_reachable_url ? 'Public HTTPS' : 'Localhost / HTTP'}</strong>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -550,7 +406,7 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
         <div className="flex items-center gap-2">
           <Play className="w-4 h-4 text-rose-600" />
           <h4 className="text-sm font-black text-slate-900">
-            {lang === 'te' ? 'తెలుగు వీడియో ట్యుటోరియల్స్ (YouTube)' : 'Verified Telugu Video Tutorials (YouTube)'}
+            {lang === 'te' ? 'తెలుగు వీడియో ట్యుటోరియల్స్ (YouTube)' : 'Telugu Video Tutorials (YouTube)'}
           </h4>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -570,25 +426,18 @@ export default function RazorpaySetupGuide({ shopId, authHeaders = {}, onSaved }
             </div>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2 pt-1">
-          {guideManifest.youtubeSearchFallbacks.map((fb) => (
-            <a key={fb.url} href={fb.url} target="_blank" rel="noreferrer" className="text-[11px] font-bold text-indigo-700 hover:underline inline-flex items-center gap-1">
-              <BookOpen className="w-3.5 h-3.5" /> {fb.label}
-            </a>
-          ))}
-        </div>
       </div>
 
       {/* Common Errors & Solutions */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2">
         <div className="flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-600" />
-          <h4 className="text-sm font-black text-slate-900">Common Errors &amp; Solutions</h4>
+          <h4 className="text-sm font-black text-slate-900">Quick Troubleshooting</h4>
         </div>
         <ul className="text-xs text-slate-600 space-y-1.5 list-disc pl-5">
           <li><strong>Key ID vs Key Secret</strong>: Key ID starts with <code>rzp_test_</code> or <code>rzp_live_</code>; Key Secret is shown only once when generated.</li>
-          <li><strong>Webhook signature mismatch</strong>: Ensure your Webhook Secret in PrintNest matches the Webhook Secret in Razorpay (not the API Key Secret).</li>
-          <li><strong>Localhost webhooks</strong>: Razorpay rejects <code>localhost</code> URLs; use your live Render HTTPS domain in production.</li>
+          <li><strong>Webhook signature mismatch</strong>: Make sure the Webhook Secret inside Razorpay Webhooks matches the Webhook Secret saved in Gateway Configuration.</li>
+          <li><strong>Website link vs Webhook URL</strong>: Use <code>{websiteUrl}</code> for Website Verification, and use <code>Your Shop Webhook URL</code> only inside Webhooks.</li>
         </ul>
       </div>
     </div>

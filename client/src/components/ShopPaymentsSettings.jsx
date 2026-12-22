@@ -281,7 +281,12 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
       </div>
 
       {subTab === 'guide' ? (
-        <RazorpaySetupGuide shopId={shopId} authHeaders={authHeaders} onSaved={fetchPaymentState} />
+        <RazorpaySetupGuide
+          shopId={shopId}
+          authHeaders={authHeaders}
+          onSaved={fetchPaymentState}
+          onOpenConfig={() => setSubTab('config')}
+        />
       ) : (
         <>
       {/* Header + Summary */}
@@ -396,37 +401,17 @@ export default function ShopPaymentsSettings({ shopId, authHeaders = {}, onPayme
           </button>
         </div>
 
-        <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4 text-sm text-slate-700">
-          <div className="flex items-start gap-3">
-            <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">1</span>
-            <div className="space-y-1">
-              <p><strong className="text-slate-900">Complete KYC &amp; Website Verification:</strong> Log in to <strong className="text-slate-900">razorpay.com</strong> and complete PAN + Bank Account KYC.</p>
-              <p className="text-xs text-slate-600">When Razorpay asks <em>&ldquo;Submit details for verification&rdquo;</em>: select <strong className="text-slate-800">Website</strong>, enter <code className="font-mono bg-white px-1.5 py-0.5 rounded border text-slate-900">{typeof window !== 'undefined' ? window.location.origin : 'https://printme-oblq.onrender.com'}</code> as your website link (do <strong>not</strong> paste the webhook URL here), and choose <strong className="text-slate-800">No</strong> for login required.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">2</span>
-            <div className="space-y-1">
-              <p><strong className="text-slate-900">Generate {mode === 'live' ? 'Live' : 'Test'} API Keys:</strong> In Razorpay Dashboard, switch the top/side toggle to <strong className="text-slate-900">{mode === 'live' ? 'Live Mode' : 'Test Mode'}</strong> → <strong className="text-slate-900">Account &amp; Settings → API Keys → Generate Key</strong>.</p>
-              <p className="text-xs text-slate-600">Copy the <strong className="text-slate-800">Key ID</strong> (<code className="font-mono bg-white px-1.5 py-0.5 rounded border">rzp_{mode}_...</code>) and <strong className="text-slate-800">Key Secret</strong> into the fields below.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">3</span>
-            <div className="space-y-1">
-              <p><strong className="text-slate-900">Create Webhook in Razorpay:</strong> Go to <strong className="text-slate-900">Account &amp; Settings → Webhooks → + Add New Webhook</strong> and fill the popup:</p>
-              <ul className="text-xs text-slate-600 list-disc pl-4 space-y-0.5">
-                <li><strong>Webhook URL:</strong> Paste <em>Your Shop Webhook URL</em> shown below.</li>
-                <li><strong>Secret:</strong> Paste your Webhook Secret (same value saved below).</li>
-                <li><strong>Alert Email:</strong> Enter your shop email for failure alerts.</li>
-                <li><strong>Active Events:</strong> Tick <code className="font-mono bg-white px-1 rounded border">payment.captured</code>, <code className="font-mono bg-white px-1 rounded border">payment.failed</code>, and <code className="font-mono bg-white px-1 rounded border">order.paid</code>, then click <strong>Create Webhook</strong>.</li>
-              </ul>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <span className="w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">4</span>
-            <p><strong className="text-slate-900">Verify &amp; Enable:</strong> Click <strong className="text-slate-900">Test &amp; Verify Connection</strong>, click <strong className="text-slate-900">Save Settings</strong>, and turn on <strong className="text-slate-900">Accept Online Payments</strong>.</p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
+          <span>
+            New to Razorpay? Follow the visual step-by-step screenshots in the <strong>Razorpay Setup Guide</strong>, then paste your keys below.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSubTab('guide')}
+            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center gap-1.5 shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5" /> View Visual Guide
+          </button>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
