@@ -9,7 +9,7 @@ import { readProtectedToken, storeProtectedToken, removeProtectedToken, pairAgen
 import { discoverWindowsPrinters, findCompatiblePrinter } from './src/printerDiscovery.js';
 import { DurableJobQueue } from './src/jobQueue.js';
 import { downloadDocument, ensurePrintablePdf, printPdfWithSettings } from './src/printEngine.js';
-import { mergeFilePrintSettings, selectPrinterForJob } from './src/jobScheduler.js';
+import { mergeFilePrintSettings, selectPrinterForJob, resolveFileTargetPlan } from './src/jobScheduler.js';
 import { ensureSumatraProvisioned } from './src/sumatraProvisioner.js';
 import { AgentUpdater } from './src/updater.js';
 import { assertExecutionModeMatch, interactivePreflightFailures, normalizeExecutionMode } from './src/executionPolicy.js';
@@ -1234,31 +1234,33 @@ async function drainJobQueue() {
     }
       for (const job of pendingJobs) {
         if (pendingExecutionMode) return;
-        const choice = selectPrinterForJob(job, cachedPrinters, selectedPrinterNames, busyPrinters);
-        if (!choice.printer) {
+        const plan = resolveFileTargetPlan(job, cachedPrinters, selectedPrinterNames, busyPrinters);
+        if (!plan.ready) {
           const previous = jobQueue.getJob?.(job.job_id) || job;
-          jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: choice.reason });
+          jobQueue.updateStatus(job.job_id, 'pending', { wait_reason: plan.reason });
           // Keep the server/customer tracker in sync while this job waits for a
           // compatible selected device. Report only when the reason changes to
           // avoid emitting a status update on every heartbeat.
-          if (socket?.connected && previous.wait_reason !== choice.reason) {
+          if (socket?.connected && previous.wait_reason !== plan.reason) {
             socket.emit('agent:job_update', {
               job_id: job.job_id,
               status: 'waiting_for_printer',
-              wait_reason: choice.reason,
-              requested_device: (job.print_config?.print_type === 'xerox' || job.print_config?.service_type === 'xerox') ? 'Xerox machine' : 'printer'
+              wait_reason: plan.reason,
+              requested_device: plan.requestedDevice || ((job.print_config?.print_type === 'xerox' || job.print_config?.service_type === 'xerox') ? 'Xerox machine' : 'printer')
             });
           }
-          if (!choice.waiting) failQueuedJob(job, choice.reason);
+          if (!plan.waiting) failQueuedJob(job, plan.reason);
           continue;
         }
-        const printer = choice.printer;
+        const printer = plan.primaryPrinter;
+        const assignedPrinters = plan.printers?.length ? plan.printers : [printer];
+        const assignedDeviceLabel = assignedPrinters.map(p => p.name).join(' + ');
         if (!jobQueue.claim(job.job_id)) continue;
-        jobQueue.updateStatus(job.job_id, 'processing', { printer_name: printer.name, wait_reason: null });
-        busyPrinters.add(printer.name);
+        jobQueue.updateStatus(job.job_id, 'processing', { printer_name: assignedDeviceLabel, wait_reason: null });
+        for (const p of assignedPrinters) busyPrinters.add(p.name);
         activePrintJobs += 1;
-        void processPrintJob(job, printer).finally(() => {
-          busyPrinters.delete(printer.name);
+        void processPrintJob(job, printer, plan).finally(() => {
+          for (const p of assignedPrinters) busyPrinters.delete(p.name);
           activePrintJobs = Math.max(0, activePrintJobs - 1);
           if (activePrintJobs === 0 && pendingExecutionMode) {
             void applyExecutionMode(pendingExecutionMode).finally(() => drainJobQueue());
@@ -1298,7 +1300,7 @@ async function cleanupHungSumatraProcesses() {
   });
 }
 
-async function processPrintJob(job, selectedPrinter) {
+async function processPrintJob(job, selectedPrinter, targetPlan = null) {
   const safeJobId = String(job.job_id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   let jobFiles = Array.isArray(job.files) && job.files.length
     ? job.files
@@ -1306,7 +1308,11 @@ async function processPrintJob(job, selectedPrinter) {
   let processStarted = false;
   let submitted = false;
   let releasePrintMutex = async () => {};
-  currentExecutingJob = { job_id: job.job_id, printer_name: selectedPrinter.name, started_at: new Date().toISOString() };
+  const targetPrintersList = Array.isArray(targetPlan?.printers) && targetPlan.printers.length
+    ? targetPlan.printers
+    : [selectedPrinter];
+  const deviceSummaryLabel = targetPrintersList.map(p => p.name).join(' + ');
+  currentExecutingJob = { job_id: job.job_id, printer_name: deviceSummaryLabel, started_at: new Date().toISOString() };
 
   try {
     const requestedMode = assertExecutionModeMatch(job.execution_mode || config.execution_mode || 'normal', config.execution_mode || 'normal');
@@ -1344,7 +1350,24 @@ async function processPrintJob(job, selectedPrinter) {
     } else if ((Date.now() - lastDiscoveryAt) >= 35_000) {
       void refreshPrinterInventory(false).catch(() => {});
     }
-    const currentPrinter = findCompatiblePrinter(cachedPrinters, {
+    const verifiedPrintersByName = new Map();
+    if (Array.isArray(targetPlan?.assignments) && targetPlan.assignments.length > 0) {
+      for (const assignment of targetPlan.assignments) {
+        const cfg = assignment.printConfig || job.print_config || {};
+        const matched = findCompatiblePrinter(cachedPrinters, {
+          colorMode: cfg.color_mode || 'bw',
+          sides: cfg.sides || 'single',
+          paperSize: cfg.paper_size || 'A4',
+          preferredName: assignment.printer?.name || selectedPrinter.name
+        });
+        if (!matched) throw new Error(`Selected printer "${assignment.printer?.name || selectedPrinter.name}" is offline, busy, or incompatible.`);
+        if (!job.is_test && !selectedPrinterNames.includes(matched.name)) {
+          throw new Error(`Selected printer "${matched.name}" is no longer enabled for this shop.`);
+        }
+        verifiedPrintersByName.set(matched.name, matched);
+      }
+    }
+    const currentPrinter = verifiedPrintersByName.get(selectedPrinter.name) || findCompatiblePrinter(cachedPrinters, {
       colorMode: job.print_config?.color_mode || 'bw',
       sides: job.print_config?.sides || 'single',
       paperSize: job.print_config?.paper_size || 'A4',
@@ -1358,9 +1381,9 @@ async function processPrintJob(job, selectedPrinter) {
     const jobConfig = { ...job.print_config, printer_name: currentPrinter.name };
 
     // Stage 1: Downloading
-    jobQueue.updateStatus(job.job_id, 'downloading', { printer_name: currentPrinter.name, error_message: null });
-    socket?.emit('agent:job_update', { job_id: job.job_id, status: 'downloading', printer_name: currentPrinter.name, is_test: job.is_test });
-    emitAgentLog('INFO', `Downloading ${jobFiles.length} document(s)...`, { job_id: job.job_id, printer_name: currentPrinter.name });
+    jobQueue.updateStatus(job.job_id, 'downloading', { printer_name: deviceSummaryLabel, error_message: null });
+    socket?.emit('agent:job_update', { job_id: job.job_id, status: 'downloading', printer_name: deviceSummaryLabel, is_test: job.is_test });
+    emitAgentLog('INFO', `Downloading ${jobFiles.length} document(s)...`, { job_id: job.job_id, printer_name: deviceSummaryLabel });
 
     let refreshPromise = null;
     const downloadOne = async (index) => {
@@ -1418,18 +1441,23 @@ async function processPrintJob(job, selectedPrinter) {
     })));
 
     // Stage 3: Printing
-    jobQueue.updateStatus(job.job_id, 'printing', { printer_name: currentPrinter.name });
-    socket?.emit('agent:job_update', { job_id: job.job_id, status: 'printing', printer_name: currentPrinter.name, is_test: job.is_test });
+    jobQueue.updateStatus(job.job_id, 'printing', { printer_name: deviceSummaryLabel });
+    socket?.emit('agent:job_update', { job_id: job.job_id, status: 'printing', printer_name: deviceSummaryLabel, is_test: job.is_test });
 
     let lastSpoolResult = null;
     releasePrintMutex = await acquirePrintnestMutex('Global\\PrintNest_JobExec', config.printMutexTimeoutMs || 120000);
     try {
-      for (const item of validatedFiles) {
-        const printConfig = mergeFilePrintSettings(jobConfig, item.settings);
-        printConfig.printer_name = currentPrinter.name;
+      for (let fileIdx = 0; fileIdx < validatedFiles.length; fileIdx += 1) {
+        const item = validatedFiles[fileIdx];
+        const assignment = targetPlan?.assignments?.[fileIdx] || null;
+        const targetPrinter = (assignment?.printer?.name && verifiedPrintersByName.get(assignment.printer.name)) || assignment?.printer || currentPrinter;
+        const printConfig = assignment?.printConfig
+          ? { ...assignment.printConfig }
+          : mergeFilePrintSettings(jobConfig, item.settings);
+        printConfig.printer_name = targetPrinter.name;
         lastSpoolResult = await printPdfWithSettings(item.printablePath, printConfig, {
           sumatraPath: config.sumatraPath,
-          printerCapabilities: currentPrinter,
+          printerCapabilities: targetPrinter,
           printers: cachedPrinters,
           tempDirectory: cacheDir,
           interactiveUi: requestedMode === 'interactive',
@@ -1441,12 +1469,12 @@ async function processPrintJob(job, selectedPrinter) {
           onProgress: progress => socket?.emit('agent:job_update', {
             job_id: job.job_id,
             status: 'printing',
-            printer_name: currentPrinter.name,
+            printer_name: targetPrinter.name,
             progress
           }),
           onSubmitted: () => {
             processStarted = true;
-            jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: currentPrinter.name });
+            jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: deviceSummaryLabel });
           }
         });
       }
@@ -1464,11 +1492,11 @@ async function processPrintJob(job, selectedPrinter) {
 
     if (lastSpoolResult?.settingsFallback || (lastSpoolResult?.warnings || []).length) {
       emitAgentLog('WARNING', `Print submitted with driver setting fallback: ${(lastSpoolResult.warnings || []).join('; ') || 'one or more requested settings used driver defaults.'}`, {
-        job_id: job.job_id, printer_name: currentPrinter.name, settings_fallback: true
+        job_id: job.job_id, printer_name: deviceSummaryLabel, settings_fallback: true
       });
     }
-    emitAgentLog('SUCCESS', `${completionBasis} on ${currentPrinter.name}${requestedMode === 'interactive' ? ' through the Automated Print Agent dialog' : ''}.`, { job_id: job.job_id, printer_name: currentPrinter.name });
-    jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: currentPrinter.name, completion_basis: completionBasis });
+    emitAgentLog('SUCCESS', `${completionBasis} on ${deviceSummaryLabel}${requestedMode === 'interactive' ? ' through the Automated Print Agent dialog' : ''}.`, { job_id: job.job_id, printer_name: deviceSummaryLabel });
+    jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: deviceSummaryLabel, completion_basis: completionBasis });
     submitted = true;
     socket?.emit('agent:job_update', {
       job_id: job.job_id,
@@ -1477,7 +1505,7 @@ async function processPrintJob(job, selectedPrinter) {
       spooler_job_id: lastSpoolResult?.spoolerJobId || null,
       settings_fallback: Boolean(lastSpoolResult?.settingsFallback || (lastSpoolResult?.warnings || []).length),
       warnings: lastSpoolResult?.warnings || [],
-      printer_name: currentPrinter.name,
+      printer_name: deviceSummaryLabel,
       is_test: job.is_test
     });
   } catch (err) {

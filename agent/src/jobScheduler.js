@@ -86,6 +86,173 @@ export function selectPrinterForJob(job, printers, selectedPrinterNames, busyPri
   return { printer: available[0], waiting: false, reason: null };
 }
 
+/**
+ * Resolve compatible target device(s) per file so mixed multi-file orders
+ * (e.g., File 1 = Xerox and File 2 = General Printer) route each file strictly
+ * to its matching machine instead of sending all files to File 1's device.
+ */
+export function resolveFileTargetPlan(job, printers, selectedPrinterNames, busyPrinterNames = new Set()) {
+  const config = job?.print_config || {};
+  const isTestJob = Boolean(job?.is_test);
+  const filesList = Array.isArray(job?.files) && job.files.length > 0 ? job.files : [];
+
+  if (isTestJob || filesList.length === 0) {
+    const choice = selectPrinterForJob(job, printers, selectedPrinterNames, busyPrinterNames);
+    const wantsXerox = String(config.print_type || config.service_type || '').toLowerCase() === 'xerox';
+    if (!choice.printer) {
+      return {
+        ready: false,
+        waiting: choice.waiting,
+        reason: choice.reason,
+        requestedDevice: wantsXerox ? 'Xerox machine' : 'printer',
+        printers: [],
+        primaryPrinter: null,
+        assignments: []
+      };
+    }
+    return {
+      ready: true,
+      waiting: false,
+      reason: null,
+      requestedDevice: wantsXerox ? 'Xerox machine' : 'printer',
+      printers: [choice.printer],
+      primaryPrinter: choice.printer,
+      assignments: filesList.map((file, index) => ({
+        file,
+        index,
+        printer: choice.printer,
+        printConfig: mergeFilePrintSettings(config, file?.settings || {})
+      }))
+    };
+  }
+
+  const perFile = filesList.map((file, index) => {
+    const printConfig = mergeFilePrintSettings(config, file?.settings || {});
+    const role = String(printConfig.print_type || 'printer').toLowerCase() === 'xerox' ? 'xerox' : 'printer';
+    return { file, index, printConfig, role };
+  });
+
+  const xeroxItems = perFile.filter(item => item.role === 'xerox');
+  const printerItems = perFile.filter(item => item.role !== 'xerox');
+
+  // Uniform single-role job (all printer OR all xerox): keep exact existing behavior
+  if (xeroxItems.length === 0 || printerItems.length === 0) {
+    const role = xeroxItems.length > 0 ? 'xerox' : 'printer';
+    const subJob = {
+      ...job,
+      files: perFile.map(item => item.file),
+      print_config: {
+        ...config,
+        ...perFile[0].printConfig,
+        print_type: role,
+        ...(role === 'xerox' ? { color_mode: 'bw' } : {})
+      }
+    };
+    const choice = selectPrinterForJob(subJob, printers, selectedPrinterNames, busyPrinterNames);
+    if (!choice.printer) {
+      return {
+        ready: false,
+        waiting: choice.waiting,
+        reason: choice.reason,
+        requestedDevice: role === 'xerox' ? 'Xerox machine' : 'printer',
+        printers: [],
+        primaryPrinter: null,
+        assignments: []
+      };
+    }
+    return {
+      ready: true,
+      waiting: false,
+      reason: null,
+      requestedDevice: role === 'xerox' ? 'Xerox machine' : 'printer',
+      printers: [choice.printer],
+      primaryPrinter: choice.printer,
+      assignments: perFile.map(item => ({
+        file: item.file,
+        index: item.index,
+        printer: choice.printer,
+        printConfig: item.printConfig
+      }))
+    };
+  }
+
+  // Mixed multi-file job: resolve one compatible Xerox machine and one compatible Printer independently
+  const requestedName = String(config.printer_name || '').trim();
+  const buildRoleJob = (role, items) => ({
+    ...job,
+    files: items.map(item => item.file),
+    print_config: {
+      ...config,
+      ...items[0].printConfig,
+      print_type: role,
+      ...(role === 'xerox' ? { color_mode: 'bw' } : {}),
+      ...(requestedName ? { printer_name: requestedName } : {})
+    }
+  });
+
+  const xeroxChoice = selectPrinterForJob(buildRoleJob('xerox', xeroxItems), printers, selectedPrinterNames, busyPrinterNames);
+  const printerChoice = selectPrinterForJob(buildRoleJob('printer', printerItems), printers, selectedPrinterNames, busyPrinterNames);
+
+  if (!xeroxChoice.printer || !printerChoice.printer) {
+    const missingXerox = !xeroxChoice.printer;
+    const missingPrinter = !printerChoice.printer;
+    const waiting = (missingXerox ? xeroxChoice.waiting : true) && (missingPrinter ? printerChoice.waiting : true);
+    const reason = missingPrinter && missingXerox
+      ? `${printerChoice.reason} ${xeroxChoice.reason}`.trim()
+      : (missingPrinter ? printerChoice.reason : xeroxChoice.reason);
+    const requestedDevice = missingPrinter && missingXerox
+      ? 'printer & Xerox machine'
+      : (missingXerox ? 'Xerox machine' : 'printer');
+    return {
+      ready: false,
+      waiting,
+      reason,
+      requestedDevice,
+      printers: [],
+      primaryPrinter: null,
+      assignments: []
+    };
+  }
+
+  const assignmentByIndex = new Map();
+  for (const item of xeroxItems) {
+    assignmentByIndex.set(item.index, {
+      file: item.file,
+      index: item.index,
+      printer: xeroxChoice.printer,
+      printConfig: item.printConfig
+    });
+  }
+  for (const item of printerItems) {
+    assignmentByIndex.set(item.index, {
+      file: item.file,
+      index: item.index,
+      printer: printerChoice.printer,
+      printConfig: item.printConfig
+    });
+  }
+
+  const assignments = perFile.map(item => assignmentByIndex.get(item.index));
+  const uniquePrinters = [];
+  const seenNames = new Set();
+  for (const assignment of assignments) {
+    if (assignment?.printer && !seenNames.has(assignment.printer.name)) {
+      seenNames.add(assignment.printer.name);
+      uniquePrinters.push(assignment.printer);
+    }
+  }
+
+  return {
+    ready: true,
+    waiting: false,
+    reason: null,
+    requestedDevice: 'printer & Xerox machine',
+    printers: uniquePrinters,
+    primaryPrinter: uniquePrinters[0] || printerChoice.printer,
+    assignments
+  };
+}
+
 export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
   const merged = { ...jobConfig };
   const aliases = {
@@ -124,10 +291,14 @@ export function mergeFilePrintSettings(jobConfig = {}, fileSettings = {}) {
   if (Array.isArray(selectedPages) && selectedPages.length > 0 && pageSelectionMode !== 'all' && !merged.page_range) {
     merged.page_range = [...new Set(selectedPages.map(Number))].sort((a, b) => a - b).join(',');
   }
-  const effectivePrintType = String(fileSettings.printType || fileSettings.print_type || merged.print_type || merged.service_type || '').toLowerCase();
+  const rawFilePrintType = String(fileSettings.printType || fileSettings.print_type || '').trim().toLowerCase();
+  const rawFallbackType = String(merged.print_type || merged.service_type || 'printer').trim().toLowerCase();
+  const effectivePrintType = rawFilePrintType || rawFallbackType;
   if (effectivePrintType === 'xerox') {
     merged.print_type = 'xerox';
     merged.color_mode = 'bw';
+  } else if (effectivePrintType === 'print' || effectivePrintType === 'printer') {
+    merged.print_type = 'printer';
   }
   return merged;
 }
