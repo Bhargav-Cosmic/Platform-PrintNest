@@ -195,7 +195,7 @@ export default function AdminDashboard() {
       ctx.fillStyle = '#0F172A';
       ctx.font = '800 34px Inter, system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(String(shopInfo?.name || 'PRINTME SHOP').toUpperCase().slice(0, 32), canvas.width / 2, 128);
+      ctx.fillText(String(shopInfo?.name || 'PRINTTME SHOP').toUpperCase().slice(0, 32), canvas.width / 2, 128);
 
       // Headline
       ctx.fillStyle = '#0F172A';
@@ -248,7 +248,7 @@ export default function AdminDashboard() {
       const pngUrl = canvas.toDataURL('image/png');
       const a = document.createElement('a');
       a.href = pngUrl;
-      a.download = `printme-qr-${shopInfo?.slug || 'counter'}.png`;
+      a.download = `printtme-qr-${shopInfo?.slug || 'counter'}.png`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -3567,7 +3567,7 @@ export default function AdminDashboard() {
                   Choose Your Shop Subscription
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Compare plan limits and pay securely through PrintMe&apos;s platform checkout.
+                  Compare plan limits and pay securely through PrinttMe&apos;s platform checkout.
                 </p>
               </div>
 
@@ -3641,7 +3641,7 @@ export default function AdminDashboard() {
                         'Unlimited print jobs & pages',
                         'Everything in Growth (₹299)',
                         'Team accounts & 0% commission',
-                        'All PrintMe features unlocked'
+                        'All PrinttMe features unlocked'
                       ]
                     : plan.name === 'Growth'
                       ? [

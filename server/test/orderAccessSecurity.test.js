@@ -142,6 +142,9 @@ test('CORS trusts configured origins and never accepts a wildcard', () => {
   assert.equal(isTrustedOrigin('https://printme-oblq.onrender.com', trusted), true);
   assert.equal(isTrustedOrigin('https://printnest-gc3z.onrender.com', trusted), true);
   assert.equal(isTrustedOrigin('https://printnest.onrender.com', trusted), true);
+  assert.equal(isTrustedOrigin('https://printtme.in', trusted), true);
+  assert.equal(isTrustedOrigin('https://www.printtme.in', trusted), true);
+  assert.equal(isTrustedOrigin('https://fake-printtme.in', trusted), false);
   assert.equal(isTrustedOrigin('https://evil.onrender.com', trusted), false);
   assert.equal(isTrustedOrigin('https://fake-printnest.otherdomain.com', trusted), false);
   assert.equal(parseTrustedOrigins('*', true).size, 0);

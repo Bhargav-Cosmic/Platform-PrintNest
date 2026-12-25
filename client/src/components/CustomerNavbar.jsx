@@ -65,12 +65,12 @@ export default function CustomerNavbar({ shop, onOpenAuth }) {
                 />
               ) : (
                 <div className="w-9 h-9 rounded-xl overflow-hidden bg-white border border-slate-200 shadow-sm shrink-0 group-hover:scale-[1.03] transition-transform">
-                  <img src="/printme-logo.jpg" alt="PrintMe" className="w-full h-full object-cover" />
+                  <img src="/printme-logo.jpg?v=printtme" alt="PrinttMe" className="w-full h-full object-cover" />
                 </div>
               )}
               <div className="min-w-0">
                 <div className="text-lg font-black tracking-tight text-[#0B2252] leading-none">
-                  Print<span className="text-[#0070F3]">Me</span>
+                  Printt<span className="text-[#0070F3]">Me</span>
                 </div>
                 <div className="text-[11px] font-bold text-slate-500 truncate max-w-[140px] sm:max-w-[200px] mt-0.5">
                   {shopName}

@@ -39,7 +39,7 @@ async function resolveShopFromQuery(rawText) {
 }
 
 /**
- * Live Camera + Image Upload + Manual Entry QR Scanner Modal for PrintMe shops.
+ * Live Camera + Image Upload + Manual Entry QR Scanner Modal for PrinttMe shops.
  */
 export function ShopQrScannerModal({ isOpen, onClose, onShopDetected }) {
   const videoRef = useRef(null);
@@ -81,7 +81,7 @@ export function ShopQrScannerModal({ isOpen, onClose, onShopDetected }) {
     } else {
       handledRef.current = false;
       setResolving(false);
-      setScanFeedback('Could not find a matching PrintMe shop from that QR code. Try another QR or enter the Shop Name / ID.');
+      setScanFeedback('Could not find a matching PrinttMe shop from that QR code. Try another QR or enter the Shop Name / ID.');
     }
   }, [onClose, onShopDetected, stopCamera]);
 
@@ -215,7 +215,7 @@ export function ShopQrScannerModal({ isOpen, onClose, onShopDetected }) {
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-black truncate">Scan Shop QR Code</h3>
-              <p className="text-[11px] text-blue-100 truncate">Point camera at a PrintMe counter QR</p>
+              <p className="text-[11px] text-blue-100 truncate">Point camera at a PrinttMe counter QR</p>
             </div>
           </div>
           <button

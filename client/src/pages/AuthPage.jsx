@@ -369,7 +369,7 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
                   <span>
                     {role === 'merchant'
                       ? (isRegister ? 'Start 3-Day Free Trial' : 'Sign In to Dashboard')
-                      : (isRegister ? 'Create Customer Account' : 'Sign In to PrintMe')}
+                      : (isRegister ? 'Create Customer Account' : 'Sign In to PrinttMe')}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </>
@@ -407,7 +407,7 @@ export default function AuthPage({ mode: initialMode = 'login' }) {
 
         <div className="mt-5 text-center">
           <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-blue-700 transition">
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to PrintMe Home
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to PrinttMe Home
           </Link>
         </div>
       </div>

@@ -325,7 +325,7 @@ export default function LandingPage() {
               5 Simple Steps
             </span>
             <h2 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              How PrintMe Works
+              How PrinttMe Works
             </h2>
             <p className="text-xs sm:text-sm text-slate-600">
               Self-service customer ordering with automatic local Windows printer dispatch.
@@ -379,7 +379,7 @@ export default function LandingPage() {
               Supported Printers &amp; Copiers
             </h2>
             <p className="text-xs sm:text-sm text-slate-600">
-              PrintMe integrates directly with 100% of Windows System.Printing spoolers, copiers, and laser engines.
+              PrinttMe integrates directly with 100% of Windows System.Printing spoolers, copiers, and laser engines.
             </p>
           </div>
 
@@ -598,7 +598,7 @@ export default function LandingPage() {
               </div>
               <div className="min-w-0 w-full">
                 <span className="text-[9.5px] font-bold text-slate-400 uppercase">Email Desk</span>
-                <p className="text-xs font-black text-slate-900 truncate">support@printme.local</p>
+                <p className="text-xs font-black text-slate-900 truncate">support@printtme.in</p>
               </div>
             </div>
           </div>
@@ -624,7 +624,7 @@ export default function LandingPage() {
           </div>
 
           <div className="text-xs text-slate-500 font-medium text-center md:text-right">
-            &copy; {new Date().getFullYear()} PrintMe SaaS. All rights reserved.
+            &copy; {new Date().getFullYear()} PrinttMe SaaS. All rights reserved.
           </div>
         </div>
       </footer>

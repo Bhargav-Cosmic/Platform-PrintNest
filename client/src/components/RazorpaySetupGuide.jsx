@@ -64,13 +64,13 @@ const DOC_STEPS = [
     showWebsiteCopy: true,
     actionsEn: [
       'Select Website under "Where do you want to accept payments?".',
-      'Paste the PrintMe Website Link shown below into "Add your website link" (do NOT paste the webhook URL here).',
+      'Paste the PrinttMe Website Link shown below into "Add your website link" (do NOT paste the webhook URL here).',
       'Under "Does your website require users to login to complete a payment?", select No (walk-in customers pay without logging in).',
       'Click Submit and wait for Approved / Verified status.'
     ],
     actionsTe: [
       '"Where do you want to accept payments?" వద్ద Website ఎంచుకోండి.',
-      '"Add your website link" బాక్స్‌లో కింద ఉన్న PrintMe Website Link పేస్ట్ చేయండి (Webhook URL ఇక్కడ వేయకండి).',
+      '"Add your website link" బాక్స్‌లో కింద ఉన్న PrinttMe Website Link పేస్ట్ చేయండి (Webhook URL ఇక్కడ వేయకండి).',
       'Login required ప్రశ్న వద్ద No ఎంచుకోండి.',
       'Submit పై క్లిక్ చేయండి.'
     ]
@@ -206,8 +206,8 @@ export default function RazorpaySetupGuide({ shopId, authHeaders, onSaved, onOpe
     loadStatus();
   }, [loadStatus]);
 
-  const publicOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://printme-oblq.onrender.com';
-  const websiteUrl = publicOrigin.includes('localhost') ? 'https://printme-oblq.onrender.com' : publicOrigin;
+  const publicOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://printtme.in';
+  const websiteUrl = publicOrigin.includes('localhost') ? 'https://printtme.in' : publicOrigin;
   const webhookUrl = webhookStatus?.webhook_url || `${publicOrigin}/api/webhooks/razorpay/${shopId || 'your_shop'}`;
 
   const copyValue = (key, value) => {

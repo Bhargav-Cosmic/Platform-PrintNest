@@ -330,7 +330,7 @@ export default function CustomerLayout({ children }) {
             </div>
 
             <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 leading-relaxed">
-              Point your phone camera at the <strong>PrintMe QR code</strong> on your print shop&apos;s counter to jump straight to their store, or paste their shop link/code below:
+              Point your phone camera at the <strong>PrinttMe QR code</strong> on your print shop&apos;s counter to jump straight to their store, or paste their shop link/code below:
             </div>
 
             <div>

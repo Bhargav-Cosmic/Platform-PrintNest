@@ -239,11 +239,11 @@ export default function FaqPage() {
               <span>+91 98765 43210</span>
             </a>
             <a
-              href="mailto:support@printme.local"
+              href="mailto:support@printtme.in"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-700 text-xs font-bold hover:bg-purple-100 transition"
             >
               <Mail className="w-4 h-4 text-purple-600" />
-              <span>support@printme.local</span>
+              <span>support@printtme.in</span>
             </a>
           </div>
         </div>
@@ -254,10 +254,10 @@ export default function FaqPage() {
         <div className="max-w-6xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Printer className="w-4 h-4 text-blue-500" />
-            <span className="font-bold text-slate-300">PrintMe Cloud Printing SaaS</span>
+            <span className="font-bold text-slate-300">PrinttMe Cloud Printing SaaS</span>
           </div>
           <div>
-            &copy; {new Date().getFullYear()} PrintMe. All {ALL_FAQS.length} Knowledge Base entries verified.
+            &copy; {new Date().getFullYear()} PrinttMe. All {ALL_FAQS.length} Knowledge Base entries verified.
           </div>
         </div>
       </footer>

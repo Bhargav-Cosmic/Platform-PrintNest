@@ -253,7 +253,7 @@ export default function CustomerStationeryPage() {
           key: createData.keyId,
           amount: createData.amountPaise,
           currency: createData.currency || 'INR',
-          name: createData.shopName || shop?.name || 'PrintMe Shop',
+          name: createData.shopName || shop?.name || 'PrinttMe Shop',
           description: `Stationery Order ${createData.orderNumber || createData.orderId}`,
           order_id: createData.razorpayOrderId,
           prefill: {
