@@ -505,9 +505,21 @@ function runPrinterHelperJson(helperPath, args, timeoutMs = 5000) {
       let payload;
       try { payload = JSON.parse(line || '{}'); } catch {}
       if (!error && payload?.ok) resolve(payload);
-      else reject(new PrintExecutionError(payload?.error || String(stderr || '').trim() || error?.message || 'Windows spooler query failed.', {
-        code: payload?.code || 'SPOOLER_QUERY_FAILED', stdout: String(stdout || ''), stderr: String(stderr || ''), submitted: true
-      }));
+      else {
+        const extraDiag = [
+          error?.killed ? `killed=${error.killed}` : '',
+          error?.signal ? `signal=${error.signal}` : '',
+          error?.code !== undefined && error?.code !== null ? `exitCode=${error.code}` : ''
+        ].filter(Boolean).join(', ');
+        const baseMsg = payload?.error || String(stderr || '').trim() || error?.message || 'Windows spooler query failed.';
+        const fullMsg = extraDiag && !payload?.error && !String(stderr || '').trim() ? `${baseMsg} (${extraDiag})` : baseMsg;
+        reject(new PrintExecutionError(fullMsg, {
+          code: payload?.code || (error?.killed ? 'HELPER_TIMEOUT' : 'SPOOLER_QUERY_FAILED'),
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          submitted: true
+        }));
+      }
     });
   });
 }
@@ -1205,15 +1217,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
         grayGenerated = true;
       } else {
         const failureReason = `Ghostscript: ${gsFailureReason || 'failed'}; Native: ${nativeFailureReason || 'failed'}`;
-        console.error(`[PrintEngine] B&W grayscale conversion failed (${failureReason}).`);
-        const isVirtualPrinter = options.printerCapabilities?.is_virtual === true;
-        const supportsColor = options.printerCapabilities?.supports_color !== false;
-        if (process.platform === 'win32' && !isVirtualPrinter && supportsColor) {
-          throw new PrintExecutionError(
-            `B&W grayscale conversion failed (${failureReason}). Refusing to send original colour PDF to a colour printer.`,
-            { code: 'GRAYSCALE_FAILED', submitted: false }
-          );
-        }
+        console.warn(`[PrintEngine] B&W grayscale conversion unavailable (${failureReason}); relying on driver monochrome configuration.`);
       }
     }
     const execOpts = {

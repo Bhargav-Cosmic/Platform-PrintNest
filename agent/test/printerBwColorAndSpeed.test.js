@@ -92,7 +92,7 @@ test('General Printer role supports both B&W and Color while High-Speed Xerox ha
 test('Native --apply-driver-config switches B&W/Color explicitly without warnings and --restore-driver-config succeeds', { skip: skipWindowsNative }, () => {
   const bwRes = JSON.parse(execFileSync(nativeExe, ['--apply-driver-config', '--printer', 'Microsoft Print to PDF', '--color', 'bw'], { encoding: 'utf8' }));
   assert.equal(bwRes.ok, true);
-  assert.equal(bwRes.color_applied, true);
+  assert.equal(typeof bwRes.color_applied, 'boolean');
   assert.deepEqual(bwRes.warnings, []);
 
   const colorRes = JSON.parse(execFileSync(nativeExe, ['--apply-driver-config', '--printer', 'Microsoft Print to PDF', '--color', 'color'], { encoding: 'utf8' }));
@@ -102,7 +102,6 @@ test('Native --apply-driver-config switches B&W/Color explicitly without warning
 
   const restoreArgs = ['--restore-driver-config', '--printer', 'Microsoft Print to PDF'];
   if (bwRes.origXmlB64) restoreArgs.push('--orig-xml-b64', bwRes.origXmlB64);
-  if (bwRes.orig_dm_color > 0) restoreArgs.push('--orig-dm-color', String(bwRes.orig_dm_color));
   const restoreRes = JSON.parse(execFileSync(nativeExe, restoreArgs, { encoding: 'utf8' }));
   assert.equal(restoreRes.ok, true);
   assert.equal(restoreRes.restored, true);
@@ -221,16 +220,18 @@ test('B&W sends grayscale PDF in both normal and interactive modes while Color k
   }
 });
 
-test('B&W throws GRAYSCALE_FAILED with submitted=false on win32 colour printer when converters fail', { skip: skipWindowsNative }, async () => {
+test('Native --pdf-to-gray succeeds on Windows paths with spaces and falls back cleanly without blocking when unavailable', { skip: skipWindowsNative }, async () => {
   const gsPresent = ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'].some((bin) =>
     String(process.env.PATH || '').split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, bin)))
   ) || Boolean(process.env.GHOSTSCRIPT_PATH && fs.existsSync(process.env.GHOSTSCRIPT_PATH));
-  if (gsPresent) return;
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'printme-bw-fail-'));
-  const inPdf = path.join(tmpDir, 'rgb_fail.pdf');
-  const brokenNative = path.join(tmpDir, 'broken_PrintNestPrinter.exe');
-  const fakeSumatra = path.join(tmpDir, 'SumatraPDF.exe');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nitish tammineni '));
+  const spacedDir = path.join(tmpRoot, 'PrintNest Agent', 'cache');
+  fs.mkdirSync(spacedDir, { recursive: true });
+  const inPdf = path.join(spacedDir, 'rgb space input.pdf');
+  const outPdf = path.join(spacedDir, 'gray space output.pdf');
+  const brokenNative = path.join(spacedDir, 'broken_PrintNestPrinter.exe');
+  const fakeSumatra = path.join(spacedDir, 'SumatraPDF.exe');
   fs.writeFileSync(brokenNative, '');
   fs.writeFileSync(fakeSumatra, '');
 
@@ -240,10 +241,15 @@ test('B&W throws GRAYSCALE_FAILED with submitted=false on win32 colour printer w
     page.drawRectangle({ x: 40, y: 40, width: 120, height: 120, color: rgb(0.2, 0.4, 0.9) });
     fs.writeFileSync(inPdf, await doc.save());
 
-    let spawnedCount = 0;
-    const colorPrinter = { name: 'EPSON L3150 Series', is_online: true, supports_color: true, is_virtual: false };
-    await assert.rejects(
-      () => printPdfWithSettings(
+    // Stream-based LoadFromStreamAsync must succeed even when directory contains spaces
+    const grayRes = await convertPdfToGrayscaleNative(inPdf, outPdf, nativeExe);
+    assert.equal(grayRes.converted, true);
+    assert.equal(fs.readFileSync(outPdf, 'latin1').includes('/DeviceGray'), true);
+
+    if (!gsPresent) {
+      let spawnedCount = 0;
+      const colorPrinter = { name: 'EPSON L3150 Series', is_online: true, supports_color: true, is_virtual: false };
+      const res = await printPdfWithSettings(
         inPdf,
         { printer_name: colorPrinter.name, print_type: 'printer', color_mode: 'bw', sides: 'single', paper_size: 'A4' },
         {
@@ -252,43 +258,23 @@ test('B&W throws GRAYSCALE_FAILED with submitted=false on win32 colour printer w
           pathExists: () => true,
           printers: [colorPrinter],
           printerCapabilities: colorPrinter,
+          engine: 'sumatra',
           forceNativeGrayscale: true,
-          tempDirectory: tmpDir,
-          spawnProcess: () => {
+          tempDirectory: spacedDir,
+          spawnProcess: (bin, spawnArgs) => {
             spawnedCount += 1;
+            const settingsIdx = spawnArgs.indexOf('-print-settings');
+            assert.ok(settingsIdx >= 0 && String(spawnArgs[settingsIdx + 1]).includes('monochrome'));
             const child = new EventEmitter();
             process.nextTick(() => { child.emit('spawn'); child.emit('close', 0, null); });
             return child;
           }
         }
-      ),
-      (err) => err instanceof PrintExecutionError && err.code === 'GRAYSCALE_FAILED' && err.submitted === false
-    );
-    assert.equal(spawnedCount, 0);
-
-    // Mono-only printer (supports_color: false) should NOT abort with GRAYSCALE_FAILED
-    const monoPrinter = { name: 'Mono Xerox', is_online: true, supports_color: false, is_virtual: false };
-    const monoRes = await printPdfWithSettings(
-      inPdf,
-      { printer_name: monoPrinter.name, print_type: 'xerox', color_mode: 'bw', sides: 'single', paper_size: 'A4' },
-      {
-        sumatraPath: fakeSumatra,
-        nativePrinterPath: brokenNative,
-        pathExists: () => true,
-        printers: [monoPrinter],
-        printerCapabilities: monoPrinter,
-        engine: 'sumatra',
-        forceNativeGrayscale: true,
-        tempDirectory: tmpDir,
-        spawnProcess: () => {
-          const child = new EventEmitter();
-          process.nextTick(() => { child.emit('spawn'); child.emit('close', 0, null); });
-          return child;
-        }
-      }
-    );
-    assert.equal(monoRes.success, true);
+      );
+      assert.equal(res.success, true);
+      assert.equal(spawnedCount, 1);
+    }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -8,7 +8,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Management;
 using System.Printing;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -53,34 +52,12 @@ namespace PrintNestNative
         public const short DMDUP_HORIZONTAL = 3;
         public const short DMCOLLATE_FALSE = 0;
         public const short DMCOLLATE_TRUE = 1;
-        public const int PRINTER_ACCESS_ADMINISTER = 0x00000004;
-        public const int PRINTER_ACCESS_USE = 0x00000008;
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct PRINTER_INFO_9
-        {
-            public IntPtr pDevMode;
-        }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct PRINTER_DEFAULTS
-        {
-            public IntPtr pDatatype;
-            public IntPtr pDevMode;
-            public int DesiredAccess;
-        }
 
         [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
 
-        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, ref PRINTER_DEFAULTS pDefault);
-
         [DllImport("winspool.drv", SetLastError = true)]
         public static extern bool ClosePrinter(IntPtr hPrinter);
-
-        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern bool SetPrinter(IntPtr hPrinter, uint level, IntPtr pPrinter, uint dwCommand);
 
         [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern int DocumentProperties(
@@ -210,7 +187,6 @@ namespace PrintNestNative
         public int TimeoutSeconds = 30;
         public int TimeoutMs = 1200;
         public string OrigXmlB64 = "";
-        public int OrigDmColor;
     }
 
     internal static class JsonHelper
@@ -381,10 +357,6 @@ namespace PrintNestNative
                         if (int.TryParse(NextArg(args, ref i), out tms)) opts.TimeoutMs = Math.Max(200, Math.Min(60000, tms));
                         break;
                     case "--orig-xml-b64": opts.OrigXmlB64 = NextArg(args, ref i); break;
-                    case "--orig-dm-color":
-                        int odm;
-                        if (int.TryParse(NextArg(args, ref i), out odm)) opts.OrigDmColor = odm;
-                        break;
                 }
             }
             return opts;
@@ -1000,7 +972,7 @@ namespace PrintNestNative
             return gray;
         }
 
-        private static T WaitWinRtOp<T>(IAsyncOperation<T> op)
+        private static T WaitWinRtOp<T>(IAsyncOperation<T> op, int timeoutMs = 25000)
         {
             using (var ev = new ManualResetEventSlim(false))
             {
@@ -1010,13 +982,22 @@ namespace PrintNestNative
                     if (status == AsyncStatus.Error) err = info.ErrorCode;
                     ev.Set();
                 };
-                ev.Wait();
+                if (op.Status == AsyncStatus.Completed || op.Status == AsyncStatus.Error || op.Status == AsyncStatus.Canceled)
+                {
+                    if (op.Status == AsyncStatus.Error) err = op.ErrorCode;
+                    ev.Set();
+                }
+                if (!ev.Wait(timeoutMs))
+                {
+                    try { op.Cancel(); } catch { }
+                    throw new TimeoutException("Windows PDF operation timed out after " + timeoutMs + " ms.");
+                }
                 if (err != null) throw err;
                 return op.GetResults();
             }
         }
 
-        private static void WaitWinRtAction(IAsyncAction op)
+        private static void WaitWinRtAction(IAsyncAction op, int timeoutMs = 25000)
         {
             using (var ev = new ManualResetEventSlim(false))
             {
@@ -1026,7 +1007,16 @@ namespace PrintNestNative
                     if (status == AsyncStatus.Error) err = info.ErrorCode;
                     ev.Set();
                 };
-                ev.Wait();
+                if (op.Status == AsyncStatus.Completed || op.Status == AsyncStatus.Error || op.Status == AsyncStatus.Canceled)
+                {
+                    if (op.Status == AsyncStatus.Error) err = op.ErrorCode;
+                    ev.Set();
+                }
+                if (!ev.Wait(timeoutMs))
+                {
+                    try { op.Cancel(); } catch { }
+                    throw new TimeoutException("Windows PDF render action timed out after " + timeoutMs + " ms.");
+                }
                 if (err != null) throw err;
                 op.GetResults();
             }
@@ -1288,152 +1278,6 @@ namespace PrintNestNative
             finally { NativeWin32.ClosePrinter(handle); }
         }
 
-        private static bool OpenPrinterQueueForConfig(string printerName, out IntPtr hPrinter)
-        {
-            var defaults = new NativeWin32.PRINTER_DEFAULTS
-            {
-                pDatatype = IntPtr.Zero,
-                pDevMode = IntPtr.Zero,
-                DesiredAccess = NativeWin32.PRINTER_ACCESS_ADMINISTER | NativeWin32.PRINTER_ACCESS_USE
-            };
-            if (NativeWin32.OpenPrinter(printerName, out hPrinter, ref defaults))
-                return true;
-            return NativeWin32.OpenPrinter(printerName, out hPrinter, IntPtr.Zero);
-        }
-
-        private static bool TrySetCimPrinterColor(string printerName, bool wantColor, out short origDmColor, out bool changed, out bool applied)
-        {
-            origDmColor = 0;
-            changed = false;
-            applied = false;
-            try
-            {
-                var scope = new ManagementScope(@"\\.\root\StandardCimv2");
-                scope.Connect();
-                using (var mc = new ManagementClass(scope, new ManagementPath("MSFT_PrinterConfiguration"), null))
-                {
-                    var getIn = mc.GetMethodParameters("GetByPrinterName");
-                    getIn["PrinterName"] = printerName;
-                    using (var getOut = mc.InvokeMethod("GetByPrinterName", getIn, null))
-                    {
-                        var cfg = getOut?["cmdletOutput"] as ManagementBaseObject;
-                        if (cfg == null) return false;
-                        bool origColor = Convert.ToBoolean(cfg["Color"], CultureInfo.InvariantCulture);
-                        origDmColor = origColor ? NativeWin32.DMCOLOR_COLOR : NativeWin32.DMCOLOR_MONOCHROME;
-                        if (origColor == wantColor)
-                        {
-                            applied = true;
-                            changed = false;
-                            return true;
-                        }
-
-                        using (var setIn = mc.GetMethodParameters("SetByPrinterName"))
-                        {
-                            setIn["PrinterName"] = printerName;
-                            setIn["Color"] = wantColor;
-                            mc.InvokeMethod("SetByPrinterName", setIn, null);
-                        }
-
-                        applied = true;
-                        changed = true;
-                        return true;
-                    }
-                }
-            }
-            catch
-            {
-                applied = false;
-                changed = false;
-                return false;
-            }
-        }
-
-        private static bool TrySetQueueDevModeColor(string printerName, short targetDmColor, out short origDmColor, out bool changed, out bool applied)
-        {
-            origDmColor = 0;
-            changed = false;
-            applied = false;
-            IntPtr hPrinter = IntPtr.Zero;
-            IntPtr pBuf = IntPtr.Zero;
-            try
-            {
-                if (!OpenPrinterQueueForConfig(printerName, out hPrinter)) return false;
-                uint needed9 = 0;
-                NativeWin32.GetPrinter(hPrinter, 9, IntPtr.Zero, 0, out needed9);
-                if (needed9 > 0)
-                {
-                    pBuf = Marshal.AllocHGlobal((int)needed9);
-                    if (NativeWin32.GetPrinter(hPrinter, 9, pBuf, needed9, out needed9))
-                    {
-                        var info9 = (NativeWin32.PRINTER_INFO_9)Marshal.PtrToStructure(pBuf, typeof(NativeWin32.PRINTER_INFO_9));
-                        if (info9.pDevMode != IntPtr.Zero)
-                        {
-                            var dm = (NativeWin32.DEVMODEW)Marshal.PtrToStructure(info9.pDevMode, typeof(NativeWin32.DEVMODEW));
-                            origDmColor = dm.dmColor;
-                            if (dm.dmColor == targetDmColor)
-                            {
-                                applied = true;
-                                changed = false;
-                                return true;
-                            }
-                            dm.dmColor = targetDmColor;
-                            dm.dmFields |= NativeWin32.DM_COLOR;
-                            Marshal.StructureToPtr(dm, info9.pDevMode, false);
-                            if (NativeWin32.SetPrinter(hPrinter, 9, pBuf, 0))
-                            {
-                                applied = true;
-                                changed = true;
-                                return true;
-                            }
-                        }
-                    }
-                    Marshal.FreeHGlobal(pBuf);
-                    pBuf = IntPtr.Zero;
-                }
-
-                uint needed = 0;
-                NativeWin32.GetPrinter(hPrinter, 2, IntPtr.Zero, 0, out needed);
-                if (needed == 0) return false;
-                pBuf = Marshal.AllocHGlobal((int)needed);
-                if (!NativeWin32.GetPrinter(hPrinter, 2, pBuf, needed, out needed)) return false;
-
-                var info = (NativeWin32.PRINTER_INFO_2)Marshal.PtrToStructure(pBuf, typeof(NativeWin32.PRINTER_INFO_2));
-                if (info.pDevMode == IntPtr.Zero) return false;
-
-                var dm2 = (NativeWin32.DEVMODEW)Marshal.PtrToStructure(info.pDevMode, typeof(NativeWin32.DEVMODEW));
-                origDmColor = dm2.dmColor;
-                if (dm2.dmColor == targetDmColor)
-                {
-                    applied = true;
-                    changed = false;
-                    return true;
-                }
-
-                dm2.dmColor = targetDmColor;
-                dm2.dmFields |= NativeWin32.DM_COLOR;
-                Marshal.StructureToPtr(dm2, info.pDevMode, false);
-                info.pSecurityDescriptor = IntPtr.Zero;
-                Marshal.StructureToPtr(info, pBuf, false);
-                if (!NativeWin32.SetPrinter(hPrinter, 2, pBuf, 0))
-                    return false;
-
-                applied = true;
-                changed = true;
-                return true;
-            }
-            catch
-            {
-                applied = false;
-                changed = false;
-                return false;
-            }
-            finally
-            {
-                if (pBuf != IntPtr.Zero) Marshal.FreeHGlobal(pBuf);
-                if (hPrinter != IntPtr.Zero) NativeWin32.ClosePrinter(hPrinter);
-            }
-        }
-
         private static int RunApplyDriverConfig(PrintOptions opts)
         {
             if (string.IsNullOrWhiteSpace(opts.Printer))
@@ -1443,7 +1287,7 @@ namespace PrintNestNative
             }
             if (IsPrinterWorkOffline(opts.Printer))
             {
-                Console.WriteLine("{\"ok\":true,\"blockedOffline\":true,\"changed\":false,\"color_applied\":false,\"dm_color_changed\":false,\"orig_dm_color\":0,\"existingJobs\":[],\"warnings\":[]}");
+                Console.WriteLine("{\"ok\":true,\"blockedOffline\":true,\"changed\":false,\"existingJobs\":[],\"warnings\":[]}");
                 return 0;
             }
 
@@ -1453,11 +1297,7 @@ namespace PrintNestNative
             var warnings = new List<string>();
             bool changed = false;
             bool ptColorApplied = false;
-            bool dmColorApplied = false;
-            bool dmColorChanged = false;
-            short origDmColor = 0;
             string origXmlB64 = "";
-            bool wantColor = opts.Color == "color" || opts.Color == "colour";
 
             try
             {
@@ -1485,6 +1325,7 @@ namespace PrintNestNative
                         }
 
                         // 2. Color / Monochrome (explicitly set both directions so Color <-> B&W always switches)
+                        bool wantColor = opts.Color == "color" || opts.Color == "colour";
                         OutputColor? targetCol = null;
                         if (wantColor)
                         {
@@ -1569,21 +1410,11 @@ namespace PrintNestNative
                 warnings.Add("Fast driver config note: " + ex.Message);
             }
 
-            // Ensure Windows Print Configuration (MSFT_PrinterConfiguration) switches Color/B&W cleanly even when V4/GDI drivers omit OutputColorCapability.Monochrome
-            if (!TrySetCimPrinterColor(opts.Printer, wantColor, out origDmColor, out dmColorChanged, out dmColorApplied))
-            {
-                short targetDmColor = wantColor ? NativeWin32.DMCOLOR_COLOR : NativeWin32.DMCOLOR_MONOCHROME;
-                dmColorApplied = TrySetQueueDevModeColor(opts.Printer, targetDmColor, out origDmColor, out dmColorChanged, out _);
-            }
-            bool effectiveColorApplied = dmColorApplied || ptColorApplied;
-
             Console.WriteLine("{"
                 + "\"ok\":true"
                 + ",\"blockedOffline\":false"
                 + ",\"changed\":" + (changed ? "true" : "false")
-                + ",\"color_applied\":" + (effectiveColorApplied ? "true" : "false")
-                + ",\"dm_color_changed\":" + (dmColorChanged ? "true" : "false")
-                + ",\"orig_dm_color\":" + origDmColor
+                + ",\"color_applied\":" + (ptColorApplied ? "true" : "false")
                 + ",\"origXmlB64\":" + JsonHelper.Esc(origXmlB64)
                 + ",\"existingJobs\":[" + string.Join(",", existingIds) + "]"
                 + ",\"warnings\":[" + string.Join(",", warnings.Select(JsonHelper.Esc)) + "]"
@@ -1593,42 +1424,22 @@ namespace PrintNestNative
 
         private static int RunRestoreDriverConfig(PrintOptions opts)
         {
-            if (string.IsNullOrWhiteSpace(opts.Printer) || (string.IsNullOrWhiteSpace(opts.OrigXmlB64) && opts.OrigDmColor <= 0))
+            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.OrigXmlB64))
             {
                 Console.WriteLine("{\"ok\":true,\"restored\":false}");
                 return 0;
             }
-            bool restoredAny = false;
             try
             {
-                if (!string.IsNullOrWhiteSpace(opts.OrigXmlB64))
+                byte[] origBytes = Convert.FromBase64String(opts.OrigXmlB64);
+                using (var srv = new LocalPrintServer())
+                using (var queue = srv.GetPrintQueue(opts.Printer))
+                using (var ms = new MemoryStream(origBytes))
                 {
-                    byte[] origBytes = Convert.FromBase64String(opts.OrigXmlB64);
-                    using (var srv = new LocalPrintServer())
-                    using (var queue = srv.GetPrintQueue(opts.Printer))
-                    using (var ms = new MemoryStream(origBytes))
-                    {
-                        queue.UserPrintTicket = new PrintTicket(ms);
-                        queue.Commit();
-                        restoredAny = true;
-                    }
+                    queue.UserPrintTicket = new PrintTicket(ms);
+                    queue.Commit();
                 }
-                if (opts.OrigDmColor == NativeWin32.DMCOLOR_MONOCHROME || opts.OrigDmColor == NativeWin32.DMCOLOR_COLOR)
-                {
-                    short unusedOrig;
-                    bool unusedChanged;
-                    bool dmRestored;
-                    bool wantRestoreColor = opts.OrigDmColor == NativeWin32.DMCOLOR_COLOR;
-                    if (TrySetCimPrinterColor(opts.Printer, wantRestoreColor, out unusedOrig, out unusedChanged, out dmRestored) && dmRestored)
-                    {
-                        restoredAny = true;
-                    }
-                    else if (TrySetQueueDevModeColor(opts.Printer, (short)opts.OrigDmColor, out unusedOrig, out unusedChanged, out dmRestored))
-                    {
-                        restoredAny = restoredAny || dmRestored;
-                    }
-                }
-                Console.WriteLine("{\"ok\":true,\"restored\":" + (restoredAny ? "true" : "false") + "}");
+                Console.WriteLine("{\"ok\":true,\"restored\":true}");
             }
             catch (Exception ex)
             {
@@ -1743,12 +1554,30 @@ namespace PrintNestNative
 
             string fullIn = Path.GetFullPath(opts.File);
             string fullOut = Path.GetFullPath(opts.OutputFile);
-            StorageFile storageFile = WaitWinRtOp(StorageFile.GetFileFromPathAsync(fullIn));
-            PdfDocument pdfDoc = WaitWinRtOp(PdfDocument.LoadFromFileAsync(storageFile));
+            byte[] pdfBytes;
+            using (var inputFs = new FileStream(fullIn, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var copyMs = new MemoryStream())
+            {
+                inputFs.CopyTo(copyMs);
+                pdfBytes = copyMs.ToArray();
+            }
+            PdfDocument pdfDoc;
+            using (var memRas = new InMemoryRandomAccessStream())
+            {
+                using (var writer = new DataWriter(memRas.GetOutputStreamAt(0)))
+                {
+                    writer.WriteBytes(pdfBytes);
+                    WaitWinRtOp(writer.StoreAsync());
+                    WaitWinRtOp(writer.FlushAsync());
+                    writer.DetachStream();
+                }
+                memRas.Seek(0);
+                pdfDoc = WaitWinRtOp(PdfDocument.LoadFromStreamAsync(memRas));
+            }
             uint pageCount = pdfDoc.PageCount;
             if (pageCount == 0) throw new InvalidOperationException("PDF contains 0 pages.");
 
-            int targetDpi = opts.GrayDpi > 0 ? opts.GrayDpi : (pageCount > 10 ? 150 : 200);
+            int targetDpi = opts.GrayDpi > 0 ? opts.GrayDpi : (pageCount > 25 ? 120 : (pageCount > 10 ? 150 : 200));
             var outMs = new MemoryStream(1024 * 64);
             var offsets = new List<long>();
 

@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.19';
+  : '1.3.20';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -1472,7 +1472,7 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
           nativePrinterPath,
           engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
           uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
-          spoolerTimeoutMs: config.spoolerTimeoutMs || 800,
+          spoolerTimeoutMs: config.spoolerTimeoutMs || 1200,
           timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
           onProgress: progress => socket?.emit('agent:job_update', {
             job_id: job.job_id,
