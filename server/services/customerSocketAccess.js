@@ -22,7 +22,11 @@ export function registerCustomerOrderJoin(socket, { findCustomer, findOrder }) {
       if (typeof acknowledge === 'function') acknowledge({ success: false });
       return;
     }
-    socket.join(`order_${orderId}`);
+    const canonicalOrderId = order?.id || orderId;
+    socket.join(`order_${canonicalOrderId}`);
+    if (canonicalOrderId !== orderId) {
+      socket.join(`order_${orderId}`);
+    }
     if (typeof acknowledge === 'function') acknowledge({ success: true });
   });
 }

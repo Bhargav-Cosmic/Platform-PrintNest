@@ -6,6 +6,21 @@ export class LocalOrderRepository extends IOrderRepository {
     return store.getOrderById(id);
   }
 
+  async getByTrackingIdentifier(identifier) {
+    const clean = String(identifier || '').trim().replace(/^#/, '');
+    if (!clean) {
+      return null;
+    }
+    const lower = clean.toLowerCase();
+    return (
+      store.orders.find((order) => {
+        const orderId = String(order?.id || '').toLowerCase();
+        const orderNumber = String(order?.order_number || '').toLowerCase();
+        return orderId === lower || orderNumber === lower;
+      }) || null
+    );
+  }
+
   async getByShopId(shopId) {
     return store.getOrdersByShopId(shopId);
   }

@@ -630,7 +630,16 @@ io.on('connection', (socket) => {
   // 4. Customer Order Tracking Join Room
   registerCustomerOrderJoin(socket, {
     findCustomer: findCustomerSession,
-    findOrder: async id => (await orderRepository.getById(id).catch(() => null)) || store.getOrderById(id)
+    findOrder: async (identifier) => {
+      const clean = String(identifier || '').trim().replace(/^#/, '');
+      if (typeof orderRepository.getByTrackingIdentifier === 'function') {
+        const matched = await orderRepository.getByTrackingIdentifier(clean).catch(() => null);
+        if (matched) {
+          return matched;
+        }
+      }
+      return (await orderRepository.getById(clean).catch(() => null)) || store.getOrderById(clean);
+    }
   });
 
   // Disconnection handler

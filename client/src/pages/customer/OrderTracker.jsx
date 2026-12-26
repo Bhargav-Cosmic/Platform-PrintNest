@@ -8,7 +8,8 @@ import CustomerOrderSteps from '../../components/CustomerOrderSteps';
 import { 
   Printer, CheckCircle2, Clock, MapPin, Phone, 
   ArrowLeft, ShieldCheck, Zap, AlertCircle, FileText, Download,
-  CreditCard, RefreshCw, KeyRound, Copy, Check, Lock, Unlock, Eye, EyeOff
+  CreditCard, RefreshCw, KeyRound, Copy, Check, Lock, Unlock, Eye, EyeOff,
+  ShoppingBag, XCircle
 } from 'lucide-react';
 
 export default function OrderTracker() {
@@ -30,16 +31,20 @@ export default function OrderTracker() {
     if (!order?.id) return;
     setPrivacyUpdating(true);
     try {
-      const trackingToken = searchParams.get('track') || sessionStorage.getItem(`printnest_track_${order.id}`) || localStorage.getItem(`printnest_track_${order.id}`) || '';
+      const effectiveToken = trackingToken
+        || searchParams.get('track')
+        || sessionStorage.getItem(`printnest_track_${order.id}`)
+        || localStorage.getItem(`printnest_track_${order.id}`)
+        || '';
       const customerToken = localStorage.getItem('printonlineqr_customer_token') || '';
       const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}/privacy-grant`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(trackingToken ? { 'x-track-token': trackingToken } : {}),
+          ...(effectiveToken ? { 'x-track-token': effectiveToken } : {}),
           ...(customerToken ? { Authorization: `Bearer ${customerToken}` } : {})
         },
-        body: JSON.stringify({ action, trackingToken })
+        body: JSON.stringify({ action, trackingToken: effectiveToken })
       });
       const json = await res.json();
       if (res.ok && json.success && json.data) {
@@ -307,37 +312,72 @@ export default function OrderTracker() {
     );
   }
 
+  const orderProducts = Array.isArray(order.products) && order.products.length > 0
+    ? order.products
+    : (Array.isArray(order.pricing_breakdown?.products) ? order.pricing_breakdown.products : []);
+  const orderFiles = Array.isArray(order.files) ? order.files : [];
+  const isProductOnlyOrder = orderFiles.length === 0 && (order.type === 'product_pickup' || orderProducts.length > 0);
+  const displayOrderId = order.order_number || order.id;
+  const isCancelled = order.status === 'cancelled';
+
   const isAwaitingOnlinePay = order.status === 'awaiting_payment' || (order.payment?.status === 'pending' && order.payment?.method === 'razorpay');
-  const isWaitingCash = order.status === 'queued' && order.payment?.status === 'pay_at_counter';
-  const steps = [
-    {
-      key: 'accepted',
-      label: isAwaitingOnlinePay ? 'Awaiting Online Payment' : isWaitingCash ? 'Pay at Counter Pending' : 'Accepted & Payment Verified',
-      desc: isAwaitingOnlinePay
-        ? 'Complete Razorpay checkout to send your file to the printer'
-        : isWaitingCash
-        ? 'Pay cash at counter to start automatic printing'
-        : 'Payment received & order accepted by shop'
-    },
-    {
-      key: 'queued',
-      label: 'Added to Print Queue',
-      desc: 'Sent cleanly to desktop print spooler'
-    },
-    {
-      key: 'printing',
-      label: 'Processing & Printing',
-      desc: 'Printing pages on shop hardware now'
-    },
-    {
-      key: 'completed',
-      label: 'Printing Completed',
-      desc: `Ready for pickup at ${order.shop_name || 'the counter'}`
-    }
-  ];
+  const isWaitingCash = !isCancelled && order.status === 'queued' && order.payment?.status === 'pay_at_counter';
+  const steps = isProductOnlyOrder
+    ? [
+        {
+          key: 'accepted',
+          label: isAwaitingOnlinePay ? 'Awaiting Online Payment' : isWaitingCash ? 'Pay at Counter Pending' : 'Order & Payment Confirmed',
+          desc: isAwaitingOnlinePay
+            ? 'Complete online payment to confirm your product pickup'
+            : isWaitingCash
+            ? 'Pay cash at the counter to collect your products'
+            : 'Payment verified and order sent to shop desk'
+        },
+        {
+          key: 'queued',
+          label: 'Preparing Your Items',
+          desc: 'Shop team is packing your stationery products'
+        },
+        {
+          key: 'completed',
+          label: 'Ready for Pickup',
+          desc: `Collect your items at ${order.shop_name || 'the counter'}`
+        }
+      ]
+    : [
+        {
+          key: 'accepted',
+          label: isAwaitingOnlinePay ? 'Awaiting Online Payment' : isWaitingCash ? 'Pay at Counter Pending' : 'Accepted & Payment Verified',
+          desc: isAwaitingOnlinePay
+            ? 'Complete Razorpay checkout to send your file to the printer'
+            : isWaitingCash
+            ? 'Pay cash at counter to start automatic printing'
+            : 'Payment received & order accepted by shop'
+        },
+        {
+          key: 'queued',
+          label: 'Added to Print Queue',
+          desc: 'Sent cleanly to desktop print spooler'
+        },
+        {
+          key: 'printing',
+          label: 'Processing & Printing',
+          desc: 'Printing pages on shop hardware now'
+        },
+        {
+          key: 'completed',
+          label: 'Printing Completed',
+          desc: `Ready for pickup at ${order.shop_name || 'the counter'}`
+        }
+      ];
 
   const getCurrentStepIndex = () => {
+    if (isCancelled) return -1;
     if (isAwaitingOnlinePay || isWaitingCash) return 0;
+    if (isProductOnlyOrder) {
+      if (order.status === 'ready' || order.status === 'completed') return 2;
+      return 1;
+    }
     if (order.status === 'queued') return 1;
     if (order.status === 'printing') return 2;
     if (order.status === 'ready' || order.status === 'completed') return 3;
@@ -369,21 +409,25 @@ export default function OrderTracker() {
         {/* Live Counter Print Timeline Card */}
         <div className="pn-sheet pn-enter rounded-3xl p-6 sm:p-7 text-center relative overflow-hidden">
           <div className={`relative w-16 h-16 rounded-2xl border flex items-center justify-center mx-auto mb-3.5 ${
-            isFailed
+            isCancelled || isFailed
               ? 'bg-red-50 border-red-200 text-red-600'
               : isNeedsAttention || waitingForPrinter
               ? 'bg-amber-50 border-amber-200 text-amber-600'
               : 'bg-blue-50 border-blue-100 text-blue-600'
           }`}>
-            {(order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' && !waitingForPrinter)) && (
+            {(!isCancelled && (order.status === 'printing' || (!isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' && !waitingForPrinter))) && (
               <span className="absolute inset-0 rounded-2xl bg-blue-400/20 animate-ping" />
             )}
-            {order.status === 'ready' || order.status === 'completed' ? (
+            {isCancelled ? (
+              <XCircle className="w-9 h-9 text-red-600 relative z-10" />
+            ) : order.status === 'ready' || order.status === 'completed' ? (
               <CheckCircle2 className="w-9 h-9 text-emerald-600 pn-pop relative z-10" />
             ) : isFailed ? (
               <AlertCircle className="w-9 h-9 text-red-600 relative z-10" />
             ) : isNeedsAttention || waitingForPrinter ? (
               <AlertCircle className="w-9 h-9 text-amber-600 relative z-10" />
+            ) : isProductOnlyOrder ? (
+              <ShoppingBag className="w-9 h-9 text-blue-600 relative z-10" />
             ) : order.status === 'printing' ? (
               <Printer className="w-9 h-9 text-blue-600 animate-pulse relative z-10" />
             ) : !isAwaitingOnlinePay && !isWaitingCash && order.status === 'queued' ? (
@@ -394,12 +438,18 @@ export default function OrderTracker() {
           </div>
 
           <h2 className="text-2xl font-black text-slate-900 tracking-tight transition-all duration-300">
-            {order.status === 'completed' || order.status === 'ready'
-              ? 'Printing Completed!'
+            {isCancelled
+              ? 'Order Cancelled'
+              : order.status === 'completed'
+              ? 'Order Completed!'
+              : order.status === 'ready'
+              ? (isProductOnlyOrder ? 'Ready for Pickup!' : 'Printing Completed!')
               : isFailed
               ? 'Print Job Failed'
               : isNeedsAttention
               ? 'Printer Attention Needed'
+              : isProductOnlyOrder
+              ? (isAwaitingOnlinePay ? 'Awaiting Online Payment' : isWaitingCash ? 'Awaiting Cash at Counter' : 'Order Confirmed · Preparing Items')
               : order.status === 'printing'
               ? 'Processing & Printing...'
               : isAwaitingOnlinePay
@@ -411,10 +461,18 @@ export default function OrderTracker() {
               : 'In Print Queue'}
           </h2>
           <p className="text-xs text-slate-600 mt-1 font-medium">
-            {order.status === 'ready' || order.status === 'completed'
-              ? `Your pages have printed. Please collect at ${order.shop_name}.`
+            {isCancelled
+              ? `Order #${displayOrderId} was cancelled by ${order.shop_name || 'the shop counter'}.`
+              : order.status === 'ready' || order.status === 'completed'
+              ? (isProductOnlyOrder
+                  ? `Your stationery items are ready. Please collect at ${order.shop_name}.`
+                  : `Your pages have printed. Please collect at ${order.shop_name}.`)
               : isFailed || isNeedsAttention
               ? (agentErrorMsg || `Please check with ${order.shop_name || 'the counter staff'} — the printer needs attention.`)
+              : isProductOnlyOrder
+              ? (isWaitingCash
+                  ? (publicStatusOnly ? `Cash payment is pending at ${order.shop_name}.` : `Pay ₹${order.pricing_breakdown?.total_amount} at ${order.shop_name} desk to collect your products.`)
+                  : `Order #${displayOrderId} is confirmed at ${order.shop_name}.`)
               : order.status === 'printing'
               ? `Printing your document on ${order.shop_name} hardware right now.`
               : isAwaitingOnlinePay
@@ -512,7 +570,7 @@ export default function OrderTracker() {
         )}
 
         {/* Pay at Counter Notice */}
-        {!publicStatusOnly && order.payment?.status === 'pay_at_counter' && (
+        {!publicStatusOnly && !isCancelled && order.payment?.status === 'pay_at_counter' && (
           <div className="pn-sheet rounded-2xl p-5 bg-blue-50/70 border-blue-200 space-y-3">
             <div className="flex items-start gap-3">
               <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
@@ -521,7 +579,7 @@ export default function OrderTracker() {
               <div className="flex-1">
                 <h4 className="text-xs font-bold text-blue-900">Cash Payment at Counter</h4>
                 <p className="text-xs text-blue-800 mt-0.5 leading-relaxed">
-                  Visit the counter at <span className="font-bold">{order.shop_name}</span>, share Order ID <span className="font-mono font-bold">#{order.id}</span>, and pay <span className="font-bold">₹{order.pricing_breakdown?.total_amount}</span> to release your print job.
+                  Visit the counter at <span className="font-bold">{order.shop_name}</span>, share Order ID <span className="font-mono font-bold">#{displayOrderId}</span>, and pay <span className="font-bold">₹{order.pricing_breakdown?.total_amount}</span> {isProductOnlyOrder ? 'to collect your items.' : 'to release your print job.'}
                 </p>
               </div>
             </div>
@@ -550,7 +608,7 @@ export default function OrderTracker() {
             <h3 className="text-xs font-extrabold text-slate-900">Public order status</h3>
             <div className="flex items-center justify-between gap-3 text-xs">
               <span className="text-slate-600">Order ID</span>
-              <span className="font-mono font-bold text-slate-900">#{order.order_number || order.id}</span>
+              <span className="font-mono font-bold text-slate-900">#{displayOrderId}</span>
             </div>
             <p className="text-[11px] text-slate-500">For privacy, customer, document, payment amount, and receipt details are shown only to the signed-in owner.</p>
           </div>
@@ -561,13 +619,13 @@ export default function OrderTracker() {
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard?.writeText(order.id);
+                navigator.clipboard?.writeText(displayOrderId);
                 setCopiedId(true);
                 setTimeout(() => setCopiedId(false), 2000);
               }}
               className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200 hover:bg-blue-100 transition"
             >
-              <span>#{order.id}</span>
+              <span>#{displayOrderId}</span>
               {copiedId ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
             </button>
           </div>
@@ -576,7 +634,9 @@ export default function OrderTracker() {
             <div className="flex justify-between py-1 border-b border-slate-100">
               <span className="text-slate-600 font-sans font-medium">Order Status:</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
-                order.status === 'completed' || order.status === 'ready'
+                isCancelled
+                  ? 'bg-rose-100 text-rose-800'
+                  : order.status === 'completed' || order.status === 'ready'
                   ? 'bg-emerald-100 text-emerald-800'
                   : order.status === 'printing'
                   ? 'bg-blue-100 text-blue-800'
@@ -589,27 +649,50 @@ export default function OrderTracker() {
               <span className="text-slate-600 font-sans font-medium">Customer:</span>
               <span className="text-slate-900 font-bold font-sans">{order.customer_name || 'Walk-in Customer'}</span>
             </div>
-            <div className="flex justify-between py-1 border-b border-slate-100">
-              <span className="text-slate-600 font-sans font-medium">Document:</span>
-              <span className="text-blue-700 font-bold truncate max-w-[200px]">
-                {order.files?.[0]?.original_name || order.files?.[0]?.name || 'Document'}
-              </span>
-            </div>
-            {order.print_config && (
+            {orderFiles.length > 0 && (
               <>
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-600 font-sans font-medium">Configuration:</span>
-                  <span className="text-slate-900 font-bold">
-                    {String(order.print_config.color_mode || 'bw').toUpperCase()} • {String(order.print_config.sides || 'single').toUpperCase()} • {order.print_config.copies || 1} Copy
+                  <span className="text-slate-600 font-sans font-medium">Document:</span>
+                  <span className="text-blue-700 font-bold truncate max-w-[200px]">
+                    {orderFiles[0]?.original_name || orderFiles[0]?.name || 'Document'}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-600 font-sans font-medium">Layout &amp; Paper:</span>
-                  <span className="text-slate-900 font-bold">
-                    {order.print_config.paper_size || 'A4'} • {(order.print_config.orientation || 'portrait').toUpperCase()} • {order.print_config.pages_per_sheet || 1} pages/sheet
-                  </span>
-                </div>
+                {order.print_config && (
+                  <>
+                    <div className="flex justify-between py-1 border-b border-slate-100">
+                      <span className="text-slate-600 font-sans font-medium">Configuration:</span>
+                      <span className="text-slate-900 font-bold">
+                        {String(order.print_config.color_mode || 'bw').toUpperCase()} • {String(order.print_config.sides || 'single').toUpperCase()} • {order.print_config.copies || 1} Copy
+                      </span>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-slate-100">
+                      <span className="text-slate-600 font-sans font-medium">Layout &amp; Paper:</span>
+                      <span className="text-slate-900 font-bold">
+                        {order.print_config.paper_size || 'A4'} • {(order.print_config.orientation || 'portrait').toUpperCase()} • {order.print_config.pages_per_sheet || 1} pages/sheet
+                      </span>
+                    </div>
+                  </>
+                )}
               </>
+            )}
+            {orderProducts.length > 0 && (
+              <div className="py-1.5 border-b border-slate-100 space-y-1.5 font-sans">
+                <div className="text-slate-600 font-medium">
+                  Stationery Products ({orderProducts.reduce((s, p) => s + (Number(p.quantity) || 1), 0)} items):
+                </div>
+                <div className="space-y-1">
+                  {orderProducts.map((item, idx) => (
+                    <div key={item.id || idx} className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                      <span className="font-bold text-slate-900 truncate">
+                        {item.name} × {item.quantity || 1}
+                      </span>
+                      <span className="font-mono font-bold text-slate-800 shrink-0">
+                        ₹{Number(item.subtotal ?? ((Number(item.price || item.unit_price || 0)) * (Number(item.quantity) || 1))).toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
             <div className="flex justify-between py-1 font-bold pt-2">
               <span className="text-slate-800 font-sans">

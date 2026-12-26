@@ -41,18 +41,30 @@ export class PostgresOrderRepository extends IOrderRepository {
   }
 
   async getByTrackingIdentifier(identifier) {
-    const value = String(identifier || '').trim();
+    const value = String(identifier || '').trim().replace(/^#/, '');
+    if (!value) {
+      return null;
+    }
     const sb = dbClient.supabaseClient;
     if (sb) {
       const byId = await sb.from('orders').select('*').eq('id', value).maybeSingle();
-      if (byId.error) throw new Error(`[PostgresOrderRepository] order lookup failed: ${byId.error.message}`);
-      if (byId.data) return byId.data;
-      const byNumber = await sb.from('orders').select('*').eq('order_number', value).maybeSingle();
-      if (byNumber.error) throw new Error(`[PostgresOrderRepository] order lookup failed: ${byNumber.error.message}`);
+      if (byId.error) {
+        throw new Error(`[PostgresOrderRepository] order lookup failed: ${byId.error.message}`);
+      }
+      if (byId.data) {
+        return byId.data;
+      }
+      const byNumber = await sb.from('orders').select('*').ilike('order_number', value).maybeSingle();
+      if (byNumber.error) {
+        throw new Error(`[PostgresOrderRepository] order lookup failed: ${byNumber.error.message}`);
+      }
       return byNumber.data || null;
     }
     const pool = dbClient.getPool();
-    const res = await pool.query('SELECT * FROM orders WHERE id = $1 OR order_number = $1 LIMIT 1', [value]);
+    const res = await pool.query(
+      'SELECT * FROM orders WHERE LOWER(id) = LOWER($1) OR LOWER(order_number) = LOWER($1) LIMIT 1',
+      [value]
+    );
     return res.rows[0] || null;
   }
 

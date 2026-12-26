@@ -113,13 +113,9 @@ export default function CustomerHome() {
 
   const cleanWhatsapp = String(shop?.whatsapp_number || '').replace(/[^0-9]/g, '');
   const normalizedWhatsapp = cleanWhatsapp && (cleanWhatsapp.length === 10 ? `91${cleanWhatsapp}` : cleanWhatsapp);
-  const cleanPhone = (shop?.phone || '').replace(/[^0-9]/g, '');
   const whatsappUrl = normalizedWhatsapp
     ? `https://wa.me/${normalizedWhatsapp}?text=${encodeURIComponent(`Hi ${shop?.name || 'Smart Printing'}, I want to send documents for printing.`)}`
     : null;
-
-  const mapsQuery = encodeURIComponent([shop?.name, shop?.address, shop?.city].filter(Boolean).join(', '));
-  const mapsUrl = mapsQuery ? `https://www.google.com/maps/search/?api=1&query=${mapsQuery}` : null;
 
   // Resolve authoritative Printer & Xerox rates matching shop pricing engine
   const p = shop?.pricing || {};
@@ -214,39 +210,24 @@ export default function CustomerHome() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {mapsUrl && (
-                <a
-                  href={mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex flex-col items-center gap-0.5 group"
-                >
-                  <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-white text-blue-600 flex items-center justify-center shadow-sm group-hover:scale-105 transition">
-                    <MapPin className="w-4 h-4 sm:w-5 sm:h-5" />
-                  </div>
-                  <span className="text-[10px] font-bold text-white inline-flex items-center gap-0.5">
-                    Location <ExternalLink className="w-2.5 h-2.5 opacity-80" />
-                  </span>
-                </a>
-              )}
+              <div className="flex items-center shrink-0">
               <Link
                 to={`/shop/${slug}/upload?tab=whatsapp`}
-                className="flex flex-col items-center gap-0.5 group"
+                className="flex flex-col items-center gap-1 group"
                 title="Send documents via WhatsApp"
               >
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
-                  <WhatsAppLogo className="w-5 h-5 sm:w-6 sm:h-6" />
+                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#25D366] text-white flex items-center justify-center shadow-md shadow-emerald-950/20 border border-white/25 group-hover:scale-105 transition">
+                  <WhatsAppLogo className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
-                <span className="text-[10px] font-bold text-white">WhatsApp</span>
+                <span className="text-[10.5px] font-bold text-white">WhatsApp</span>
               </Link>
             </div>
           </div>
         </section>
 
         {/* 3. Featured Upload & Print + Dual Quick Actions */}
-        <section className="space-y-2.5 sm:space-y-4">
-          {/* Main Upload & Print Banner Card (Dashed Inset + Crisp Printer Vector) */}
+        <section className="space-y-3 sm:space-y-4">
+          {/* Main Upload & Print Banner Card (Clean light card matching CustomerHome mobile design) */}
           <div
             onClick={handleStartPrinting}
             role="button"
@@ -257,25 +238,25 @@ export default function CustomerHome() {
                 handleStartPrinting();
               }
             }}
-            className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-700 p-1.5 shadow-lg shadow-blue-900/15 cursor-pointer group hover:brightness-[1.03] transition"
+            className="rounded-2xl sm:rounded-3xl bg-white border-2 border-blue-500/80 p-3.5 sm:p-6 shadow-md shadow-blue-900/5 cursor-pointer group hover:border-blue-600 hover:shadow-lg transition"
           >
-            <div className="rounded-[18px] sm:rounded-[20px] border-2 border-dashed border-white/45 p-3.5 sm:p-6 flex items-center justify-between gap-3">
-              <div className="space-y-1.5 sm:space-y-2 min-w-0">
-                <h2 className="text-lg sm:text-3xl font-black text-white tracking-tight leading-none">
+            <div className="flex items-center justify-between gap-3">
+              <div className="space-y-1.5 sm:space-y-2 min-w-0 flex-1">
+                <h2 className="text-lg sm:text-3xl font-black text-slate-900 tracking-tight leading-none">
                   Upload &amp; Print
                 </h2>
-                <p className="text-[11px] sm:text-sm font-medium text-blue-100">
+                <p className="text-[11px] sm:text-sm font-medium text-slate-500">
                   Tap to choose files · PDF · Word · PPT · Excel · JPG · PNG
                 </p>
-                <div className="pt-1 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-blue-700 text-xs sm:text-sm font-black shadow-sm group-hover:scale-[1.02] transition">
+                <div className="pt-1.5 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white border border-blue-400 text-blue-700 text-xs sm:text-sm font-black shadow-2xs group-hover:bg-blue-50 transition">
                     <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <span>Choose Files</span>
                   </span>
                   <Link
                     to={`/shop/${slug}/upload?tab=whatsapp`}
                     onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/30 text-white text-[11px] sm:text-xs font-extrabold transition"
+                    className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] sm:text-xs font-extrabold transition"
                   >
                     <WhatsAppLogo className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <span>WhatsApp Desk</span>
@@ -286,15 +267,15 @@ export default function CustomerHome() {
 
               {/* Clean Printer Vector Graphic */}
               <div className="shrink-0 flex items-center justify-center" aria-hidden="true">
-                <svg width="96" height="86" viewBox="0 0 96 86" fill="none" className="w-16 h-14 sm:w-24 sm:h-24 drop-shadow-md">
+                <svg width="96" height="86" viewBox="0 0 96 86" fill="none" className="w-16 h-14 sm:w-24 sm:h-24 drop-shadow-sm">
                   <rect x="26" y="6" width="44" height="22" rx="4" fill="#DBEAFE" />
-                  <rect x="10" y="24" width="76" height="36" rx="10" fill="#FFFFFF" />
-                  <circle cx="72" cy="36" r="3.5" fill="#2563EB" />
-                  <circle cx="62" cy="36" r="2.5" fill="#10B981" />
+                  <rect x="10" y="24" width="76" height="36" rx="10" fill="#1E3A8A" />
+                  <circle cx="72" cy="36" r="3.5" fill="#FFFFFF" />
+                  <circle cx="62" cy="36" r="2.5" fill="#34D399" />
                   <rect x="22" y="48" width="52" height="30" rx="5" fill="#EFF6FF" stroke="#BFDBFE" strokeWidth="2" />
-                  <rect x="30" y="55" width="10" height="8" rx="1.5" fill="#3B82F6" />
-                  <rect x="43" y="55" width="10" height="8" rx="1.5" fill="#10B981" />
-                  <rect x="56" y="55" width="10" height="8" rx="1.5" fill="#F59E0B" />
+                  <rect x="30" y="55" width="10" height="8" rx="1.5" fill="#06B6D4" />
+                  <rect x="43" y="55" width="10" height="8" rx="1.5" fill="#EC4899" />
+                  <rect x="56" y="55" width="10" height="8" rx="1.5" fill="#FACC15" />
                   <rect x="30" y="66" width="36" height="4" rx="2" fill="#93C5FD" />
                 </svg>
               </div>
@@ -305,104 +286,45 @@ export default function CustomerHome() {
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
             <Link
               to={`/shop/${slug}/upload?scan=1`}
-              className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-sky-600 to-blue-700 p-1 sm:p-1.5 shadow-md hover:brightness-105 transition group"
+              className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-sky-100/95 via-blue-50 to-sky-100/80 border border-sky-200/90 p-3.5 sm:p-5 shadow-xs hover:border-blue-300 hover:shadow-md transition group flex flex-col items-center justify-between text-center gap-2.5"
             >
-              <div className="h-full rounded-[16px] sm:rounded-[20px] border-2 border-dashed border-white/40 px-2.5 py-3 sm:p-5 flex flex-col items-center justify-center text-center text-white space-y-1.5">
-                <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center group-hover:scale-105 transition">
-                  <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xs sm:text-sm font-black leading-tight">Scan Documents</h3>
-                  <p className="text-[10px] sm:text-[11px] text-sky-100 mt-0.5">Use your camera</p>
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
+                <Camera className="w-5 h-5" />
+              </div>
+              <div className="w-full space-y-0.5">
+                <h3 className="text-xs sm:text-sm font-black text-slate-900 leading-tight">Scan Documents</h3>
+                <div className="flex items-center justify-center gap-1.5 pt-0.5">
+                  <p className="text-[10.5px] sm:text-xs font-medium text-slate-600">Use your camera</p>
+                  <span className="w-5 h-5 rounded-full bg-white border border-sky-200 text-blue-600 flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition">
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
                 </div>
               </div>
             </Link>
 
-            <Link to={`/shop/${slug}/products`} className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-indigo-600 to-violet-700 p-1 sm:p-1.5 shadow-md hover:brightness-105 transition group">
-              <div className="h-full rounded-[16px] sm:rounded-[20px] border-2 border-dashed border-white/40 px-2.5 py-3 sm:p-5 flex flex-col items-center justify-center text-center text-white space-y-1.5">
-                <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center group-hover:scale-105 transition">
-                  <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xs sm:text-sm font-black leading-tight">Shop Products</h3>
-                  <p className="text-[10px] sm:text-[11px] text-indigo-100 mt-0.5">Browse the shop catalogue</p>
+            <Link
+              to={`/shop/${slug}/products`}
+              className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-purple-100/90 via-fuchsia-50/75 to-indigo-100/80 border border-purple-200/90 p-3.5 sm:p-5 shadow-xs hover:border-purple-300 hover:shadow-md transition group flex flex-col items-center justify-between text-center gap-2.5"
+            >
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-purple-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition">
+                <ShoppingBag className="w-5 h-5" />
+              </div>
+              <div className="w-full space-y-0.5">
+                <h3 className="text-xs sm:text-sm font-black text-slate-900 leading-tight">Shop Products</h3>
+                <div className="flex items-center justify-center gap-1.5 pt-0.5">
+                  <p className="text-[10.5px] sm:text-xs font-medium text-slate-600 truncate">Browse the shop catalogue</p>
+                  <span className="w-5 h-5 rounded-full bg-white border border-purple-200 text-purple-600 flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition">
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
                 </div>
               </div>
             </Link>
           </div>
         </section>
 
-        {/* 4. Order Lookup & Find / Switch Print Shop */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
-          {/* Left: Track Order & Recent Activity */}
-          <div className="lg:col-span-6 pn-sheet rounded-3xl p-4 sm:p-5 space-y-4 flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-black text-slate-900">Track Order Status</h3>
-                  <p className="text-[11px] text-slate-500">Check live print queue or pickup readiness</p>
-                </div>
-                <Link to={`/shop/${slug}/orders`} className="text-xs font-bold text-blue-600 hover:underline shrink-0">
-                  All orders →
-                </Link>
-              </div>
-
-              <form
-                onSubmit={handleTrackSubmit}
-                className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-200 focus-within:border-blue-500 focus-within:bg-white transition"
-              >
-                <div className="flex items-center gap-1.5 pl-3 text-slate-500 shrink-0">
-                  <Search className="w-4 h-4 text-blue-600" />
-                </div>
-                <input
-                  type="text"
-                  value={trackOrderId}
-                  onChange={(e) => {
-                    setTrackOrderId(e.target.value);
-                    if (trackError) setTrackError('');
-                  }}
-                  placeholder="Enter Order ID"
-                  aria-label="Order ID"
-                  className="flex-1 min-w-0 px-2 py-2 text-xs font-mono font-bold !bg-transparent !border-0 focus:!outline-none text-slate-900 placeholder:text-slate-400 min-h-[38px]"
-                />
-                <button
-                  type="submit"
-                  className="px-3.5 sm:px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold rounded-xl transition shrink-0 inline-flex items-center gap-1.5 min-h-[38px]"
-                >
-                  <span className="hidden sm:inline">Check Status</span>
-                  <span className="sm:hidden">Track</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </form>
-              {trackError && (
-                <p className="text-[11px] font-semibold text-red-600 px-1">{trackError}</p>
-              )}
-            </div>
-
-            {lastOrder?.jobId && (
-              <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-700 block">
-                    Recent Order
-                  </span>
-                  <p className="text-xs font-black font-mono text-slate-900 truncate">
-                    #{lastOrder.orderNumber || lastOrder.jobId} · ₹{Number(lastOrder.total || 0).toFixed(2)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/shop/${slug}/track/${encodeURIComponent(lastOrder.jobId)}${lastOrder.trackingToken ? `?token=${encodeURIComponent(lastOrder.trackingToken)}` : ''}`, {
-                    state: lastOrder.trackingToken ? { trackingToken: lastOrder.trackingToken } : undefined
-                  })}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-[11px] font-extrabold hover:bg-blue-700 transition shrink-0"
-                >
-                  Track Live
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Find or Switch Print Shop (Search + QR Scanner) */}
+        {/* 4. Find / Switch Print Shop (Up) & Track Order Status (Down) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-5 items-stretch">
+          {/* First / Top: Find or Switch Print Shop (Search + QR Scanner) */}
           <div className="lg:col-span-6 pn-sheet rounded-3xl p-4 sm:p-5 space-y-3.5 flex flex-col justify-between">
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -441,6 +363,80 @@ export default function CustomerHome() {
               <QrCode className="w-3.5 h-3.5 text-blue-600 shrink-0" />
               <span>Visiting another counter? Search its name/ID or scan its QR code to switch instantly.</span>
             </p>
+          </div>
+
+          {/* Second / Down: Track Order Status & Recent Activity */}
+          <div className="lg:col-span-6 pn-sheet rounded-3xl p-4 sm:p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">Track Order Status</h3>
+                  <p className="text-[11px] text-slate-500">Check live print queue or pickup readiness</p>
+                </div>
+                <Link to={`/shop/${slug}/orders`} className="text-xs font-bold text-blue-600 hover:underline shrink-0">
+                  All orders →
+                </Link>
+              </div>
+
+              <form
+                onSubmit={handleTrackSubmit}
+                className="flex items-center gap-2 bg-slate-50 p-1.5 rounded-2xl border border-slate-200 focus-within:border-blue-500 focus-within:bg-white transition"
+              >
+                <div className="flex items-center gap-1.5 pl-3 text-slate-500 shrink-0">
+                  <Search className="w-4 h-4 text-blue-600" />
+                </div>
+                <input
+                  type="text"
+                  value={trackOrderId}
+                  onChange={(e) => {
+                    setTrackOrderId(e.target.value);
+                    if (trackError) setTrackError('');
+                  }}
+                  placeholder="Enter Order ID (e.g. PN-1234)"
+                  aria-label="Order ID"
+                  className="flex-1 min-w-0 px-2 py-2 text-xs font-mono font-bold !bg-transparent !border-0 focus:!outline-none text-slate-900 placeholder:text-slate-400 min-h-[38px]"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 sm:px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold rounded-xl transition shrink-0 inline-flex items-center gap-1.5 min-h-[38px]"
+                >
+                  <span className="hidden sm:inline">Check Status</span>
+                  <span className="sm:hidden">Track</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </form>
+              {trackError && (
+                <p className="text-[11px] font-semibold text-red-600 px-1">{trackError}</p>
+              )}
+            </div>
+
+            {(lastOrder?.orderNumber || lastOrder?.jobId) && (
+              <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-700 block">
+                    Recent Order
+                  </span>
+                  <p className="text-xs font-black font-mono text-slate-900 truncate">
+                    #{lastOrder.orderNumber || lastOrder.jobId} · ₹{Number(lastOrder.total || 0).toFixed(2)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trackRef = lastOrder.orderNumber || lastOrder.jobId;
+                    const tokenParam = lastOrder.trackingToken
+                      ? `?token=${encodeURIComponent(lastOrder.trackingToken)}`
+                      : '';
+                    navigate(`/shop/${slug}/track/${encodeURIComponent(trackRef)}${tokenParam}`, {
+                      state: lastOrder.trackingToken ? { trackingToken: lastOrder.trackingToken } : undefined
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-[11px] font-extrabold hover:bg-blue-700 transition shrink-0"
+                >
+                  Track Live
+                </button>
+              </div>
+            )}
           </div>
         </section>
 

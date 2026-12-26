@@ -35,6 +35,16 @@ async function apiRequest(url, options = {}) {
   return data.data;
 }
 
+/** Determine whether an active order still has cash awaiting counter collection. */
+function isCashDueOrder(order) {
+  if (!order) return false;
+  if (order.status === 'cancelled' || order.status === 'expired') return false;
+  const isPaid = order.payment?.status === 'paid';
+  const method = String(order.payment?.method || '').toLowerCase();
+  const isOnlinePending = !isPaid && ['razorpay', 'upi'].includes(method);
+  return !isPaid && !isOnlinePending && (order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending');
+}
+
 function compareAgentSemver(a = '0.0.0', b = '0.0.0') {
   const parse = (v) => String(v || '0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
   const pa = parse(a);
@@ -359,7 +369,7 @@ export default function AdminDashboard() {
         const allOrders = await apiRequest('/api/admin/orders', { headers: authHeaders });
         if (Array.isArray(allOrders)) {
           setOrders(allOrders);
-          setCashOrders(allOrders.filter(order => order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending'));
+          setCashOrders(allOrders.filter(isCashDueOrder));
         }
       } catch (_) {}
       
@@ -425,7 +435,7 @@ export default function AdminDashboard() {
 
     const handleIncomingOrder = (newOrder) => {
       setOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
-      if (newOrder.payment?.status === 'pay_at_counter' || newOrder.payment?.status === 'pending') {
+      if (isCashDueOrder(newOrder)) {
         setCashOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
       }
       showToast(`🔔 New Order received: #${newOrder.order_number || newOrder.id?.slice(-4)}`);
@@ -444,9 +454,9 @@ export default function AdminDashboard() {
 
     socket.on('ORDER_UPDATED', (updated) => {
       setOrders(prev => prev.map(o => o.id === updated.id ? updated : o));
-      if (updated.payment?.status === 'paid') {
+      if (!isCashDueOrder(updated)) {
         setCashOrders(prev => prev.filter(o => o.id !== updated.id));
-      } else if (updated.payment?.status === 'pay_at_counter' || updated.payment?.status === 'pending') {
+      } else {
         setCashOrders(prev => [updated, ...prev.filter(o => o.id !== updated.id)]);
       }
     });
@@ -465,7 +475,7 @@ export default function AdminDashboard() {
         if (activeTab === 'pricing') setPricingData(await apiRequest('/api/admin/pricing', { headers: authHeaders }));
         else if (activeTab === 'shop' || activeTab === 'agent' || activeTab === 'automated_agent') setSettingsData(await apiRequest('/api/admin/settings', { headers: authHeaders }));
         else if (activeTab === 'products') setProductsData(await apiRequest(`/api/products/admin?shop_id=${currentShopId}`, { headers: authHeaders }));
-        else if (activeTab === 'payments') setCashOrders(await apiRequest('/api/admin/orders', { headers: authHeaders }).then(data => data.filter(order => order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending')));
+        else if (activeTab === 'payments') setCashOrders(await apiRequest('/api/admin/orders', { headers: authHeaders }).then(data => data.filter(isCashDueOrder)));
         else if (['orders', 'queue', 'reports', 'diagnostics'].includes(activeTab)) {
           setOrders(await apiRequest('/api/admin/orders', { headers: authHeaders }));
           if (activeTab === 'reports') fetchDailyClosing(reportDate);
@@ -627,6 +637,27 @@ export default function AdminDashboard() {
       setOrders(prev => prev.map(o => o.id === orderId ? updated : o));
       showToast(`Order status updated to: ${newStatus.toUpperCase()}`);
       setAdminError('');
+    } catch (error) {
+      setAdminError(error.message);
+    }
+  };
+
+  const handleCancelCashOrder = async (orderId, orderLabel) => {
+    const cleanRef = orderLabel ? `#${String(orderLabel).replace(/^#/, '')}` : orderId;
+    if (!window.confirm(`Cancel cash order ${cleanRef}? Any reserved stationery stock will be restored.`)) {
+      return;
+    }
+    try {
+      const updated = await apiRequest(`/api/admin/orders/${orderId}/status`, {
+        method: 'PATCH',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'cancelled' })
+      });
+      setOrders(prev => prev.map(o => o.id === orderId ? updated : o));
+      setCashOrders(prev => prev.filter(o => o.id !== orderId));
+      showToast(`Order ${cleanRef} cancelled.`);
+      setAdminError('');
+      fetchData();
     } catch (error) {
       setAdminError(error.message);
     }
@@ -1007,7 +1038,7 @@ export default function AdminDashboard() {
       if (orderStatusFilter === 'needs_print') {
         list = list.filter(o => !isStationeryOnlyOrder(o) && (o.status === 'queued' || o.status === 'printing'));
       } else if (orderStatusFilter === 'cash_due') {
-        list = list.filter(o => o.payment?.status === 'pay_at_counter' || o.payment?.status === 'pending');
+        list = list.filter(isCashDueOrder);
       } else if (orderStatusFilter === 'ready') {
         list = list.filter(o => o.status === 'ready');
       } else if (orderStatusFilter === 'completed') {
@@ -1047,7 +1078,7 @@ export default function AdminDashboard() {
 
   // Counts for Badges
   const needsPrintCount = orders.filter(o => !isStationeryOnlyOrder(o) && (o.status === 'queued' || o.status === 'printing')).length;
-  const cashDueCount = orders.filter(o => o.payment?.status === 'pay_at_counter' || o.payment?.status === 'pending').length;
+  const cashDueCount = orders.filter(isCashDueOrder).length;
   const readyCount = orders.filter(o => o.status === 'ready').length;
   const completedCount = orders.filter(o => o.status === 'completed').length;
   const expiredCount = orders.filter(o => o.status === 'expired').length;
@@ -2111,6 +2142,7 @@ export default function AdminDashboard() {
                         order={order}
                         onCollectPayment={collectPayment}
                         onUpdateStatus={handleUpdateOrderStatus}
+                        onCancelOrder={handleCancelCashOrder}
                         onFileAction={handleOrderFileAction}
                         onReprintJob={handleReprintOrder}
                         onRequestUnlock={(ord) => { setUnlockModalOrder(ord); setUnlockPin(''); setUnlockError(''); }}
@@ -2269,6 +2301,7 @@ export default function AdminDashboard() {
                       order={order}
                       onCollectPayment={collectPayment}
                       onUpdateStatus={handleUpdateOrderStatus}
+                      onCancelOrder={handleCancelCashOrder}
                       onFileAction={handleOrderFileAction}
                       onReprintJob={handleReprintOrder}
                       onRequestUnlock={(ord) => { setUnlockModalOrder(ord); setUnlockPin(''); setUnlockError(''); }}
@@ -2357,18 +2390,36 @@ export default function AdminDashboard() {
                           </span>
                         </div>
 
-                        <div className="text-xs text-slate-600 flex items-center gap-2">
-                          <span className="font-semibold text-slate-800">
-                            📄 {order.files?.[0]?.original_name || order.service_item?.name || 'Document'}
-                          </span>
-                          <span>•</span>
-                          <span>{order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 1} sheet(s)</span>
+                        <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                          {order.files?.length > 0 && (
+                            <>
+                              <span className="font-semibold text-slate-800">
+                                📄 {order.files[0]?.original_name || order.service_item?.name || 'Document'}
+                                {order.files.length > 1 ? ` +${order.files.length - 1} more` : ''}
+                              </span>
+                              <span>•</span>
+                              <span>{order.pricing_breakdown?.physical_sheets || order.pricing_breakdown?.sheets || 1} sheet(s)</span>
+                            </>
+                          )}
+                          {order.products?.length > 0 && (
+                            <>
+                              {order.files?.length > 0 && <span>•</span>}
+                              <span className="font-semibold text-slate-800">
+                                🛍️ {order.products.map(p => `${p.quantity || 1}× ${p.name}`).join(', ')}
+                              </span>
+                            </>
+                          )}
+                          {(!order.files?.length && !order.products?.length) && (
+                            <span className="font-semibold text-slate-800">
+                              📄 {order.service_item?.name || 'Counter Order'}
+                            </span>
+                          )}
                           <span>•</span>
                           <span>{formatRelativeTime(order.created_at)}</span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-4">
+                      <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
                         <div className="text-right">
                           <div className="text-xl font-black text-orange-600">
                             ₹{order.pricing_breakdown?.total_amount || 0}
@@ -2378,14 +2429,25 @@ export default function AdminDashboard() {
                           </span>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => collectPayment(order.id)}
-                          className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md shadow-orange-500/20 flex items-center gap-1.5 transition"
-                        >
-                          <Receipt className="w-4 h-4" />
-                          Collect Cash
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => collectPayment(order.id)}
+                            className="px-4 sm:px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md shadow-orange-500/20 flex items-center gap-1.5 transition"
+                          >
+                            <Receipt className="w-4 h-4" />
+                            Collect Cash
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCancelCashOrder(order.id, order.order_number || order.id)}
+                            className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1.5 transition"
+                            title="Cancel this cash order if not needed"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            Cancel
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -4015,7 +4077,7 @@ export default function AdminDashboard() {
 // REFINED ORDER CARD COMPONENT
 // Beautiful, highly informative, and easy for any shop owner to understand!
 // =========================================================================
-function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onReprintJob, onRequestUnlock }) {
+function OrderCard({ order, onCollectPayment, onUpdateStatus, onCancelOrder, onFileAction, onReprintJob, onRequestUnlock }) {
   const files = Array.isArray(order.files) ? order.files : [];
   const file = files[0];
   const products = Array.isArray(order.products) && order.products.length > 0
@@ -4026,7 +4088,7 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
   const config = order.print_config || {};
   const isPaid = order.payment?.status === 'paid';
   const isOnlinePending = !isPaid && ['razorpay', 'upi'].includes(String(order.payment?.method || '').toLowerCase());
-  const isCashDue = !isPaid && !isOnlinePending && (order.payment?.status === 'pay_at_counter' || order.payment?.status === 'pending');
+  const isCashDue = isCashDueOrder(order);
   const waitingForPrinter = order.print_agent?.status === 'waiting_for_printer';
 
   // Format short order number
@@ -4101,7 +4163,9 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
 
           {/* Print / Pickup Status Pill */}
           <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase whitespace-nowrap ${
-            order.status === 'ready' 
+            order.status === 'cancelled'
+              ? 'bg-rose-100 text-rose-800 border border-rose-200'
+              : order.status === 'ready' 
               ? 'bg-blue-100 text-blue-800 border border-blue-200' 
               : order.status === 'completed'
               ? 'bg-slate-100 text-slate-700'
@@ -4109,7 +4173,9 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
               ? 'bg-blue-600 text-white animate-pulse'
               : 'bg-amber-100 text-amber-900 border border-amber-200'
           }`}>
-            {isStationeryOnly
+            {order.status === 'cancelled'
+              ? 'Cancelled'
+              : isStationeryOnly
               ? (order.status === 'ready' ? 'Ready for Pickup' : order.status === 'completed' ? 'Picked Up' : 'Pending Pickup')
               : (order.status === 'queued' ? 'In Queue' : order.status)}
           </span>
@@ -4349,15 +4415,29 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
             </button>
           )}
 
-          {/* Collect Cash Button if unpaid */}
+          {/* Collect Cash & Cancel Order Buttons if unpaid cash */}
           {isCashDue && (
-            <button
-              onClick={() => onCollectPayment(order.id)}
-              className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition"
-            >
-              <Receipt className="w-3.5 h-3.5" />
-              Collect ₹{order.pricing_breakdown?.total_amount || 0}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onCollectPayment(order.id)}
+                className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Collect ₹{order.pricing_breakdown?.total_amount || 0}
+              </button>
+              {order.status !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={() => onCancelOrder?.(order.id, order.order_number || order.id)}
+                  className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs flex items-center gap-1.5 transition"
+                  title="Cancel cash order if not needed"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+              )}
+            </>
           )}
 
           {/* Workflow Status Progression Buttons */}
@@ -4420,6 +4500,13 @@ function OrderCard({ order, onCollectPayment, onUpdateStatus, onFileAction, onRe
             <span className="text-xs font-bold text-slate-400 flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
               Completed
+            </span>
+          )}
+
+          {order.status === 'cancelled' && (
+            <span className="text-xs font-bold text-rose-600 flex items-center gap-1">
+              <XCircle className="w-3.5 h-3.5 text-rose-500" />
+              Cancelled
             </span>
           )}
         </div>

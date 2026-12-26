@@ -172,30 +172,49 @@ export default function CustomerOrdersPage() {
               <div className="space-y-3">
                 {filteredOrders.map((order) => {
                   const isReady = order.status === 'ready' || order.status === 'completed';
+                  const isCancelled = order.status === 'cancelled';
                   const isPrinting = order.status === 'printing';
+                  const orderProducts = Array.isArray(order.products) && order.products.length > 0
+                    ? order.products
+                    : (Array.isArray(order.pricing_breakdown?.products) ? order.pricing_breakdown.products : []);
+                  const displayOrderRef = order.order_number || order.id;
                   return (
                     <div key={order.id} className="brand-card p-5 hover:border-blue-300 transition flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="flex items-start gap-3.5">
                         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                          isReady ? 'bg-emerald-50 text-emerald-600' : isPrinting ? 'bg-blue-50 text-blue-600 animate-pulse' : 'bg-slate-100 text-slate-500'
+                          isCancelled
+                            ? 'bg-rose-50 text-rose-600'
+                            : isReady
+                            ? 'bg-emerald-50 text-emerald-600'
+                            : isPrinting
+                            ? 'bg-blue-50 text-blue-600 animate-pulse'
+                            : 'bg-slate-100 text-slate-500'
                         }`}>
-                          {isReady ? <CheckCircle2 className="w-5 h-5" /> : <Printer className="w-5 h-5" />}
+                          {isCancelled ? <AlertCircle className="w-5 h-5" /> : isReady ? <CheckCircle2 className="w-5 h-5" /> : <Printer className="w-5 h-5" />}
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-xs text-slate-900">#{order.id}</span>
+                            <span className="font-mono font-bold text-xs text-slate-900">#{displayOrderRef}</span>
                             <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
-                              isReady ? 'bg-emerald-100 text-emerald-800' : isPrinting ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
+                              isCancelled
+                                ? 'bg-rose-100 text-rose-800'
+                                : isReady
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : isPrinting
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-amber-100 text-amber-800'
                             }`}>
                               {order.status}
                             </span>
                           </div>
                           <h4 className="text-sm font-bold text-slate-800 mt-0.5 truncate max-w-xs sm:max-w-md">
-                            {order.files?.[0]?.original_name || order.products?.[0]?.name || order.service_item?.name || 'Order'}
+                            {order.files?.[0]?.original_name || orderProducts[0]?.name || order.service_item?.name || 'Order'}
                           </h4>
                           <p className="text-xs text-slate-500 mt-0.5 font-mono">
                             {order.files?.length > 0 && order.print_config
                               ? `${order.print_config.color_mode?.toUpperCase()} • ${order.print_config.sides?.toUpperCase()} • ${order.print_config.copies} Copy`
+                              : orderProducts.length > 0
+                              ? `${orderProducts.reduce((s, p) => s + (Number(p.quantity) || 1), 0)} Stationery Item(s)`
                               : 'Shop Order'}
                             {' '}• {new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </p>
@@ -216,9 +235,13 @@ export default function CustomerOrdersPage() {
                         </div>
 
                         <Link
-                          to={`/shop/${currentSlug}/track/${order.id}${(() => {
+                          to={`/shop/${currentSlug}/track/${encodeURIComponent(displayOrderRef)}${(() => {
                             try {
-                              const t = sessionStorage.getItem(`printnest_track_${order.id}`) || localStorage.getItem(`printnest_track_${order.id}`) || '';
+                              const t = sessionStorage.getItem(`printnest_track_${order.id}`)
+                                || localStorage.getItem(`printnest_track_${order.id}`)
+                                || sessionStorage.getItem(`printnest_track_${displayOrderRef}`)
+                                || localStorage.getItem(`printnest_track_${displayOrderRef}`)
+                                || '';
                               return t ? `?token=${encodeURIComponent(t)}` : '';
                             } catch { return ''; }
                           })()}`}

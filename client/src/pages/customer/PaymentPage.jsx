@@ -94,6 +94,7 @@ export default function PaymentPage() {
   const counterAvailable = shop ? (shop.accept_cash_at_counter !== false) : true;
 
   const saveTrackingAndNavigate = ({ orderId, orderNumber, trackingToken, cashPending, paymentStatus, serverAmount, serverPages }) => {
+    const finalOrderNumber = orderNumber || orderId;
     const orderSummary = {
       cashPending,
       paymentStatus,
@@ -104,7 +105,7 @@ export default function PaymentPage() {
       total: Number(serverAmount ?? displayTotal),
       totalPages: Number(serverPages ?? totalPages),
       jobId: orderId,
-      orderNumber: orderNumber || orderId,
+      orderNumber: finalOrderNumber,
       trackingToken: trackingToken || ''
     };
     try {
@@ -113,6 +114,10 @@ export default function PaymentPage() {
       if (trackingToken && orderId) {
         sessionStorage.setItem(`printnest_track_${orderId}`, trackingToken);
         localStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+      }
+      if (trackingToken && finalOrderNumber && finalOrderNumber !== orderId) {
+        sessionStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
+        localStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
       }
     } catch (_) {}
 
@@ -440,28 +445,30 @@ export default function PaymentPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={loading || loadingShop || paymentMethod === 'none'}
-            onClick={() => (paymentMethod === 'razorpay' ? handlePayOnlineRazorpay() : handlePayAtCounter())}
-            className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition disabled:opacity-45"
-          >
-            {loading ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Processing payment…</span>
-              </>
-            ) : (
-              <>
-                <span>
-                  {paymentMethod === 'razorpay'
-                    ? `Pay Online (${formatCurrency(displayTotal)})`
-                    : `Confirm Counter Order (${formatCurrency(displayTotal)})`}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </>
-            )}
-          </button>
+          <div className="sticky bottom-[76px] md:bottom-3 z-30 -mx-1 sm:mx-0 p-2.5 sm:p-3 rounded-2xl bg-white/95 backdrop-blur-md border border-blue-200/80 shadow-lg shadow-slate-900/10">
+            <button
+              type="button"
+              disabled={loading || loadingShop || paymentMethod === 'none'}
+              onClick={() => (paymentMethod === 'razorpay' ? handlePayOnlineRazorpay() : handlePayAtCounter())}
+              className="w-full py-3.5 px-6 rounded-xl sm:rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition disabled:opacity-45"
+            >
+              {loading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Processing payment…</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {paymentMethod === 'razorpay'
+                      ? `Confirm & Pay Online (${formatCurrency(displayTotal)})`
+                      : `Confirm Counter Order (${formatCurrency(displayTotal)})`}
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </div>
         </section>
       </main>
     </div>

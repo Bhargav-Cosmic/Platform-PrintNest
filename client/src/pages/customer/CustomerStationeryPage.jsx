@@ -178,6 +178,7 @@ export default function CustomerStationeryPage() {
   }, [cartItems]);
 
   const navigateToSuccessReceipt = ({ orderId, orderNumber, trackingToken, cashPending, total, items }) => {
+    const resolvedOrderNumber = orderNumber || orderId;
     const orderSummary = {
       cashPending,
       paymentStatus: cashPending ? 'pay_at_counter' : 'paid',
@@ -186,7 +187,7 @@ export default function CustomerStationeryPage() {
       total: Number(total ?? cartTotal),
       totalPages: 0,
       jobId: orderId,
-      orderNumber: orderNumber || orderId,
+      orderNumber: resolvedOrderNumber,
       trackingToken: trackingToken || ''
     };
     try {
@@ -194,6 +195,10 @@ export default function CustomerStationeryPage() {
       if (trackingToken && orderId) {
         sessionStorage.setItem(`printnest_track_${orderId}`, trackingToken);
         localStorage.setItem(`printnest_track_${orderId}`, trackingToken);
+      }
+      if (trackingToken && resolvedOrderNumber && resolvedOrderNumber !== orderId) {
+        sessionStorage.setItem(`printnest_track_${resolvedOrderNumber}`, trackingToken);
+        localStorage.setItem(`printnest_track_${resolvedOrderNumber}`, trackingToken);
       }
     } catch (_) {}
     setCart({});
@@ -438,21 +443,28 @@ export default function CustomerStationeryPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              <Link
+                to={`/shop/${currentSlug}/track/${encodeURIComponent(orderSuccess.order_number || orderSuccess.id)}`}
+                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
+              >
+                <PackageCheck className="w-4 h-4" />
+                <span>Track Order</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => setOrderSuccess(null)}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
+                className="w-full py-3 bg-slate-900 hover:bg-black text-white font-extrabold text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>Buy More Products</span>
+                <span>Buy More</span>
               </button>
               <Link
                 to={`/shop/${currentSlug}`}
                 className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition"
               >
                 <Printer className="w-4 h-4" />
-                <span>Back to Shop Home</span>
+                <span>Shop Home</span>
               </Link>
             </div>
           </div>

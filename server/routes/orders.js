@@ -1368,15 +1368,39 @@ function trackingTokenMatches(supplied, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function withOrderAgentSummary(order) {
+  return order
+    ? {
+        ...order,
+        print_agent: order.print_agent || order.summary?.print_agent || null
+      }
+    : null;
+}
+
 async function findOrderForTracking(identifier) {
-  const value = String(identifier || '').trim();
-  if (typeof orderRepository.getByTrackingIdentifier === 'function') {
-    const found = await orderRepository.getByTrackingIdentifier(value);
-    if (found) return { ...found, print_agent: found.print_agent || found.summary?.print_agent || null };
+  const value = String(identifier || '').trim().replace(/^#/, '');
+  if (!value) {
+    return null;
   }
   const byId = await orderRepository.getById(value);
-  if (byId) return { ...byId, print_agent: byId.print_agent || byId.summary?.print_agent || null };
-  return store.getOrderById(value) || (store.orders || []).find((item) => item.order_number === value) || null;
+  if (byId) {
+    return withOrderAgentSummary(byId);
+  }
+  if (typeof orderRepository.getByTrackingIdentifier === 'function') {
+    const found = await orderRepository.getByTrackingIdentifier(value);
+    if (found) {
+      return withOrderAgentSummary(found);
+    }
+  }
+  const lower = value.toLowerCase();
+  const memMatch = store.getOrderById(value)
+    || (store.orders || []).find((item) => {
+      const itemId = String(item?.id || '').toLowerCase();
+      const itemNumber = String(item?.order_number || '').toLowerCase();
+      return itemId === lower || itemNumber === lower;
+    })
+    || null;
+  return memMatch;
 }
 
 // Public tracking deliberately returns an allow-listed status summary only.

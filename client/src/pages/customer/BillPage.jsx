@@ -178,7 +178,7 @@ export default function BillPage() {
     return list;
   }, [shopProducts, selectedCategory, showAllProducts, productSearch]);
 
-  const initialShowcaseLimit = 9;
+  const initialShowcaseLimit = 4;
   const displayedProducts = useMemo(() => {
     return visibleProducts.slice(0, initialShowcaseLimit);
   }, [visibleProducts]);
@@ -261,7 +261,7 @@ export default function BillPage() {
     return () => clearTimeout(timer);
   }, [printingSubtotal, productSubtotal]);
 
-  if (files.length === 0) {
+  if (files.length === 0 && selectedProductItems.length === 0) {
     return (
       <div className="pn-canvas min-h-screen pb-24 md:pb-8 flex flex-col">
         <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
@@ -335,6 +335,7 @@ export default function BillPage() {
       }
 
       const finalOrderId = data.orderId || jobId;
+      const finalOrderNumber = data.orderNumber || data.data?.order_number || finalOrderId;
       const trackingToken = data.trackingToken || data.data?.tracking_token || '';
       const orderSummary = {
         cashPending: true,
@@ -346,7 +347,7 @@ export default function BillPage() {
         total: Number(data.amount ?? grandTotal),
         totalPages: Number(data.totalPages ?? selectedPages),
         jobId: finalOrderId,
-        orderNumber: data.orderNumber || finalOrderId,
+        orderNumber: finalOrderNumber,
         trackingToken
       };
       try {
@@ -355,6 +356,10 @@ export default function BillPage() {
         if (trackingToken && finalOrderId) {
           sessionStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
           localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+        }
+        if (trackingToken && finalOrderNumber && finalOrderNumber !== finalOrderId) {
+          sessionStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
+          localStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
         }
       } catch (_) {}
 
@@ -451,6 +456,7 @@ export default function BillPage() {
               throw new Error(verifyData.message || 'Payment verification failed.');
             }
             const finalOrderId = verifyData.orderId || createData.orderId;
+            const finalOrderNumber = verifyData.orderNumber || createData.orderNumber || finalOrderId;
             const trackingToken = verifyData.trackingToken || createData.trackingToken || '';
             const orderSummary = {
               cashPending: false,
@@ -462,7 +468,7 @@ export default function BillPage() {
               total: Number(createData.amountInr ?? grandTotal),
               totalPages: Number(selectedPages),
               jobId: finalOrderId,
-              orderNumber: verifyData.orderNumber || createData.orderNumber || finalOrderId,
+              orderNumber: finalOrderNumber,
               trackingToken
             };
             try {
@@ -471,6 +477,10 @@ export default function BillPage() {
               if (trackingToken && finalOrderId) {
                 sessionStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
                 localStorage.setItem(`printnest_track_${finalOrderId}`, trackingToken);
+              }
+              if (trackingToken && finalOrderNumber && finalOrderNumber !== finalOrderId) {
+                sessionStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
+                localStorage.setItem(`printnest_track_${finalOrderNumber}`, trackingToken);
               }
             } catch (_) {}
             const isProductOnlyOrder = orderFiles.length === 0 && selectedProductItems.length > 0;
@@ -508,7 +518,7 @@ export default function BillPage() {
   };
 
   return (
-    <div className="customer-page pn-canvas pb-24 md:pb-12 min-h-screen overflow-x-hidden">
+    <div className="customer-page pn-canvas pb-28 md:pb-12 min-h-screen overflow-x-clip">
       <CustomerNavbar shop={shop} onOpenAuth={() => setAuthModalOpen(true)} />
       <CustomerAuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
@@ -528,7 +538,7 @@ export default function BillPage() {
         </div>
 
         {/* Checkout Sheet (PrintOnlineQR-inspired layout in PrintNest clean styling) */}
-        <article className="pn-sheet pn-enter rounded-3xl p-4 sm:p-6 space-y-4 overflow-hidden">
+        <article className="pn-sheet pn-enter rounded-3xl p-4 sm:p-6 space-y-4 overflow-x-clip">
           {/* Header */}
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -545,6 +555,7 @@ export default function BillPage() {
           </div>
 
           {/* 1. Your Documents Card */}
+          {orderFiles.length > 0 && (
           <section className="space-y-2">
             <h2 className="text-xs font-extrabold text-slate-700">Your documents</h2>
             <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
@@ -595,8 +606,9 @@ export default function BillPage() {
               </div>
             </div>
           </section>
+          )}
 
-          {/* 2. Add More Products (Compact 3-Column x 3-Row Grid + Same-Page View All & Gallery) */}
+          {/* 2. Add More Products (Main 4 Products + Highlighted Expand Products Button) */}
           {shopProducts.length > 0 && (
             <section className="space-y-3 pt-1">
               <div className="flex items-center justify-between gap-2">
@@ -609,7 +621,9 @@ export default function BillPage() {
                       Add more products
                     </h2>
                     <p className="text-[11px] text-slate-500">
-                      {showAllProducts ? `All shop items (${visibleProducts.length})` : 'Commonly bought together'}
+                      {visibleProducts.length > initialShowcaseLimit
+                        ? `Showing top 4 of ${visibleProducts.length} items`
+                        : `${visibleProducts.length} shop item${visibleProducts.length === 1 ? '' : 's'}`}
                     </p>
                   </div>
                 </div>
@@ -621,9 +635,9 @@ export default function BillPage() {
                     setSelectedCategory('All');
                     setProductSearch('');
                   }}
-                  className="text-xs font-extrabold text-blue-600 hover:text-blue-700 hover:underline shrink-0"
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] sm:text-xs font-extrabold shadow-xs transition shrink-0"
                 >
-                  View all →
+                  Expand Products ({visibleProducts.length})
                 </button>
               </div>
 
@@ -675,7 +689,8 @@ export default function BillPage() {
                   No products match your current filter.
                 </div>
               ) : (
-                <div data-testid="bill-products-grid" className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3">
+                <>
+                  <div data-testid="bill-products-grid" className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
                   {displayedProducts.map((prod) => {
                     const qty = productCart[prod.id] || 0;
                     const galleryCount = Array.isArray(prod.images) ? prod.images.length : (prod.image ? 1 : 0);
@@ -761,6 +776,22 @@ export default function BillPage() {
                     );
                   })}
                 </div>
+                {visibleProducts.length > initialShowcaseLimit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllProducts(true);
+                      setSelectedCategory('All');
+                      setProductSearch('');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-2xl border-2 border-blue-400 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-black flex items-center justify-center gap-2 shadow-xs transition"
+                  >
+                    <ShoppingBag className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>View All {visibleProducts.length} Products · Expand Catalogue</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+              </>
               )}
 
               {selectedProductItems.length > 0 && (
@@ -958,11 +989,11 @@ export default function BillPage() {
               </div>
             )}
 
-            <div className="flex items-center gap-2.5">
+            <div className="sticky bottom-[76px] md:bottom-3 z-30 -mx-2 sm:mx-0 p-2.5 sm:p-3 rounded-2xl bg-white/95 backdrop-blur-md border border-blue-200/80 shadow-lg shadow-slate-900/10 flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => navigate(-1)}
-                className="px-4 py-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5 shrink-0"
+                className="px-3.5 sm:px-4 py-3 sm:py-3.5 rounded-xl sm:rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5 shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
@@ -974,7 +1005,7 @@ export default function BillPage() {
                   setPaymentError('');
                   setShowPaymentMethodModal(true);
                 }}
-                className="flex-1 min-h-[48px] px-5 py-3.5 rounded-2xl text-sm font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] shadow-md shadow-blue-600/20 transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                className="flex-1 min-h-[46px] sm:min-h-[48px] px-4 sm:px-5 py-3 sm:py-3.5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-extrabold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] shadow-md shadow-blue-600/20 transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {submittingOnline || submittingCash ? (
                   <>
@@ -983,7 +1014,7 @@ export default function BillPage() {
                   </>
                 ) : (
                   <>
-                    <span>Continue to payment · {formatCurrency(grandTotal)}</span>
+                    <span>Confirm &amp; Pay · {formatCurrency(grandTotal)}</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}

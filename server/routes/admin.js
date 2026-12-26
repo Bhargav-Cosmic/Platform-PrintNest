@@ -88,7 +88,12 @@ export function summarizeShopOrders(orders, now = new Date()) {
     String(order.payment?.method || '').toLowerCase() === 'cash' &&
     toIsoString(order.payment?.collected_at || order.created_at).startsWith(today)
   ));
-  const counterDue = orders.filter(order => order.payment?.status === 'pay_at_counter');
+  const isPendingCounterOrder = order => (
+    order.payment?.status === 'pay_at_counter' &&
+    order.status !== 'cancelled' &&
+    order.status !== 'expired'
+  );
+  const counterDue = orders.filter(isPendingCounterOrder);
   const countPages = order => (order.files || []).reduce(
     (sum, file) => sum + (Number(file.page_count || file.pages) || 0) * (Number(order.print_config?.copies) || 1),
     0
@@ -106,9 +111,9 @@ export function summarizeShopOrders(orders, now = new Date()) {
     today_counter_cash_collected: todayCounterCashCollected,
     today_counter_cash_collected_count: cashCollectedToday.length,
     today_counter_due: Math.round(todayOrders
-      .filter(order => order.payment?.status === 'pay_at_counter')
+      .filter(isPendingCounterOrder)
       .reduce((sum, order) => sum + (order.pricing_breakdown?.total_amount || 0), 0)),
-    today_counter_due_count: todayOrders.filter(order => order.payment?.status === 'pay_at_counter').length,
+    today_counter_due_count: todayOrders.filter(isPendingCounterOrder).length,
     today_orders_count: todayOrders.length,
     active_queue_count: activeQueue.length,
     total_lifetime_orders: orders.length,
@@ -466,10 +471,17 @@ router.patch('/orders/:id/status', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid status' });
   }
 
-  const current = store.getOrderById(id);
+  const shopId = resolveShopId(req);
+  const current = store.getOrderById(id) || (await orderRepository.getById(id).catch(() => null));
+  if (!current || current.shop_id !== shopId) {
+    return res.status(404).json({ success: false, message: 'Order not found' });
+  }
+  if (status === 'cancelled' && current.status === 'completed') {
+    return res.status(409).json({ success: false, message: 'Completed orders cannot be cancelled.' });
+  }
   if (status === 'queued') {
-    const shop = current && store.getShopById(current.shop_id);
-    if (!current || !isPaymentConfirmedForPrinting(current)) {
+    const shop = store.getShopById(current.shop_id);
+    if (!isPaymentConfirmedForPrinting(current)) {
       return res.status(409).json({ success: false, message: 'Payment must be collected and confirmed before printing.' });
     }
     if (current.file_expired || !current.files?.length) {
@@ -479,10 +491,42 @@ router.patch('/orders/:id/status', async (req, res) => {
       return res.status(409).json({ success: false, message: 'The print agent is offline. Reconnect it before retrying.' });
     }
   }
-  const updated = store.updateOrder(id, { status });
+
+  let updated = store.updateOrder(id, { status });
+  const persisted = await orderRepository.update(id, { status }).catch(() => null);
+  updated = updated || persisted;
   if (!updated) {
     return res.status(404).json({ success: false, message: 'Order not found' });
   }
+
+  if (status === 'cancelled' && current.status !== 'cancelled') {
+    const orderProducts = Array.isArray(current.products) && current.products.length > 0
+      ? current.products
+      : (Array.isArray(current.pricing_breakdown?.products) ? current.pricing_breakdown.products : []);
+    if (orderProducts.length > 0) {
+      const targetShop = store.getShopById(updated.shop_id);
+      const catalog = Array.isArray(targetShop?.products) ? targetShop.products : null;
+      if (catalog) {
+        let changedStock = false;
+        for (const item of orderProducts) {
+          const prod = catalog.find((p) => p.id === item.id);
+          const qty = Number(item.quantity) || 0;
+          if (prod && qty > 0 && Number.isFinite(Number(prod.stock))) {
+            prod.stock = Number(prod.stock) + qty;
+            if (prod.stock > 0) {
+              prod.available = true;
+            }
+            changedStock = true;
+          }
+        }
+        if (changedStock) {
+          store.persistShops();
+          void store.syncProductsToDb(updated.shop_id, catalog);
+        }
+      }
+    }
+  }
+
   const quotaOutcome = ['ready', 'completed'].includes(status)
     ? 'printed'
     : (status === 'cancelled' && !['ready', 'completed'].includes(current?.status) ? 'cancelled' : null);
@@ -543,20 +587,6 @@ router.patch('/orders/:id/status', async (req, res) => {
     }
   } catch (_) {}
 
-  // Notify customer tracking page and shop live
-  // Create customer notification on payment collection
-  try {
-    const shop = store.getShopById(updated.shop_id);
-    store.createNotification({
-      customer_id: updated.customer_id,
-      customer_phone: updated.customer_phone,
-      order_id: updated.id,
-      title: 'Payment Confirmed',
-      message: `Payment of ₹${updated.pricing_breakdown?.total_amount || 0} has been confirmed at ${shop?.name || 'the shop'}.`,
-      type: 'payment'
-    });
-  } catch (_) {}
-
   const io = req.app.get('io');
   if (io) {
     io.to(`order_${id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
@@ -566,10 +596,13 @@ router.patch('/orders/:id/status', async (req, res) => {
   return res.json({ success: true, data: publicOrder(updated) });
 });
 
-router.patch('/orders/:id/payment', (req, res) => {
-  const order = store.getOrderById(req.params.id);
+router.patch('/orders/:id/payment', async (req, res) => {
+  const order = store.getOrderById(req.params.id) || (await orderRepository.getById(req.params.id).catch(() => null));
   if (!order || order.shop_id !== resolveShopId(req)) {
     return res.status(404).json({ success: false, message: 'Order not found.' });
+  }
+  if (order.status === 'cancelled') {
+    return res.status(409).json({ success: false, message: 'Cancelled orders cannot accept payment.' });
   }
 
   let result;
@@ -595,12 +628,19 @@ router.patch('/orders/:id/payment', (req, res) => {
   const nextStatus = (['received', 'pending'].includes(order.status) || (order.status === 'failed' && hasFiles))
     ? 'queued'
     : order.status;
-  const updated = result.alreadyCollected && nextStatus === order.status
+  let updated = result.alreadyCollected && nextStatus === order.status
     ? result.order
     : store.updateOrder(order.id, {
         status: nextStatus,
         payment: result.order.payment
       });
+  if (!result.alreadyCollected || nextStatus !== order.status) {
+    const persisted = await orderRepository.update(order.id, {
+      status: nextStatus,
+      payment: result.order.payment
+    }).catch(() => null);
+    updated = updated || persisted;
+  }
   if (!updated) return res.status(404).json({ success: false, message: 'Order not found.' });
 
   // Create customer notification on payment collection

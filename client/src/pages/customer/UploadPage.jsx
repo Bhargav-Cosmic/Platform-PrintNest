@@ -711,18 +711,18 @@ export default function UploadPage() {
           </section>
         ) : (
           /* Dedicated WhatsApp Upload Redirect Tab */
-          <section className="pn-sheet pn-enter rounded-3xl p-5 sm:p-8 space-y-6 text-center">
-            <div className="flex flex-col items-center space-y-3">
-              <div className="w-20 h-20 rounded-3xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shadow-sm">
-                <WhatsAppLogo className="w-12 h-12" />
+          <section className="pn-sheet pn-enter rounded-3xl p-4 sm:p-8 space-y-4 sm:space-y-6 text-center">
+            <div className="flex flex-col items-center space-y-2.5 sm:space-y-3">
+              <div className="w-14 h-14 sm:w-20 sm:h-20 rounded-2xl sm:rounded-3xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shadow-sm">
+                <WhatsAppLogo className="w-8 h-8 sm:w-12 sm:h-12" />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                   Official WhatsApp Print Desk
                 </span>
-                <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">
                   Send files via WhatsApp
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
@@ -733,9 +733,9 @@ export default function UploadPage() {
             </div>
 
             {whatsappUrl && waDisplayNumber && (
-              <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200">
+              <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200">
                 <Phone className="w-4 h-4 text-emerald-600" />
-                <span className="text-sm font-black font-mono text-slate-900">{waDisplayNumber}</span>
+                <span className="text-xs sm:text-sm font-black font-mono text-slate-900">{waDisplayNumber}</span>
                 <button
                   type="button"
                   onClick={handleCopyPhone}
@@ -753,7 +753,7 @@ export default function UploadPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 text-left">
               {[
                 {
                   step: '1',
@@ -773,8 +773,8 @@ export default function UploadPage() {
                   desc: `Tap the link sent by our bot to return to ${activeShop?.name || 'this shop'}, pick settings & pay.`
                 }
               ].map((item) => (
-                <div key={item.step} className="p-3.5 rounded-2xl bg-emerald-50/45 border border-emerald-200/70">
-                  <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center justify-center mb-2">
+                <div key={item.step} className="p-3 sm:p-3.5 rounded-2xl bg-emerald-50/45 border border-emerald-200/70">
+                  <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white text-xs font-black flex items-center justify-center mb-1.5 sm:mb-2">
                     {item.step}
                   </span>
                   <h2 className="text-xs font-extrabold text-slate-900">{item.title}</h2>
@@ -788,12 +788,12 @@ export default function UploadPage() {
                 WhatsApp upload is not enabled on this shop&apos;s current plan. Please use the Upload Document tab to send files directly.
               </div>
             ) : whatsappUrl ? (
-              <div className="space-y-3 pt-1">
+              <div className="sticky bottom-[76px] md:bottom-3 z-30 -mx-1 sm:mx-0 p-2.5 sm:p-3 rounded-2xl bg-white/95 backdrop-blur-md border border-emerald-200/90 shadow-lg shadow-emerald-950/10 space-y-1.5">
                 <a
                   href={whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-4 px-6 rounded-2xl font-extrabold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.985] shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2.5 transition-all"
+                  className="w-full py-3.5 sm:py-4 px-5 sm:px-6 rounded-xl sm:rounded-2xl font-extrabold text-sm text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.985] shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2.5 transition-all"
                 >
                   <WhatsAppLogo className="w-5 h-5" />
                   <span>Open WhatsApp &amp; Send Documents</span>

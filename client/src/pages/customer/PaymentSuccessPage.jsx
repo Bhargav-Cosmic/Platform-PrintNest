@@ -38,11 +38,15 @@ export default function PaymentSuccessPage() {
   const isCash = Boolean(orderData?.cashPending);
   const total = orderData?.total || 0;
   const totalPages = orderData?.totalPages || 0;
-  const jobId = orderData?.jobId || 'ORD-' + Math.floor(1000 + Math.random() * 9000);
+  const jobId = orderData?.jobId || '';
+  const displayOrderNumber = orderData?.orderNumber || jobId || 'PENDING';
+  const trackOrderRef = orderData?.orderNumber || jobId;
   const trackingToken = orderData?.trackingToken || (() => {
     try {
       return sessionStorage.getItem(`printnest_track_${jobId}`)
         || localStorage.getItem(`printnest_track_${jobId}`)
+        || sessionStorage.getItem(`printnest_track_${displayOrderNumber}`)
+        || localStorage.getItem(`printnest_track_${displayOrderNumber}`)
         || '';
     } catch { return ''; }
   })();
@@ -60,19 +64,25 @@ export default function PaymentSuccessPage() {
         localStorage.setItem(`printnest_track_${jobId}`, trackingToken);
       } catch (_) {}
     }
-    if (!isProductOnly && orderData?.jobId) {
+    if (trackingToken && displayOrderNumber && displayOrderNumber !== jobId) {
+      try {
+        sessionStorage.setItem(`printnest_track_${displayOrderNumber}`, trackingToken);
+        localStorage.setItem(`printnest_track_${displayOrderNumber}`, trackingToken);
+      } catch (_) {}
+    }
+    if (!isProductOnly && trackOrderRef) {
       const timer = setTimeout(() => {
-        navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+        navigate(`/shop/${shopSlug || 'smart-printing'}/track/${encodeURIComponent(trackOrderRef)}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
           replace: true,
           state: { trackingToken }
         });
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [trackingToken, jobId, shopSlug, navigate, isProductOnly, orderData?.jobId]);
+  }, [trackingToken, jobId, displayOrderNumber, trackOrderRef, shopSlug, navigate, isProductOnly]);
 
   const handleCopyOrder = () => {
-    navigator.clipboard?.writeText(jobId);
+    navigator.clipboard?.writeText(displayOrderNumber);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
   };
@@ -137,7 +147,7 @@ export default function PaymentSuccessPage() {
                 </button>
               </div>
               <strong className="block mt-1 text-sm sm:text-base font-black font-mono text-slate-900 break-all">
-                #{jobId}
+                #{displayOrderNumber}
               </strong>
             </div>
 
@@ -203,18 +213,22 @@ export default function PaymentSuccessPage() {
           <div className="space-y-2.5">
             {isProductOnly ? (
               <>
-                {orderData?.jobId && (
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
-                      state: { trackingToken }
-                    })}
-                    className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
-                  >
-                    <span>Track Pickup Order</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (trackOrderRef) {
+                      navigate(`/shop/${shopSlug || 'smart-printing'}/track/${encodeURIComponent(trackOrderRef)}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                        state: { trackingToken }
+                      });
+                    } else {
+                      navigate(`/shop/${shopSlug || 'smart-printing'}/orders`);
+                    }
+                  }}
+                  className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+                >
+                  <span>Track Pickup Order</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/products`)}
@@ -227,7 +241,7 @@ export default function PaymentSuccessPage() {
             ) : (
               <button
                 type="button"
-                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${jobId}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
+                onClick={() => navigate(`/shop/${shopSlug || 'smart-printing'}/track/${encodeURIComponent(trackOrderRef)}${trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : ''}`, {
                   state: { trackingToken }
                 })}
                 className="w-full py-3.5 px-6 rounded-2xl font-extrabold text-sm text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.985] shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition"
