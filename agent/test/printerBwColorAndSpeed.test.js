@@ -91,15 +91,18 @@ test('General Printer role supports both B&W and Color while High-Speed Xerox ha
 test('Native --apply-driver-config switches B&W/Color explicitly without warnings and --restore-driver-config succeeds', { skip: skipWindowsNative }, () => {
   const bwRes = JSON.parse(execFileSync(nativeExe, ['--apply-driver-config', '--printer', 'Microsoft Print to PDF', '--color', 'bw'], { encoding: 'utf8' }));
   assert.equal(bwRes.ok, true);
+  assert.equal(bwRes.color_applied, true);
   assert.deepEqual(bwRes.warnings, []);
 
   const colorRes = JSON.parse(execFileSync(nativeExe, ['--apply-driver-config', '--printer', 'Microsoft Print to PDF', '--color', 'color'], { encoding: 'utf8' }));
   assert.equal(colorRes.ok, true);
+  assert.equal(colorRes.color_applied, true);
   assert.deepEqual(colorRes.warnings, []);
 
-  if (bwRes.origXmlB64) {
-    const restoreRes = JSON.parse(execFileSync(nativeExe, ['--restore-driver-config', '--printer', 'Microsoft Print to PDF', '--orig-xml-b64', bwRes.origXmlB64], { encoding: 'utf8' }));
-    assert.equal(restoreRes.ok, true);
-    assert.equal(restoreRes.restored, true);
-  }
+  const restoreArgs = ['--restore-driver-config', '--printer', 'Microsoft Print to PDF'];
+  if (bwRes.origXmlB64) restoreArgs.push('--orig-xml-b64', bwRes.origXmlB64);
+  if (bwRes.orig_dm_color > 0) restoreArgs.push('--orig-dm-color', String(bwRes.orig_dm_color));
+  const restoreRes = JSON.parse(execFileSync(nativeExe, restoreArgs, { encoding: 'utf8' }));
+  assert.equal(restoreRes.ok, true);
+  assert.equal(restoreRes.restored, true);
 });

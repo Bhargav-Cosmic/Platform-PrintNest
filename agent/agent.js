@@ -1472,7 +1472,7 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
           nativePrinterPath,
           engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
           uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
-          spoolerTimeoutMs: config.spoolerTimeoutMs || 1200,
+          spoolerTimeoutMs: config.spoolerTimeoutMs || 800,
           timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
           onProgress: progress => socket?.emit('agent:job_update', {
             job_id: job.job_id,

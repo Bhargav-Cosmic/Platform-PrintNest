@@ -844,7 +844,29 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         if (Array.isArray(parsed?.warnings)) {
           for (const w of parsed.warnings) mapping.warnings.push(w);
         }
-        return { ...parsed, usedNative: true };
+        let colorApplied = parsed?.color_applied === true;
+        let origColorPs = null;
+        // If Windows driver refused PrintTicket/DEVMODE color switching in C#, enforce Set-PrintConfiguration -Color directly.
+        if (!parsed?.blockedOffline && !colorApplied) {
+          try {
+            const colorScript = [
+              "$ErrorActionPreference = 'Stop'",
+              `$p = '${printerName.replace(/'/g, "''")}'`,
+              '$orig = Get-PrintConfiguration -PrinterName $p',
+              '$origColor = [bool]$orig.Color',
+              `if ($origColor -ne ${targetColor}) { Set-PrintConfiguration -PrinterName $p -Color ${targetColor} | Out-Null }`,
+              `$afterColor = [bool](Get-PrintConfiguration -PrinterName $p).Color`,
+              `@{ origColor = $origColor; changedColor = ($origColor -ne ${targetColor}); colorApplied = ($afterColor -eq ${targetColor}) } | ConvertTo-Json -Compress`
+            ].join('; ');
+            const psRes = await runPsConfig(colorScript);
+            const psParsed = psRes.stdout ? JSON.parse(psRes.stdout) : null;
+            if (psParsed?.colorApplied) colorApplied = true;
+            if (psParsed?.changedColor) origColorPs = psParsed.origColor;
+          } catch (_) {
+            // Fall through gracefully; --pdf-to-gray fallback below handles unswitchable color drivers
+          }
+        }
+        return { ...parsed, usedNative: true, colorApplied, origColorPs };
       } catch (_) {
         // Fall through to PowerShell fallback below
       }
@@ -886,12 +908,20 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   const restoreDriverConfig = async (saved) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
     if (saved.usedNative) {
-      if (!saved.changed || !saved.origXmlB64 || !helperExe) return;
-      await runPrinterHelperJson(
-        helperExe,
-        ['--restore-driver-config', '--printer', printerName, '--orig-xml-b64', saved.origXmlB64],
-        4000
-      ).catch(() => {});
+      if ((saved.changed || saved.dm_color_changed) && helperExe) {
+        const restoreArgs = ['--restore-driver-config', '--printer', printerName];
+        if (saved.changed && saved.origXmlB64) {
+          restoreArgs.push('--orig-xml-b64', saved.origXmlB64);
+        }
+        if (saved.dm_color_changed && saved.orig_dm_color > 0) {
+          restoreArgs.push('--orig-dm-color', String(saved.orig_dm_color));
+        }
+        await runPrinterHelperJson(helperExe, restoreArgs, 4000).catch(() => {});
+      }
+      if (typeof saved.origColorPs === 'boolean') {
+        const escaped = printerName.replace(/'/g, "''");
+        await runPsConfig(`$ErrorActionPreference = 'SilentlyContinue'; try { Set-PrintConfiguration -PrinterName '${escaped}' -Color ${saved.origColorPs ? '$true' : '$false'} | Out-Null } catch {}`).catch(() => {});
+      }
       return;
     }
     const escaped = printerName.replace(/'/g, "''");
@@ -920,12 +950,16 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let timer = null;
     let savedDriverConfig = null;
     let sumatraRotatedPath = null;
+    let grayFallbackPath = null;
     const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (sumatraRotatedPath && fs.existsSync(sumatraRotatedPath)) {
         try { fs.unlinkSync(sumatraRotatedPath); } catch (_) {}
+      }
+      if (grayFallbackPath && fs.existsSync(grayFallbackPath)) {
+        try { fs.unlinkSync(grayFallbackPath); } catch (_) {}
       }
       if (savedDriverConfig && !savedDriverConfig.blockedOffline) {
         await restoreDriverConfig(savedDriverConfig).catch(() => {});
@@ -958,35 +992,56 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         return;
       }
 
-      const targetBinary = nativePrinterExe || resolvedExecutable;
-      let spawnArgs = args;
+    const isBwRequested = mapping.summary.color !== 'color';
+    try {
       if (
+        isBwRequested &&
         !nativePrinterExe &&
         spawnProcess === spawn &&
         process.platform === 'win32' &&
-        !printerCapabilities?.is_virtual &&
-        !options.outputFile &&
-        mapping.summary.orientation === 'landscape'
+        savedDriverConfig?.colorApplied !== true &&
+        options.bwGrayFallbackPath &&
+        helperExe
       ) {
-        try {
-          const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
-          const rotated = await rotateLandscapePdfToPortraitSheet(filePath, rotCandidate);
-          if (rotated) {
-            sumatraRotatedPath = rotCandidate;
-            spawnArgs = args.map((arg, idx) => {
-              if (idx === args.length - 1 && arg === filePath) return rotCandidate;
-              if (idx > 0 && args[idx - 1] === '-print-settings') {
-                const tokens = arg.split(',').filter(Boolean).map(tok => (tok === 'landscape' ? 'portrait' : tok));
-                if (!tokens.includes('disable-auto-rotation')) tokens.push('disable-auto-rotation');
-                return tokens.join(',');
-              }
-              return arg;
-            });
-          }
-        } catch (_) {
-          // Fall back to original filePath + driver landscape if rotation fails
+        const grayRes = await convertPdfToGrayscaleNative(filePath, options.bwGrayFallbackPath, helperExe);
+        if (grayRes.converted) {
+          grayFallbackPath = grayRes.path;
         }
       }
+    } catch (_) {}
+
+    const targetBinary = nativePrinterExe || resolvedExecutable;
+    let spawnArgs = grayFallbackPath
+      ? args.map((arg, idx) => (idx === args.length - 1 && arg === filePath ? grayFallbackPath : arg))
+      : args;
+    const activeInputPath = grayFallbackPath || filePath;
+    if (
+      !nativePrinterExe &&
+      spawnProcess === spawn &&
+      process.platform === 'win32' &&
+      !printerCapabilities?.is_virtual &&
+      !options.outputFile &&
+      mapping.summary.orientation === 'landscape'
+    ) {
+      try {
+        const rotCandidate = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}_${randomUUID()}_rot.pdf`);
+        const rotated = await rotateLandscapePdfToPortraitSheet(activeInputPath, rotCandidate);
+        if (rotated) {
+          sumatraRotatedPath = rotCandidate;
+          spawnArgs = spawnArgs.map((arg, idx) => {
+            if (idx === spawnArgs.length - 1 && arg === activeInputPath) return rotCandidate;
+            if (idx > 0 && spawnArgs[idx - 1] === '-print-settings') {
+              const tokens = arg.split(',').filter(Boolean).map(tok => (tok === 'landscape' ? 'portrait' : tok));
+              if (!tokens.includes('disable-auto-rotation')) tokens.push('disable-auto-rotation');
+              return tokens.join(',');
+            }
+            return arg;
+          });
+        }
+      } catch (_) {
+        // Fall back to original filePath + driver landscape if rotation fails
+      }
+    }
       try { child = spawnProcess(targetBinary, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
       catch (error) {
         void finish(reject, new PrintExecutionError(`Could not start ${nativePrinterExe ? 'PrintNestPrinter' : 'SumatraPDF'}: ${error.message}`, { code: error.code || 'SPAWN_FAILED', submitted: false, cause: error }));
@@ -1034,8 +1089,8 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
             } else if (process.platform !== 'win32' || spawnProcess !== spawn) {
               spool = { status: 'submitted', spoolerCompletion: 'not_observable', error: null, jobId: null };
             } else {
-              spool = await observeExactSpoolerJob(options.nativePrinterPath || helperExe, printerName, path.basename(sumatraRotatedPath || filePath), {
-                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 1200,
+              spool = await observeExactSpoolerJob(options.nativePrinterPath || helperExe, printerName, path.basename(sumatraRotatedPath || grayFallbackPath || filePath), {
+                timeoutMs: Number(options.spoolerTimeoutMs) > 0 ? Number(options.spoolerTimeoutMs) : 800,
                 onProgress: options.onProgress
               });
             }
@@ -1102,7 +1157,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     if (isBw && !options.mockSpooler && (!options.spawnProcess || options.forceNativeGrayscale)) {
       try {
         let grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
-        if (!grayRes.converted) {
+        if (!grayRes.converted && options.forceNativeGrayscale) {
           const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
           if (nativeHelper) {
             grayRes = await convertPdfToGrayscaleNative(prepared.path, grayPath, nativeHelper);
@@ -1119,7 +1174,8 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     const execOpts = {
       ...options,
       layoutApplied: prepared.layoutApplied,
-      pageRangeApplied: prepared.pageRangeApplied
+      pageRangeApplied: prepared.pageRangeApplied,
+      ...(isBw && !grayGenerated ? { bwGrayFallbackPath: grayPath } : {})
     };
     try {
       return await executeSumatraPrint(finalPrintPath, printConfig, execOpts);
