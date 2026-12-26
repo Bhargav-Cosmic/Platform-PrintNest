@@ -183,7 +183,9 @@ async function convertPdfToGrayscale(inputPdfPath, outputPdfPath, timeoutMs = 45
 }
 
 export async function convertPdfToGrayscaleNative(inputPdfPath, outputPdfPath, helperPath, timeoutMs = 45000) {
-  if (!helperPath || !fs.existsSync(helperPath)) return { converted: false, path: inputPdfPath };
+  if (!helperPath || !fs.existsSync(helperPath)) {
+    return { converted: false, path: inputPdfPath, error: 'Native helper executable not found.' };
+  }
   try {
     const payload = await runPrinterHelperJson(
       helperPath,
@@ -193,10 +195,18 @@ export async function convertPdfToGrayscaleNative(inputPdfPath, outputPdfPath, h
     if (payload?.ok && fs.existsSync(outputPdfPath) && fs.statSync(outputPdfPath).size > 0) {
       return { converted: true, path: outputPdfPath };
     }
-  } catch (_) {
-    // Cleanly fall back to original PDF if WinRT PDF conversion is unavailable
+    return {
+      converted: false,
+      path: inputPdfPath,
+      error: payload?.error || 'Native --pdf-to-gray produced no output file.'
+    };
+  } catch (err) {
+    return {
+      converted: false,
+      path: inputPdfPath,
+      error: err?.message || String(err)
+    };
   }
-  return { converted: false, path: inputPdfPath };
 }
 
 export class PrintDownloadError extends Error {
@@ -1154,21 +1164,56 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
     let finalPrintPath = prepared.path;
     const isBw = ['bw', 'black_and_white', 'monochrome'].includes(String(printConfig.color_mode || 'bw').toLowerCase());
-    if (isBw && !options.mockSpooler && (!options.spawnProcess || options.forceNativeGrayscale)) {
+    if (isBw && (!options.mockSpooler || options.forceNativeGrayscale) && (!options.spawnProcess || options.forceNativeGrayscale)) {
+      let grayRes = { converted: false, path: prepared.path };
+      let gsFailureReason = null;
+      let nativeFailureReason = null;
+
       try {
-        let grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
-        if (!grayRes.converted) {
-          const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
-          if (nativeHelper) {
-            grayRes = await convertPdfToGrayscaleNative(prepared.path, grayPath, nativeHelper);
-          }
-        }
+        grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
         if (grayRes.converted) {
-          finalPrintPath = grayRes.path;
-          grayGenerated = true;
+          console.log(`[PrintEngine] B&W grayscale conversion succeeded via Ghostscript -> ${path.basename(grayRes.path)}`);
+        } else {
+          gsFailureReason = 'Ghostscript unavailable or returned converted:false';
         }
-      } catch (_) {
-        // Fall back cleanly to prepared PDF + monochrome driver/CLI flags
+      } catch (gsErr) {
+        gsFailureReason = gsErr?.message || String(gsErr);
+        grayRes = { converted: false, path: prepared.path };
+      }
+
+      if (!grayRes.converted) {
+        try {
+          const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
+          if (!nativeHelper) {
+            nativeFailureReason = 'PrintNestPrinter.exe helper executable not found';
+          } else {
+            grayRes = await convertPdfToGrayscaleNative(prepared.path, grayPath, nativeHelper);
+            if (grayRes.converted) {
+              console.log(`[PrintEngine] B&W grayscale conversion succeeded via PrintNestPrinter --pdf-to-gray -> ${path.basename(grayRes.path)}`);
+            } else {
+              nativeFailureReason = grayRes.error || 'PrintNestPrinter --pdf-to-gray returned converted:false';
+            }
+          }
+        } catch (nativeErr) {
+          nativeFailureReason = nativeErr?.message || String(nativeErr);
+          grayRes = { converted: false, path: prepared.path };
+        }
+      }
+
+      if (grayRes.converted) {
+        finalPrintPath = grayRes.path;
+        grayGenerated = true;
+      } else {
+        const failureReason = `Ghostscript: ${gsFailureReason || 'failed'}; Native: ${nativeFailureReason || 'failed'}`;
+        console.error(`[PrintEngine] B&W grayscale conversion failed (${failureReason}).`);
+        const isVirtualPrinter = options.printerCapabilities?.is_virtual === true;
+        const supportsColor = options.printerCapabilities?.supports_color !== false;
+        if (process.platform === 'win32' && !isVirtualPrinter && supportsColor) {
+          throw new PrintExecutionError(
+            `B&W grayscale conversion failed (${failureReason}). Refusing to send original colour PDF to a colour printer.`,
+            { code: 'GRAYSCALE_FAILED', submitted: false }
+          );
+        }
       }
     }
     const execOpts = {
@@ -1182,7 +1227,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     } catch (nativeErr) {
       // If PrintNestPrinter.exe failed before submitting to Windows spooler (e.g., WinRT/COM issue on older Windows),
       // fall back automatically to SumatraPDF.exe when no blocking offline/policy error occurred.
-      const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND', 'ENCRYPTED_PDF_NOT_SUPPORTED'].includes(nativeErr?.code)
+      const isDriverOrPolicyBlock = ['PRINTER_WORK_OFFLINE', 'SPOOLER_FAILED', 'SUMATRA_NOT_FOUND', 'ENCRYPTED_PDF_NOT_SUPPORTED', 'GRAYSCALE_FAILED'].includes(nativeErr?.code)
         || /does not support|not supported|not installed|offline|password-protected/i.test(nativeErr?.message || '');
       if (!execOpts.engine && !nativeErr?.submitted && !isDriverOrPolicyBlock && process.platform === 'win32' && !options.mockSpooler && !options.outputFile) {
         return await executeSumatraPrint(finalPrintPath, printConfig, { ...execOpts, engine: 'sumatra' });
