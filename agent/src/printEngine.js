@@ -825,12 +825,17 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     ? [...mapping.nativeArgs, '--file', filePath, ...(options.outputFile ? ['--output-file', options.outputFile] : [])]
     : [...mapping.cliArgs, filePath];
 
-  const runPsConfig = (script) => new Promise((resolvePs) => {
+  const runPsConfig = (script, psTimeoutMs = 10000) => new Promise((resolvePs) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true,
-      timeout: 5000
-    }, (error, stdout) => {
-      resolvePs({ ok: !error, stdout: String(stdout || '').trim() });
+      timeout: psTimeoutMs
+    }, (error, stdout, stderr) => {
+      resolvePs({
+        ok: !error,
+        stdout: String(stdout || '').trim(),
+        stderr: String(stderr || '').trim(),
+        error: error ? `${error.message}${error.killed ? ' (timed out)' : ''}` : null
+      });
     });
   });
 
@@ -880,12 +885,18 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
               `$afterColor = [bool](Get-PrintConfiguration -PrinterName $p).Color`,
               `@{ origColor = $origColor; changedColor = ($origColor -ne ${targetColor}); colorApplied = ($afterColor -eq ${targetColor}) } | ConvertTo-Json -Compress`
             ].join('; ');
-            const psRes = await runPsConfig(colorScript);
+            const psRes = await runPsConfig(colorScript, 10000);
             const psParsed = psRes.stdout ? JSON.parse(psRes.stdout) : null;
-            if (psParsed?.colorApplied) colorApplied = true;
+            if (psParsed?.colorApplied) {
+              colorApplied = true;
+              console.log(`[PrintEngine] Driver color forced to ${targetColorStr} on "${printerName}" (changed=${Boolean(psParsed.changedColor)}).`);
+            } else {
+              console.warn(`[PrintEngine] Driver color switch to ${targetColorStr} on "${printerName}" did not confirm (${psRes.error || psRes.stderr || 'unknown'}).`);
+            }
             if (psParsed?.changedColor) origColorPs = psParsed.origColor;
-          } catch (_) {
-            // Fall through gracefully; --pdf-to-gray fallback below handles unswitchable color drivers
+          } catch (psErr) {
+            console.warn(`[PrintEngine] Driver color PowerShell fallback failed on "${printerName}": ${psErr?.message || psErr}`);
+            // Fall through gracefully; --pdf-to-gray fallback handles unswitchable color drivers
           }
         }
         return { ...parsed, usedNative: true, colorApplied, origColorPs };

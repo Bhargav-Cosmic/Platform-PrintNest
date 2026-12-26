@@ -1367,7 +1367,7 @@ router.post('/agent/test-print', (req, res) => {
     print_config: {
       printer_name: targetPrinter,
       copies: 1,
-      color_mode: req.body?.color_mode || (targetPrinterObj.supports_color ? 'color' : 'bw'),
+      color_mode: String(req.body?.color_mode || 'bw').toLowerCase() === 'color' && targetPrinterObj.supports_color ? 'color' : 'bw',
       sides: 'single',
       paper_size: 'A4',
       orientation: 'portrait'

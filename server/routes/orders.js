@@ -781,7 +781,9 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     products: preparedProducts ? preparedProducts.orderItems : [],
     print_config: {
       print_type: (primarySettings.printType || primarySettings.print_type) === 'xerox' ? 'xerox' : 'printer',
-      color_mode: primarySettings.color || primarySettings.color_mode || 'bw',
+      color_mode: (primarySettings.printType || primarySettings.print_type) === 'xerox'
+        ? 'bw'
+        : (String(primarySettings.color || primarySettings.color_mode || 'bw').toLowerCase() === 'color' ? 'color' : 'bw'),
       sides: primarySettings.sides === 'double'
         ? (String(primarySettings.orientation || 'portrait').toLowerCase() === 'landscape' ? 'double_short' : 'double_long')
         : (primarySettings.sides || 'single'),
