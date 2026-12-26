@@ -220,23 +220,30 @@ export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://lo
     catch { return '/api/files/[TOKEN]'; }
   })();
 
-  const attemptOnce = () => new Promise((resolve, reject) => {
-    const client = fullUrl.startsWith('https') ? https : http;
+  const attemptOnce = (targetUrl = fullUrl, redirectsLeft = 4) => new Promise((resolve, reject) => {
+    const client = targetUrl.startsWith('https') ? https : http;
     let settled = false;
+    let stream = null;
 
-    const fail = (error, response, stream) => {
+    const fail = (error, response, activeStream) => {
       if (settled) return;
       settled = true;
       response?.destroy();
-      stream?.destroy();
+      activeStream?.destroy();
       if (fs.existsSync(destPath)) {
         try { fs.unlinkSync(destPath); } catch (_) {}
       }
       reject(error);
     };
 
-    const stream = fs.createWriteStream(destPath);
-    const request = client.get(fullUrl, (response) => {
+    const request = client.get(targetUrl, (response) => {
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location && redirectsLeft > 0) {
+        const nextUrl = new URL(response.headers.location, targetUrl).toString();
+        response.resume();
+        settled = true;
+        return attemptOnce(nextUrl, redirectsLeft - 1).then(resolve, reject);
+      }
+
       if (response.statusCode !== 200) {
         response.resume();
         const status = response.statusCode;
@@ -247,15 +254,18 @@ export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://lo
             code: status === 404 ? 'HTTP_404' : `HTTP_${status}`
           }),
           response,
-          stream
+          null
         );
       }
 
       const maxBytes = 100 * 1024 * 1024;
       const contentLength = Number(response.headers['content-length'] || 0);
       if (contentLength > maxBytes) {
-        return fail(new PrintDownloadError('Document exceeds maximum agent size limit (100 MB).', { code: 'SIZE_LIMIT' }), response, stream);
+        return fail(new PrintDownloadError('Document exceeds maximum agent size limit (100 MB).', { code: 'SIZE_LIMIT' }), response, null);
       }
+
+      stream = fs.createWriteStream(destPath);
+      stream.on('error', (err) => fail(err, response, stream));
 
       let receivedBytes = 0;
       response.on('data', chunk => {
@@ -274,7 +284,6 @@ export async function downloadDocument(fileUrl, destPath, serverUrl = 'http://lo
 
     request.setTimeout(timeoutMs, () => request.destroy(new PrintDownloadError('Document download timed out.', { code: 'TIMEOUT' })));
     request.on('error', (err) => fail(err, null, stream));
-    stream.on('error', (err) => fail(err, null, stream));
   });
 
   let lastErr;

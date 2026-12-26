@@ -8,6 +8,7 @@ import { PDFDocument } from 'pdf-lib';
 import { store, publicOrder } from '../data/store.js';
 import { createAgentJobPayload } from '../services/fileAccess.js';
 import { localFileStorage } from '../services/storage/localFileStorage.js';
+import { fileStorage, activeStorageMode } from '../services/storage/index.js';
 import { calculateOrderQuote } from './orders.js';
 import { persistOrder } from '../services/orderPersistence.js';
 import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
@@ -176,7 +177,7 @@ async function handleOrderSubmission(req, res, paymentStatus) {
   // Promote files to processing bucket
   let orderFiles;
   try {
-    orderFiles = files.map((file, idx) => {
+    orderFiles = await Promise.all(files.map(async (file, idx) => {
       const storedName = path.basename(file.storedName || '');
       let storageKey;
       try {
@@ -186,6 +187,21 @@ async function handleOrderSubmission(req, res, paymentStatus) {
       }
       const fullPath = localFileStorage.getPath(storageKey);
       const checksum = fs.existsSync(fullPath) ? localFileStorage.checksumFile(fullPath) : null;
+      if (activeStorageMode === 'supabase') {
+        if (fs.existsSync(fullPath)) {
+          try {
+            await fileStorage.uploadBuffer(storageKey, fs.readFileSync(fullPath), 'application/pdf');
+          } catch (cloudErr) {
+            console.warn(`[Jobs] Cloud storage upload failed for ${storageKey}:`, cloudErr.message);
+          }
+        } else {
+          try {
+            storageKey = await fileStorage.promoteUpload(storedName);
+          } catch (cloudErr) {
+            console.warn(`[Jobs] Cloud storage promote note for ${storedName}:`, cloudErr.message);
+          }
+        }
+      }
 
       return {
         stored_name: storedName,
@@ -195,7 +211,7 @@ async function handleOrderSubmission(req, res, paymentStatus) {
         pages: file.pages || 1,
         settings: file.settings || {}
       };
-    });
+    }));
   } catch (error) {
     try {
       await releaseOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });

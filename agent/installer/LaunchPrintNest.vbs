@@ -62,7 +62,7 @@ If mode = "dashboard" Then
     started = False
   End If
 
-  targetServerUrl = "https://printme-oblq.onrender.com"
+  targetServerUrl = "https://printtme.in"
   cfgPath = files.BuildPath(appDir, "config.json")
   If files.FileExists(cfgPath) Then
     On Error Resume Next

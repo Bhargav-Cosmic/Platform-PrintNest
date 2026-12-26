@@ -538,7 +538,7 @@ function renderDashboardHtml(ctx) {
         </div>
         <div class="preset-chips">
           <span style="font-size: 11px; color: #64748b; align-self: center;">Presets:</span>
-          <button class="chip" onclick="setPreset('https://printme-oblq.onrender.com')">☁️ Render Cloud</button>
+          <button class="chip" onclick="setPreset('https://printtme.in')">☁️ PrinttMe Cloud</button>
           <button class="chip" onclick="setPreset('http://localhost:5000')">💻 Local Dev</button>
         </div>
       </div>
@@ -562,7 +562,7 @@ function renderDashboardHtml(ctx) {
         <div class="alert-box alert-warn">
           <span>⚠️</span>
           <div>
-            <strong>Agent is currently offline.</strong> Ensure the target URL above is set to <code>https://printme-oblq.onrender.com</code>, enter your 6-digit code, and click <strong>Pair Shop</strong>.
+            <strong>Agent is currently offline.</strong> Ensure the target URL above is set to <code>https://printtme.in</code>, enter your 6-digit code, and click <strong>Pair Shop</strong>.
           </div>
         </div>
       ` : `

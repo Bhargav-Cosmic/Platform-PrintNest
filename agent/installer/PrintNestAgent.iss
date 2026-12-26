@@ -110,7 +110,7 @@ begin
       SaveStringToFile(ConfigPath, ConfigContent, False);
     end else begin
       Exec(ExpandConstant('{app}\PrintNestRuntime.exe'),
-           ExpandConstant('"{app}\PrintNestAgent.mjs" --migrate-config "{app}\tools\SumatraPDF\SumatraPDF.exe"'),
+           ExpandConstant('"{app}\PrintNestAgent.mjs" --migrate-config "{app}\tools\SumatraPDF\SumatraPDF.exe" "') + UrlStr + '"',
            ExpandConstant('{app}'),
            SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;

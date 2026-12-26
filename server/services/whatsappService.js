@@ -6,6 +6,7 @@ import { store } from '../data/store.js';
 import { activeDatabaseMode, shopRepository } from '../repositories/index.js';
 import { dbClient } from '../database/dbClient.js';
 import { localFileStorage } from './storage/localFileStorage.js';
+import { fileStorage, activeStorageMode } from './storage/index.js';
 import { resolvePublicServerUrl } from './publicUrl.js';
 import { subscriptionEntitlementService } from './subscriptions/subscriptionEntitlementService.js';
 import { ensurePdfDocument } from '../routes/orders.js';
@@ -248,7 +249,7 @@ export async function getWhatsAppSessionWithFiles(sessionToken) {
   const validFiles = uploads
     .filter((u) => {
       const candidate = path.join(tempDir, path.basename(u.stored_name));
-      return fs.existsSync(candidate);
+      return fs.existsSync(candidate) || activeStorageMode === 'supabase';
     })
     .map((u) => ({
       storedName: u.stored_name,
@@ -343,7 +344,15 @@ async function downloadWhatsAppMedia(mediaId, fallbackName, fallbackMimeType) {
     fs.renameSync(pdfPath, safePdfPath);
     storedName = safePdfName;
   }
-  const sizeBytes = fs.statSync(path.join(tempDir, storedName)).size;
+  const finalPdfPath = path.join(tempDir, storedName);
+  const sizeBytes = fs.statSync(finalPdfPath).size;
+  if (activeStorageMode === 'supabase') {
+    try {
+      await fileStorage.uploadBuffer(`temporary/${storedName}`, fs.readFileSync(finalPdfPath), 'application/pdf');
+    } catch (cloudErr) {
+      console.warn(`[WhatsApp] Cloud temporary upload failed for ${storedName}:`, cloudErr.message);
+    }
+  }
 
   return {
     stored_name: storedName,

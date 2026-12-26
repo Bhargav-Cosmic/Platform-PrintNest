@@ -314,10 +314,19 @@ router.post('/upload', upload.array('documents', 20), async (req, res) => {
         return res.status(503).json({ success: false, message: scan.error });
       }
 
+      const fileSize = fs.statSync(pdfPath).size;
+      if (activeStorageMode === 'supabase') {
+        try {
+          await fileStorage.uploadBuffer(`temporary/${storedFileName}`, fs.readFileSync(pdfPath), 'application/pdf');
+        } catch (cloudErr) {
+          console.warn(`[Orders] Cloud temporary upload failed for ${storedFileName}:`, cloudErr.message);
+        }
+      }
+
       processedFiles.push({
         storedName: storedFileName,
         originalName: file.originalname,
-        size: fs.statSync(pdfPath).size,
+        size: fileSize,
         mimeType: 'application/pdf',
         pages: pageCount
       });
@@ -701,18 +710,26 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
       try {
         storageKey = localFileStorage.promoteUpload(storedName);
       } catch (err) {
-        // If already promoted or exists in processing
+        // If already promoted, or local temporary copy was wiped on restart
         storageKey = `processing/${storedName}`;
       }
 
       const filePath = localFileStorage.getPath(storageKey);
       const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
 
-      if (activeStorageMode === 'supabase' && fs.existsSync(filePath)) {
-        try {
-          await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
-        } catch (cloudErr) {
-          console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
+      if (activeStorageMode === 'supabase') {
+        if (fs.existsSync(filePath)) {
+          try {
+            await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
+          } catch (cloudErr) {
+            console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
+          }
+        } else {
+          try {
+            storageKey = await fileStorage.promoteUpload(storedName);
+          } catch (cloudPromoteErr) {
+            console.warn(`[Orders] Cloud temporary->processing promotion note for ${storedName}:`, cloudPromoteErr.message);
+          }
         }
       }
 

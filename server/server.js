@@ -128,27 +128,43 @@ app.get('/api/files/:token', async (req, res) => {
     req.params.token,
     async (orderId) => store.getOrderById(orderId) || (await orderRepository.getById(orderId).catch(() => null))
   );
-  if (!grant) return res.status(404).json({ success: false, message: 'This file link expired or has already been used.' });
-  let filePath;
-  try { filePath = localFileStorage.resolveForRead(grant.storageKey, grant.fileName); }
-  catch { filePath = null; }
+  if (!grant) {
+    console.warn(`[Files] Grant token rejected, expired, or order status ineligible for token request.`);
+    return res.status(404).json({ success: false, message: 'This file link expired or has already been used.' });
+  }
+
+  const candidateKeys = Array.from(new Set([
+    grant.storageKey,
+    grant.fileName ? `processing/${grant.fileName}` : null,
+    grant.fileName ? `temporary/${grant.fileName}` : null
+  ].filter(Boolean)));
 
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Content-Type', 'application/pdf');
 
-  if (filePath && fs.existsSync(filePath)) {
-    return res.sendFile(filePath, (error) => {
-      if (error && !res.headersSent) res.status(error.statusCode || 404).json({ success: false, message: 'File is no longer available.' });
-    });
+  for (const key of candidateKeys) {
+    let localCandidate = null;
+    try { localCandidate = localFileStorage.resolveForRead(key, grant.fileName); }
+    catch { localCandidate = null; }
+    if (localCandidate && fs.existsSync(localCandidate)) {
+      return res.sendFile(localCandidate, (error) => {
+        if (error && !res.headersSent) res.status(error.statusCode || 404).json({ success: false, message: 'File is no longer available.' });
+      });
+    }
   }
 
-  if (activeStorageMode === 'supabase' && grant.storageKey) {
-    try {
-      const buffer = await fileStorage.downloadBuffer(grant.storageKey);
-      return res.send(buffer);
-    } catch (_) {}
+  if (activeStorageMode === 'supabase') {
+    for (const key of candidateKeys) {
+      try {
+        const buffer = await fileStorage.downloadBuffer(key);
+        return res.send(buffer);
+      } catch (cloudErr) {
+        console.warn(`[Files] Cloud storage download failed for key '${key}' (order ${grant.orderId}): ${cloudErr.message}`);
+      }
+    }
   }
 
+  console.warn(`[Files] File missing in all storage backends for order ${grant.orderId} (${grant.fileName}).`);
   return res.status(404).json({ success: false, message: 'File is no longer available.' });
 });
 

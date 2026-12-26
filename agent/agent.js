@@ -55,15 +55,23 @@ function saveConfig() {
 // Config migration CLI for silent upgrades: preserves user settings and DPAPI token while updating version & Sumatra path
 if (process.argv[2] === '--migrate-config') {
   const candidateSumatra = process.argv[3] || path.join(__dirname, 'tools', 'SumatraPDF', 'SumatraPDF.exe');
+  const candidateServerUrl = String(process.argv[4] || '').trim().replace(/\/+$/, '');
   config.version = AGENT_VERSION;
   delete config.uiPort;
+  if (candidateServerUrl && /^https?:\/\//i.test(candidateServerUrl)) {
+    const currentUrl = String(config.serverUrl || '').trim().replace(/\/+$/, '');
+    const isLegacyCloudUrl = /^https?:\/\/(?:printme-[a-z0-9-]+|printnest(?:-[a-z0-9-]+)?)\.onrender\.com$/i.test(currentUrl);
+    if (!currentUrl || isLegacyCloudUrl) {
+      config.serverUrl = candidateServerUrl;
+    }
+  }
   if (!config.sumatraPath || /^sumatrapdf(?:\.exe)?$/i.test(String(config.sumatraPath).trim()) || !fs.existsSync(config.sumatraPath)) {
     if (fs.existsSync(candidateSumatra)) {
       config.sumatraPath = path.resolve(candidateSumatra);
     }
   }
   saveConfig();
-  console.log(`PrintNest Agent config migrated cleanly (v${config.version}, sumatraPath=${config.sumatraPath}).`);
+  console.log(`PrintNest Agent config migrated cleanly (v${config.version}, serverUrl=${config.serverUrl}, sumatraPath=${config.sumatraPath}).`);
   process.exit(0);
 }
 
