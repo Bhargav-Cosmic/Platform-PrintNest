@@ -1,5 +1,12 @@
 # PrintNest Agent Changelog
 
+## 1.3.21
+
+- Fixed `RunApplyDriverConfig` in `PrintNestPrinter.cs` to report `dm_color_matches` / `dm_color_known` / `dm_actual_color` alongside PrintTicket `color_applied`, so `applyDriverConfig()` enforces `Set-PrintConfiguration -Color` whenever `DEVMODE` (`Config.Color`) disagrees in either B&W or Color direction (for V4 drivers like Epson ESC/P-R and Xerox universal drivers that decouple PrintTicket from DEVMODE).
+- Updated `RunPrint` in `PrintNestPrinter.cs` to use stream-based `FileStream` + `InMemoryRandomAccessStream` + `PdfDocument.LoadFromStreamAsync` instead of `StorageFile.GetFileFromPathAsync`, fixing fallback native B&W printing on paths with spaces or hidden sessions.
+- Raised `convertPdfToGrayscaleNative` default timeout to 180s to prevent multi-page PDFs from timing out back to RGB, and removed `savedDriverConfig.colorApplied !== true` skip in `executeSumatraPrint` so V4 drivers always receive `/DeviceGray` PDF bytes for B&W and Xerox jobs.
+- Normalized per-file Xerox settings on the server (`/api/orders`, `/api/jobs`) to enforce `color: 'bw'` and `color_mode: 'bw'` consistently on both `order.files[].settings` and `order.print_config`.
+
 ## 1.3.20
 
 - Rolled `PrintNestPrinter.cs` and `PrintNestPrinter.csproj` back to the `032b90d` baseline (removing `System.Management` and extra Win32 P/Invoke dependencies) while keeping `https://printtme.in` URL migration and HTTP `301/302` download redirect support.

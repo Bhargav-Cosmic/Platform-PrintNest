@@ -733,13 +733,26 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
         }
       }
 
+      const rawFileSettings = (f.settings && typeof f.settings === 'object') ? { ...f.settings } : {};
+      const isXeroxFile = String(rawFileSettings.printType || rawFileSettings.print_type || rawFileSettings.serviceType || rawFileSettings.service_type || '').toLowerCase() === 'xerox';
+      if (isXeroxFile) {
+        rawFileSettings.printType = 'xerox';
+        rawFileSettings.print_type = 'xerox';
+        rawFileSettings.color = 'bw';
+        rawFileSettings.color_mode = 'bw';
+      } else {
+        const normalizedFileColor = String(rawFileSettings.color || rawFileSettings.color_mode || 'bw').toLowerCase() === 'color' ? 'color' : 'bw';
+        rawFileSettings.color = normalizedFileColor;
+        rawFileSettings.color_mode = normalizedFileColor;
+      }
+
       promotedFiles.push({
         original_name: f.originalName || 'Document.pdf',
         stored_name: storedName,
         storage_key: storageKey,
         checksum_sha256: checksum,
         pages: Number(f.pages) || 1,
-        settings: f.settings || {}
+        settings: rawFileSettings
       });
     }
   }

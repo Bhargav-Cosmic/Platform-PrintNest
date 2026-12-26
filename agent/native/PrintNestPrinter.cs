@@ -1031,8 +1031,24 @@ namespace PrintNestNative
             if (!psCheck.IsValid) throw new InvalidOperationException("Printer \"" + opts.Printer + "\" is not installed.");
 
             string fullPath = Path.GetFullPath(opts.File);
-            StorageFile storageFile = WaitWinRtOp(StorageFile.GetFileFromPathAsync(fullPath));
-            PdfDocument pdfDoc = WaitWinRtOp(PdfDocument.LoadFromFileAsync(storageFile));
+            byte[] pdfBytes;
+            using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var ms = new MemoryStream())
+            {
+                fs.CopyTo(ms);
+                pdfBytes = ms.ToArray();
+            }
+            PdfDocument pdfDoc;
+            using (var memStream = new InMemoryRandomAccessStream())
+            using (var writer = new DataWriter(memStream.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(pdfBytes);
+                WaitWinRtOp(writer.StoreAsync(), 10000);
+                WaitWinRtOp(writer.FlushAsync(), 10000);
+                writer.DetachStream();
+                memStream.Seek(0);
+                pdfDoc = WaitWinRtOp(PdfDocument.LoadFromStreamAsync(memStream), 15000);
+            }
             uint pageCount = pdfDoc.PageCount;
             if (pageCount == 0) throw new InvalidOperationException("PDF contains 0 pages.");
 
@@ -1410,11 +1426,30 @@ namespace PrintNestNative
                 warnings.Add("Fast driver config note: " + ex.Message);
             }
 
+            bool dmColorMatches = false;
+            bool dmColorKnown = false;
+            bool dmActualColor = false;
+            try
+            {
+                var dmPsCheck = new PrinterSettings { PrinterName = opts.Printer };
+                if (dmPsCheck.IsValid)
+                {
+                    bool wantColorFlag = opts.Color == "color" || opts.Color == "colour";
+                    dmActualColor = dmPsCheck.DefaultPageSettings.Color;
+                    dmColorMatches = (dmActualColor == wantColorFlag);
+                    dmColorKnown = true;
+                }
+            }
+            catch { }
+
             Console.WriteLine("{"
                 + "\"ok\":true"
                 + ",\"blockedOffline\":false"
                 + ",\"changed\":" + (changed ? "true" : "false")
                 + ",\"color_applied\":" + (ptColorApplied ? "true" : "false")
+                + ",\"dm_color_matches\":" + (dmColorMatches ? "true" : "false")
+                + ",\"dm_color_known\":" + (dmColorKnown ? "true" : "false")
+                + ",\"dm_actual_color\":" + (dmActualColor ? "true" : "false")
                 + ",\"origXmlB64\":" + JsonHelper.Esc(origXmlB64)
                 + ",\"existingJobs\":[" + string.Join(",", existingIds) + "]"
                 + ",\"warnings\":[" + string.Join(",", warnings.Select(JsonHelper.Esc)) + "]"

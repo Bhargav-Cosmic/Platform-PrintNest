@@ -182,7 +182,7 @@ async function convertPdfToGrayscale(inputPdfPath, outputPdfPath, timeoutMs = 45
   return { converted: false, path: inputPdfPath };
 }
 
-export async function convertPdfToGrayscaleNative(inputPdfPath, outputPdfPath, helperPath, timeoutMs = 45000) {
+export async function convertPdfToGrayscaleNative(inputPdfPath, outputPdfPath, helperPath, timeoutMs = 180000) {
   if (!helperPath || !fs.existsSync(helperPath)) {
     return { converted: false, path: inputPdfPath, error: 'Native helper executable not found.' };
   }
@@ -871,9 +871,9 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         if (Array.isArray(parsed?.warnings)) {
           for (const w of parsed.warnings) mapping.warnings.push(w);
         }
-        let colorApplied = parsed?.color_applied === true;
+        let colorApplied = parsed?.color_applied === true && parsed?.dm_color_matches !== false;
         let origColorPs = null;
-        // If Windows driver refused PrintTicket/DEVMODE color switching in C#, enforce Set-PrintConfiguration -Color directly.
+        // If Windows driver PrintTicket or DEVMODE/Config.Color does not match requested color mode, enforce Set-PrintConfiguration -Color directly.
         if (!parsed?.blockedOffline && !colorApplied) {
           try {
             const colorScript = [
@@ -1032,7 +1032,6 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         !nativePrinterExe &&
         spawnProcess === spawn &&
         process.platform === 'win32' &&
-        savedDriverConfig?.colorApplied !== true &&
         options.bwGrayFallbackPath &&
         helperExe
       ) {
