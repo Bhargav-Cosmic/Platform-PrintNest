@@ -1157,7 +1157,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     if (isBw && !options.mockSpooler && (!options.spawnProcess || options.forceNativeGrayscale)) {
       try {
         let grayRes = await convertPdfToGrayscale(prepared.path, grayPath);
-        if (!grayRes.converted && options.forceNativeGrayscale) {
+        if (!grayRes.converted) {
           const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
           if (nativeHelper) {
             grayRes = await convertPdfToGrayscaleNative(prepared.path, grayPath, nativeHelper);
