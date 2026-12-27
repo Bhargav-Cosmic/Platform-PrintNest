@@ -1,10 +1,11 @@
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeShopPricing, getDefaultShopPricing } from '../services/printOptions.js';
 import { DatabaseClient } from '../database/dbClient.js';
+import { ensureProductImagesTable } from '../services/productImageStorage.js';
 dotenv.config();
 
 let dbClientInstance = null;
@@ -235,6 +236,46 @@ export const defaultStationeryProducts = [
   { id: "prod_10", name: "Kraft Brown A4 Project Envelope (Pack of 5)", category: "Office Supplies", price: 45, stock: 50, sku: "ENV-A4-05", enabled: true }
 ];
 
+export function createShopDefaultProductId(shopId, templateId = '1') {
+  const shopHash = createHash('sha256').update(String(shopId || 'default')).digest('hex').slice(0, 10);
+  const cleanTemplate = String(templateId || '1').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || '1';
+  return `p_${shopHash}_${cleanTemplate}`;
+}
+
+export function createDefaultProductsForShop(shopId) {
+  return defaultStationeryProducts.map((p) => ({
+    ...structuredClone(p),
+    shop_id: shopId,
+    id: createShopDefaultProductId(shopId, p.id)
+  }));
+}
+
+function mapDbProductRow(p, toIso = (val) => (val instanceof Date ? val.toISOString() : val)) {
+  const imgList = Array.isArray(p.images)
+    ? p.images.filter(u => typeof u === 'string' && u.trim())
+    : [];
+  const primaryImg = p.image_url || imgList[0] || '';
+  const normalizedImages = imgList.length > 0 ? imgList : (primaryImg ? [primaryImg] : []);
+  return {
+    id: p.id,
+    shop_id: p.shop_id,
+    name: p.name,
+    description: p.description || '',
+    category: p.category || 'Stationery',
+    price: Number(p.price || 0),
+    original_price: p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
+    stock: Number(p.stock || 0),
+    sku: p.sku || '',
+    available: p.is_available !== false,
+    status: p.status || 'active',
+    enabled: p.status !== 'disabled',
+    image: primaryImg,
+    images: normalizedImages,
+    created_at: toIso(p.created_at),
+    updated_at: toIso(p.updated_at)
+  };
+}
+
 function readPersistedCustomers() {
   try {
     const data = JSON.parse(fs.readFileSync(persistedCustomersPath, 'utf8'));
@@ -341,7 +382,9 @@ class DataStore {
       shop.agent_status ||= { connected: false, detected_printers: [] };
       // Never assume an agent is connected across server restarts until it sends a live socket register
       shop.agent_status.connected = false;
-      shop.products ||= structuredClone(defaultStationeryProducts);
+      if (!Array.isArray(shop.products)) {
+        shop.products = shop.settings?.products_initialized === true ? [] : createDefaultProductsForShop(shop.id);
+      }
       shop.trial_days_left ??= 3;
     }
     const savedOrders = readPersistedOrders();
@@ -356,6 +399,14 @@ class DataStore {
     ];
     this._pendingShopSyncs = new Map();
     this._pendingCustomerSyncs = new Map();
+    this._pendingProductSyncs = new Map();
+  }
+
+  ensureShopProducts(shop) {
+    if (!shop) return [];
+    if (Array.isArray(shop.products)) return shop.products;
+    shop.products = shop.settings?.products_initialized === true ? [] : createDefaultProductsForShop(shop.id);
+    return shop.products;
   }
 
   // Database Sync Helpers for Supabase PostgreSQL
@@ -364,57 +415,79 @@ class DataStore {
     if (!db || db.mode !== 'postgres') return;
     const toIso = (val) => (val instanceof Date ? val.toISOString() : val);
     try {
+      await ensureProductImagesTable(db).catch((err) => {
+        console.warn('[Store] Could not ensure product_images table:', err.message);
+      });
+
       // 1. Sync shops
       const shopsRes = await db.query('SELECT * FROM shops');
       if (shopsRes.rows.length > 0) {
-        this.shops = shopsRes.rows.map(r => ({
-          ...r,
-          created_at: toIso(r.created_at),
-          updated_at: toIso(r.updated_at),
-          pricing: normalizeShopPricing(r.pricing),
-          agent_status: { ...(r.agent_status || { detected_printers: [] }), connected: false },
-          settings: r.settings || {},
-          services: r.services || [],
-          products: structuredClone(defaultStationeryProducts)
-        }));
+        this.shops = shopsRes.rows.map(r => {
+          const settings = r.settings || {};
+          return {
+            ...r,
+            created_at: toIso(r.created_at),
+            updated_at: toIso(r.updated_at),
+            pricing: normalizeShopPricing(r.pricing),
+            agent_status: { ...(r.agent_status || { detected_printers: [] }), connected: false },
+            settings,
+            services: r.services || [],
+            products: settings.products_initialized === true ? [] : createDefaultProductsForShop(r.id)
+          };
+        });
       } else {
         for (const s of this.shops) {
           await this._syncShopToDb(s);
         }
       }
 
-      // 1.5 Load persisted shop products from PostgreSQL if present
+      // 1.5 Load persisted shop products from PostgreSQL (and repair any prior prod_1..prod_10 collisions)
       try {
-        const prodRes = await db.query('SELECT * FROM products ORDER BY created_at ASC');
+        let prodRes = await db.query('SELECT * FROM products ORDER BY created_at ASC');
+        const byShopCount = new Map();
+        for (const r of prodRes.rows) {
+          byShopCount.set(r.shop_id, (byShopCount.get(r.shop_id) || 0) + 1);
+        }
+        const shopIds = new Set(this.shops.map(s => s.id));
+        const rowsToRecover = [];
+        for (const r of prodRes.rows) {
+          const candidateImg = [r.image_url, ...(Array.isArray(r.images) ? r.images : [])].find(u => typeof u === 'string' && u.includes('prod_img_')) || '';
+          const m = candidateImg.match(/prod_img_(shop_[a-zA-Z0-9_-]+?)_\d{10,16}_[a-f0-9]{6,12}\./i);
+          const imageOwnerShopId = m ? m[1] : null;
+          if (imageOwnerShopId && imageOwnerShopId !== r.shop_id && shopIds.has(imageOwnerShopId) && !byShopCount.has(imageOwnerShopId)) {
+            rowsToRecover.push({ row: r, targetShopId: imageOwnerShopId });
+          }
+        }
+        if (rowsToRecover.length > 0) {
+          const recoveredByShop = new Map();
+          for (const { row, targetShopId } of rowsToRecover) {
+            if (!recoveredByShop.has(targetShopId)) recoveredByShop.set(targetShopId, []);
+            recoveredByShop.get(targetShopId).push(mapDbProductRow({
+              ...row,
+              id: createShopDefaultProductId(targetShopId, row.id),
+              shop_id: targetShopId
+            }, toIso));
+          }
+          for (const [targetShopId, recovered] of recoveredByShop.entries()) {
+            await this.syncProductsToDb(targetShopId, recovered, { markInitialized: true, db });
+          }
+          prodRes = await db.query('SELECT * FROM products ORDER BY created_at ASC');
+        }
+
         if (prodRes.rows.length > 0) {
           const byShop = new Map();
           for (const p of prodRes.rows) {
             if (!byShop.has(p.shop_id)) byShop.set(p.shop_id, []);
-            const imgList = Array.isArray(p.images)
-              ? p.images.filter(u => typeof u === 'string' && u.trim())
-              : [];
-            const primaryImg = p.image_url || imgList[0] || '';
-            const normalizedImages = imgList.length > 0 ? imgList : (primaryImg ? [primaryImg] : []);
-            byShop.get(p.shop_id).push({
-              id: p.id,
-              name: p.name,
-              description: p.description || '',
-              category: p.category || 'Stationery',
-              price: Number(p.price || 0),
-              original_price: p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
-              stock: Number(p.stock || 0),
-              sku: p.sku || '',
-              available: p.is_available !== false,
-              status: p.status || 'active',
-              enabled: p.status !== 'disabled',
-              image: primaryImg,
-              images: normalizedImages,
-              created_at: toIso(p.created_at),
-              updated_at: toIso(p.updated_at)
-            });
+            byShop.get(p.shop_id).push(mapDbProductRow(p, toIso));
           }
           for (const shop of this.shops) {
-            if (byShop.has(shop.id)) shop.products = byShop.get(shop.id);
+            if (byShop.has(shop.id)) {
+              shop.products = byShop.get(shop.id);
+            } else if (shop.settings?.products_initialized === true) {
+              shop.products = [];
+            } else {
+              shop.products = createDefaultProductsForShop(shop.id);
+            }
           }
         }
       } catch (prodErr) {
@@ -880,7 +953,9 @@ class DataStore {
     shopData.settings ||= {};
     shopData.settings.accept_orders ??= true;
     shopData.settings.timezone ||= 'Asia/Kolkata';
-    shopData.products ||= structuredClone(defaultStationeryProducts);
+    if (!Array.isArray(shopData.products)) {
+      shopData.products = shopData.settings?.products_initialized === true ? [] : createDefaultProductsForShop(shopData.id);
+    }
     shopData.trial_days_left ??= 3;
     this.shops.push(shopData);
     this.persistShops();
@@ -1116,42 +1191,259 @@ class DataStore {
     safeWriteJsonSync(persistedSupportPath, this.supportRequests);
   }
 
-  async syncProductsToDb(shopId, products = []) {
-    const db = getDb();
-    if (!db || db.mode !== 'postgres' || !shopId) return;
+  async getShopProductsFromDb(shopId, shopObj = null, options = {}) {
+    const shop = shopObj || this.getShopById(shopId);
+    const db = options.db || getDb();
+    if (!db || !['postgres', 'supabase'].includes(db.mode) || !shopId) {
+      return this.ensureShopProducts(shop);
+    }
+
     try {
+      let rows = [];
+      if (db.pool) {
+        const res = await db.query('SELECT * FROM products WHERE shop_id = $1 ORDER BY created_at ASC', [shopId]);
+        rows = res.rows || [];
+      } else if (db.supabaseClient) {
+        const { data, error } = await db.supabaseClient
+          .from('products')
+          .select('*')
+          .eq('shop_id', shopId)
+          .order('created_at', { ascending: true });
+        if (error) throw new Error(error.message);
+        rows = data || [];
+      }
+
+      if (rows.length > 0) {
+        const mapped = rows.map((row) => mapDbProductRow(row));
+        if (shop) shop.products = mapped;
+        return mapped;
+      }
+      if (shop?.settings?.products_initialized === true) {
+        if (shop) shop.products = [];
+        return [];
+      }
+      return this.ensureShopProducts(shop);
+    } catch (err) {
+      console.warn(`[Store] Could not fetch products for ${shopId} from database:`, err.message);
+      return this.ensureShopProducts(shop);
+    }
+  }
+
+  async syncProductsToDb(shopId, products = [], options = {}) {
+    const { throwOnError = false, markInitialized = true } = options;
+    const db = options.db || getDb();
+    if (!db || !['postgres', 'supabase'].includes(db.mode) || !shopId) return { ok: true, mode: 'local' };
+
+    const priorSync = this._pendingProductSyncs.get(shopId) || Promise.resolve();
+    const runSync = priorSync.catch(() => {}).then(async () => {
       if (this._pendingShopSyncs.has(shopId)) {
         await this._pendingShopSyncs.get(shopId);
       }
-      await db.query('DELETE FROM products WHERE shop_id = $1', [shopId]);
-      for (const p of products) {
+
+      const shop = this.getShopById(shopId);
+      const list = Array.isArray(products) ? products : [];
+      const usedIds = new Set();
+      const normalizeImgs = (p) => {
         const imgs = Array.isArray(p.images)
           ? p.images.filter(u => typeof u === 'string' && u.trim())
           : (p.image ? [p.image] : []);
         const primaryImage = p.image || imgs[0] || '';
         const normalizedImgs = imgs.length > 0 ? imgs : (primaryImage ? [primaryImage] : []);
-        await db.query(`
-          INSERT INTO products (id, shop_id, name, description, category, price, original_price, stock, sku, is_available, status, image_url, images, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
-          ON CONFLICT (id) DO UPDATE SET
-            name = EXCLUDED.name, description = EXCLUDED.description, category = EXCLUDED.category,
-            price = EXCLUDED.price, original_price = EXCLUDED.original_price, stock = EXCLUDED.stock, sku = EXCLUDED.sku,
-            is_available = EXCLUDED.is_available, status = EXCLUDED.status, image_url = EXCLUDED.image_url,
-            images = EXCLUDED.images, updated_at = NOW();
-        `, [
-          p.id, shopId, p.name || 'Product', p.description || '', p.category || 'Stationery',
-          Number(p.price || 0),
-          p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
-          Number(p.stock || 0),
-          p.sku || null,
-          p.available !== false,
-          p.status || (p.enabled === false ? 'disabled' : 'active'),
-          primaryImage,
-          JSON.stringify(normalizedImgs)
-        ]);
+        return { primaryImage, normalizedImgs };
+      };
+
+      const mintUniqueId = (baseId) => {
+        let candidate = baseId && /^prod_[0-9]+$/i.test(String(baseId))
+          ? createShopDefaultProductId(shopId, baseId)
+          : `prod_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        while (usedIds.has(candidate)) {
+          candidate = `prod_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        }
+        return candidate;
+      };
+
+      if (db.pool) {
+        const client = await db.pool.connect();
+        try {
+          await client.query('BEGIN');
+          const candidateIds = list.map(p => String(p.id || '').trim()).filter(Boolean);
+          const foreignIds = new Set();
+          if (candidateIds.length > 0) {
+            const conflictRes = await client.query(
+              'SELECT id FROM products WHERE id = ANY($1::text[]) AND shop_id <> $2',
+              [candidateIds, shopId]
+            );
+            for (const row of conflictRes.rows) {
+              foreignIds.add(row.id);
+            }
+          }
+
+          for (const p of list) {
+            let finalId = String(p.id || '').trim();
+            if (!finalId || foreignIds.has(finalId) || usedIds.has(finalId)) {
+              finalId = mintUniqueId(finalId);
+              p.id = finalId;
+            }
+            p.shop_id = shopId;
+            usedIds.add(finalId);
+          }
+
+          const finalIds = Array.from(usedIds);
+          if (finalIds.length > 0) {
+            await client.query(
+              'DELETE FROM products WHERE shop_id = $1 AND NOT (id = ANY($2::text[]))',
+              [shopId, finalIds]
+            );
+          } else {
+            await client.query('DELETE FROM products WHERE shop_id = $1', [shopId]);
+          }
+
+          for (const p of list) {
+            const { primaryImage, normalizedImgs } = normalizeImgs(p);
+            await client.query(`
+              INSERT INTO products (id, shop_id, name, description, category, price, original_price, stock, sku, is_available, status, image_url, images, created_at, updated_at)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE($14::timestamptz, NOW()), NOW())
+              ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name, description = EXCLUDED.description, category = EXCLUDED.category,
+                price = EXCLUDED.price, original_price = EXCLUDED.original_price, stock = EXCLUDED.stock, sku = EXCLUDED.sku,
+                is_available = EXCLUDED.is_available, status = EXCLUDED.status, image_url = EXCLUDED.image_url,
+                images = EXCLUDED.images, updated_at = NOW()
+              WHERE public.products.shop_id = EXCLUDED.shop_id;
+            `, [
+              p.id,
+              shopId,
+              p.name || 'Product',
+              p.description || '',
+              p.category || 'Stationery',
+              Number(p.price || 0),
+              p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
+              Number(p.stock || 0),
+              p.sku || null,
+              p.available !== false,
+              p.status || (p.enabled === false ? 'disabled' : 'active'),
+              primaryImage,
+              JSON.stringify(normalizedImgs),
+              p.created_at || null
+            ]);
+          }
+
+          if (markInitialized) {
+            await client.query(
+              `UPDATE shops SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{products_initialized}', 'true'::jsonb, true), updated_at = NOW() WHERE id = $1`,
+              [shopId]
+            );
+            if (shop) {
+              shop.settings = { ...(shop.settings || {}), products_initialized: true };
+            }
+          }
+
+          await client.query('COMMIT');
+          return { ok: true, mode: 'postgres', count: list.length };
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          console.warn(`[Store] Failed to sync products for ${shopId} to PostgreSQL:`, err.message);
+          if (throwOnError) throw err;
+          return { ok: false, error: err.message };
+        } finally {
+          client.release();
+        }
       }
-    } catch (err) {
-      console.warn(`[Store] Failed to sync products for ${shopId} to PostgreSQL:`, err.message);
+
+      if (db.supabaseClient) {
+        try {
+          const candidateIds = list.map(p => String(p.id || '').trim()).filter(Boolean);
+          const foreignIds = new Set();
+          if (candidateIds.length > 0) {
+            const { data: conflicts, error: conflictErr } = await db.supabaseClient
+              .from('products')
+              .select('id')
+              .in('id', candidateIds)
+              .neq('shop_id', shopId);
+            if (conflictErr) throw new Error(conflictErr.message);
+            for (const row of conflicts || []) foreignIds.add(row.id);
+          }
+
+          for (const p of list) {
+            let finalId = String(p.id || '').trim();
+            if (!finalId || foreignIds.has(finalId) || usedIds.has(finalId)) {
+              finalId = mintUniqueId(finalId);
+              p.id = finalId;
+            }
+            p.shop_id = shopId;
+            usedIds.add(finalId);
+          }
+
+          const { data: existingRows, error: existingErr } = await db.supabaseClient
+            .from('products')
+            .select('id')
+            .eq('shop_id', shopId);
+          if (existingErr) throw new Error(existingErr.message);
+
+          const toDelete = (existingRows || []).map(r => r.id).filter(id => !usedIds.has(id));
+          if (toDelete.length > 0) {
+            const { error: delErr } = await db.supabaseClient
+              .from('products')
+              .delete()
+              .eq('shop_id', shopId)
+              .in('id', toDelete);
+            if (delErr) throw new Error(delErr.message);
+          }
+
+          if (list.length > 0) {
+            const nowIso = new Date().toISOString();
+            const upsertPayload = list.map((p) => {
+              const { primaryImage, normalizedImgs } = normalizeImgs(p);
+              return {
+                id: p.id,
+                shop_id: shopId,
+                name: p.name || 'Product',
+                description: p.description || '',
+                category: p.category || 'Stationery',
+                price: Number(p.price || 0),
+                original_price: p.original_price !== null && p.original_price !== undefined ? Number(p.original_price) : null,
+                stock: Number(p.stock || 0),
+                sku: p.sku || null,
+                is_available: p.available !== false,
+                status: p.status || (p.enabled === false ? 'disabled' : 'active'),
+                image_url: primaryImage,
+                images: normalizedImgs,
+                created_at: p.created_at || nowIso,
+                updated_at: nowIso
+              };
+            });
+            const { error: upsertErr } = await db.supabaseClient
+              .from('products')
+              .upsert(upsertPayload, { onConflict: 'id' });
+            if (upsertErr) throw new Error(upsertErr.message);
+          }
+
+          if (markInitialized && shop) {
+            shop.settings = { ...(shop.settings || {}), products_initialized: true };
+            await this._syncShopUpdateToDb(shopId, { settings: shop.settings });
+          }
+
+          return { ok: true, mode: 'supabase_rest', count: list.length };
+        } catch (err) {
+          console.warn(`[Store] Failed to sync products for ${shopId} via Supabase REST:`, err.message);
+          if (throwOnError) throw err;
+          return { ok: false, error: err.message };
+        }
+      }
+
+      if (throwOnError) {
+        throw new Error('No PostgreSQL pool or Supabase client is configured for product persistence.');
+      }
+      return { ok: false, error: 'No PostgreSQL pool or Supabase client configured.' };
+    });
+
+    const lockPromise = runSync.catch(() => {});
+    this._pendingProductSyncs.set(shopId, lockPromise);
+    try {
+      return await runSync;
+    } finally {
+      if (this._pendingProductSyncs.get(shopId) === lockPromise) {
+        this._pendingProductSyncs.delete(shopId);
+      }
     }
   }
 

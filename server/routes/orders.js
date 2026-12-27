@@ -541,7 +541,9 @@ router.post('/validate-coupon', async (req, res) => {
 
     let productSubtotal = Number(req.body?.productSubtotal);
     if (Array.isArray(products) && products.length > 0) {
-      const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+      const catalog = activeDatabaseMode !== 'local'
+        ? await store.getShopProductsFromDb(shop.id, store.getShopById(shop.id) || shop)
+        : store.ensureShopProducts(shop);
       const prepared = prepareProductOrder(catalog, products);
       if (prepared.error) {
         return res.status(400).json({ success: false, message: prepared.error });
@@ -618,7 +620,9 @@ export async function buildCanonicalOrderQuoteContext({ body = {}, authenticated
   let preparedProducts = null;
   let catalog = null;
   if (hasProducts) {
-    catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+    catalog = activeDatabaseMode !== 'local'
+      ? await store.getShopProductsFromDb(shop.id, store.getShopById(shop.id) || shop)
+      : store.ensureShopProducts(shop);
     preparedProducts = prepareProductOrder(catalog, productsInput);
     if (preparedProducts.error) {
       return { errorStatus: 400, errorMessage: preparedProducts.error };
@@ -686,7 +690,9 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
       }
     }
     store.persistShops();
-    void store.syncProductsToDb(shop.id, catalog);
+    await store.syncProductsToDb(shop.id, catalog, { markInitialized: true }).catch((err) => {
+      console.warn('[Orders] Stock sync warning after order creation:', err.message);
+    });
   }
 
   if (appliedCoupon) {

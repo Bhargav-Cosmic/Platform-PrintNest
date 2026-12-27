@@ -9,9 +9,9 @@ import { shopRepository, activeDatabaseMode } from '../repositories/index.js';
 import { commitOrderQuota, releaseOrderQuota, reserveOrderQuota } from '../services/subscriptions/orderQuota.js';
 import { 
   validateImageBuffer, 
-  saveProductImage, 
-  getProductImagePath, 
-  deleteProductImage,
+  saveProductImagePersistent,
+  readProductImageBuffer,
+  deleteProductImagePersistent,
   MAX_IMAGE_SIZE_BYTES 
 } from '../services/productImageStorage.js';
 
@@ -21,8 +21,15 @@ async function resolvePublicShop(slug) {
   if (activeDatabaseMode === 'local') return store.getShopBySlug(slug);
   const persistedShop = await shopRepository.getBySlug(slug);
   if (!persistedShop) return null;
-  const cachedShop = store.getShopById(persistedShop.id);
-  return { ...cachedShop, ...persistedShop, products: cachedShop?.products || structuredClone(defaultStationeryProducts) };
+  let cachedShop = store.getShopById(persistedShop.id);
+  if (!cachedShop) {
+    cachedShop = { ...persistedShop, products: undefined };
+    store.shops.push(cachedShop);
+  } else {
+    Object.assign(cachedShop, persistedShop);
+  }
+  const products = await store.getShopProductsFromDb(persistedShop.id, cachedShop);
+  return { ...cachedShop, ...persistedShop, products };
 }
 
 // Memory storage for product images to allow header & magic bytes inspection before writing to disk
@@ -31,22 +38,24 @@ const imageUpload = multer({
   limits: { fileSize: MAX_IMAGE_SIZE_BYTES }
 });
 
-// Serve product images publicly with strict path validation and caching
-router.get('/images/:filename', (req, res) => {
+// Serve product images publicly with strict path validation and cloud database/storage fallback
+router.get('/images/:filename', async (req, res) => {
   const { filename } = req.params;
-  const imagePath = getProductImagePath(filename);
-  if (!imagePath) {
-    return res.status(404).json({ success: false, message: 'Image not found or invalid filename.' });
+  try {
+    const found = await readProductImageBuffer(filename);
+    if (!found) {
+      return res.status(404).json({ success: false, message: 'Image not found or invalid filename.' });
+    }
+
+    res.setHeader('Content-Type', found.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    if (found.filePath) {
+      return res.sendFile(found.filePath);
+    }
+    return res.send(found.buffer);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: `Unable to load product image: ${err.message}` });
   }
-
-  const ext = path.extname(filename).toLowerCase();
-  let contentType = 'image/jpeg';
-  if (ext === '.png') contentType = 'image/png';
-  else if (ext === '.webp') contentType = 'image/webp';
-
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  return res.sendFile(imagePath);
 });
 
 /**
@@ -142,7 +151,7 @@ router.get('/shop/:slug', async (req, res) => {
   const shop = await resolvePublicShop(slug);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  const allProducts = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+  const allProducts = store.ensureShopProducts(shop);
 
   // Extract all categories available in active products
   const categorySet = new Set(['All']);
@@ -202,7 +211,7 @@ router.post('/shop/:slug/quote', async (req, res) => {
   const shop = await resolvePublicShop(slug);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  const catalog = Array.isArray(shop.products) ? shop.products : defaultStationeryProducts;
+  const catalog = store.ensureShopProducts(shop);
   const prepared = prepareProductOrder(catalog, items);
   if (prepared.error) return res.status(400).json({ success: false, message: prepared.error });
 
@@ -239,7 +248,7 @@ router.post('/shop/:slug/order', async (req, res) => {
     return res.status(403).json({ success: false, message: 'This shop is currently suspended.' });
   }
 
-  const catalog = Array.isArray(shop.products) ? shop.products : (shop.products = structuredClone(defaultStationeryProducts));
+  const catalog = store.ensureShopProducts(shop);
   const prepared = prepareProductOrder(catalog, items);
   if (prepared.error) return res.status(400).json({ success: false, message: prepared.error });
 
@@ -268,7 +277,9 @@ router.post('/shop/:slug/order', async (req, res) => {
     }
   }
   store.persistShops();
-  void store.syncProductsToDb(shop.id, catalog);
+  await store.syncProductsToDb(shop.id, catalog, { markInitialized: true }).catch((err) => {
+    console.warn('[Products] Stock sync warning after order creation:', err.message);
+  });
 
   const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -352,20 +363,31 @@ router.use('/admin', (req, res, next) => {
   }, requestedShopId);
 });
 
-function getAdminShop(req) {
-  return store.getShopById(req.adminShopId);
+async function resolveAdminShop(req) {
+  let shop = store.getShopById(req.adminShopId);
+  if (!shop && activeDatabaseMode !== 'local') {
+    const persisted = await shopRepository.getById(req.adminShopId).catch(() => null);
+    if (persisted) {
+      shop = { ...persisted, products: undefined };
+      store.shops.push(shop);
+    }
+  }
+  if (shop && activeDatabaseMode !== 'local') {
+    await store.getShopProductsFromDb(shop.id, shop);
+  }
+  return shop || null;
 }
 
 /**
  * GET /api/products/admin
  * Retrieve all products for the authenticated merchant's shop
  */
-router.get('/admin', (req, res) => {
-  const shop = getAdminShop(req);
+router.get('/admin', async (req, res) => {
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  shop.products ||= structuredClone(defaultStationeryProducts);
-  const data = shop.products.map((p) => {
+  const catalog = store.ensureShopProducts(shop);
+  const data = catalog.map((p) => {
     const gallery = normalizeProductGallery(p.images, p.image || p.image_url || '');
     return { ...p, image: gallery.image, images: gallery.images };
   });
@@ -376,7 +398,7 @@ router.get('/admin', (req, res) => {
  * POST /api/products/admin
  * Add a new product to the shop catalogue
  */
-router.post('/admin', (req, res) => {
+router.post('/admin', async (req, res) => {
   const { 
     name, 
     description = '', 
@@ -392,7 +414,7 @@ router.post('/admin', (req, res) => {
     enabled = true 
   } = req.body;
 
-  const shop = getAdminShop(req);
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
@@ -417,7 +439,9 @@ router.post('/admin', (req, res) => {
     }
   }
 
-  shop.products ||= structuredClone(defaultStationeryProducts);
+  const catalog = store.ensureShopProducts(shop);
+  const prevSnapshot = structuredClone(catalog);
+  const prevInitialized = shop.settings?.products_initialized;
 
   const isEnabled = status === 'active' && Boolean(enabled);
   const isAvailable = Boolean(available) && numStock > 0;
@@ -442,17 +466,24 @@ router.post('/admin', (req, res) => {
     updated_at: new Date().toISOString()
   };
 
-  shop.products.push(newProduct);
-  store.persistShops();
-  store.syncProductsToDb(shop.id, shop.products);
-  return res.status(201).json({ success: true, data: newProduct });
+  catalog.push(newProduct);
+  try {
+    await store.syncProductsToDb(shop.id, catalog, { throwOnError: true, markInitialized: true });
+    shop.settings = { ...(shop.settings || {}), products_initialized: true };
+    store.persistShops();
+    return res.status(201).json({ success: true, data: newProduct });
+  } catch (err) {
+    shop.products = prevSnapshot;
+    if (shop.settings) shop.settings.products_initialized = prevInitialized;
+    return res.status(500).json({ success: false, message: `Could not save product to database: ${err.message}` });
+  }
 });
 
 /**
  * PUT /api/products/admin/:id
  * Edit an existing product in the shop catalogue
  */
-router.put('/admin/:id', (req, res) => {
+router.put('/admin/:id', async (req, res) => {
   const { id } = req.params;
   const { 
     name, 
@@ -469,26 +500,30 @@ router.put('/admin/:id', (req, res) => {
     enabled 
   } = req.body;
 
-  const shop = getAdminShop(req);
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  shop.products ||= structuredClone(defaultStationeryProducts);
-  const idx = shop.products.findIndex(p => p.id === id);
+  const catalog = store.ensureShopProducts(shop);
+  const idx = catalog.findIndex(p => p.id === id);
   if (idx === -1) return res.status(404).json({ success: false, message: 'Product not found in this shop.' });
+
+  const prevProductSnapshot = structuredClone(catalog[idx]);
+  const prevInitialized = shop.settings?.products_initialized;
+  const removedImageFiles = [];
 
   if (name !== undefined) {
     if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
       return res.status(400).json({ success: false, message: 'Product name must be between 2 and 100 characters.' });
     }
-    shop.products[idx].name = name.trim();
+    catalog[idx].name = name.trim();
   }
 
   if (description !== undefined) {
-    shop.products[idx].description = typeof description === 'string' ? description.trim() : '';
+    catalog[idx].description = typeof description === 'string' ? description.trim() : '';
   }
 
   if (category !== undefined) {
-    shop.products[idx].category = typeof category === 'string' && category.trim() ? category.trim() : 'Stationery';
+    catalog[idx].category = typeof category === 'string' && category.trim() ? category.trim() : 'Stationery';
   }
 
   if (price !== undefined) {
@@ -496,18 +531,18 @@ router.put('/admin/:id', (req, res) => {
     if (!Number.isFinite(numPrice) || numPrice < 0) {
       return res.status(400).json({ success: false, message: 'Selling price must be a non-negative number.' });
     }
-    shop.products[idx].price = numPrice;
+    catalog[idx].price = numPrice;
   }
 
   if (original_price !== undefined) {
     if (original_price === null || original_price === '') {
-      shop.products[idx].original_price = null;
+      catalog[idx].original_price = null;
     } else {
       const numOriginal = Number(original_price);
       if (!Number.isFinite(numOriginal) || numOriginal < 0) {
         return res.status(400).json({ success: false, message: 'Original price must be a non-negative number.' });
       }
-      shop.products[idx].original_price = numOriginal;
+      catalog[idx].original_price = numOriginal;
     }
   }
 
@@ -516,84 +551,101 @@ router.put('/admin/:id', (req, res) => {
     if (!Number.isInteger(numStock) || numStock < 0) {
       return res.status(400).json({ success: false, message: 'Stock must be a non-negative whole number.' });
     }
-    shop.products[idx].stock = numStock;
+    catalog[idx].stock = numStock;
     // If stock explicitly updated to 0 and available was not specified, update availability
     if (numStock === 0 && available === undefined) {
-      shop.products[idx].available = false;
+      catalog[idx].available = false;
     }
   }
 
   if (sku !== undefined) {
-    shop.products[idx].sku = String(sku || '').trim();
+    catalog[idx].sku = String(sku || '').trim();
   }
 
   if (images !== undefined || image !== undefined) {
-    const prevGallery = normalizeProductGallery(shop.products[idx].images, shop.products[idx].image);
+    const prevGallery = normalizeProductGallery(catalog[idx].images, catalog[idx].image);
     const nextGallery = images !== undefined
       ? normalizeProductGallery(images, image !== undefined ? image : '')
       : normalizeProductGallery((prevGallery.images || []).filter(u => u !== prevGallery.image), image);
 
     for (const oldImg of prevGallery.images) {
       if (!nextGallery.images.includes(oldImg) && oldImg.startsWith('/api/products/images/')) {
-        const oldFilename = path.basename(oldImg);
-        try { deleteProductImage(shop.id, oldFilename); } catch {}
+        removedImageFiles.push(path.basename(oldImg));
       }
     }
-    shop.products[idx].image = nextGallery.image;
-    shop.products[idx].images = nextGallery.images;
+    catalog[idx].image = nextGallery.image;
+    catalog[idx].images = nextGallery.images;
   }
 
   if (available !== undefined) {
-    shop.products[idx].available = Boolean(available);
+    catalog[idx].available = Boolean(available);
   }
 
   if (status !== undefined || enabled !== undefined) {
     const isAct = status ? status === 'active' : Boolean(enabled);
-    shop.products[idx].status = isAct ? 'active' : 'disabled';
-    shop.products[idx].enabled = isAct;
+    catalog[idx].status = isAct ? 'active' : 'disabled';
+    catalog[idx].enabled = isAct;
   }
 
-  shop.products[idx].updated_at = new Date().toISOString();
+  catalog[idx].updated_at = new Date().toISOString();
 
-  store.persistShops();
-  store.syncProductsToDb(shop.id, shop.products);
-  return res.json({ success: true, data: shop.products[idx] });
+  try {
+    await store.syncProductsToDb(shop.id, catalog, { throwOnError: true, markInitialized: true });
+    shop.settings = { ...(shop.settings || {}), products_initialized: true };
+    store.persistShops();
+    for (const oldFilename of removedImageFiles) {
+      try { await deleteProductImagePersistent(shop.id, oldFilename); } catch {}
+    }
+    return res.json({ success: true, data: catalog[idx] });
+  } catch (err) {
+    catalog[idx] = prevProductSnapshot;
+    if (shop.settings) shop.settings.products_initialized = prevInitialized;
+    return res.status(500).json({ success: false, message: `Could not update product in database: ${err.message}` });
+  }
 });
 
 /**
  * DELETE /api/products/admin/:id
  * Delete a product from the shop catalogue
  */
-router.delete('/admin/:id', (req, res) => {
+router.delete('/admin/:id', async (req, res) => {
   const { id } = req.params;
-  const shop = getAdminShop(req);
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  shop.products ||= structuredClone(defaultStationeryProducts);
-  const target = shop.products.find(p => p.id === id);
+  const catalog = store.ensureShopProducts(shop);
+  const target = catalog.find(p => p.id === id);
   if (!target) return res.status(404).json({ success: false, message: 'Product not found in this shop.' });
 
-  // Clean up product image files if stored locally
+  const prevSnapshot = structuredClone(catalog);
+  const prevInitialized = shop.settings?.products_initialized;
   const toDelete = normalizeProductGallery(target.images, target.image).images;
-  for (const imgUrl of toDelete) {
-    if (imgUrl.startsWith('/api/products/images/')) {
-      const filename = path.basename(imgUrl);
-      try { deleteProductImage(shop.id, filename); } catch {}
-    }
-  }
 
-  shop.products = shop.products.filter(p => p.id !== id);
-  store.persistShops();
-  store.syncProductsToDb(shop.id, shop.products);
-  return res.json({ success: true, message: 'Product deleted successfully.' });
+  shop.products = catalog.filter(p => p.id !== id);
+  try {
+    await store.syncProductsToDb(shop.id, shop.products, { throwOnError: true, markInitialized: true });
+    shop.settings = { ...(shop.settings || {}), products_initialized: true };
+    store.persistShops();
+    for (const imgUrl of toDelete) {
+      if (imgUrl.startsWith('/api/products/images/')) {
+        const filename = path.basename(imgUrl);
+        try { await deleteProductImagePersistent(shop.id, filename); } catch {}
+      }
+    }
+    return res.json({ success: true, message: 'Product deleted successfully.' });
+  } catch (err) {
+    shop.products = prevSnapshot;
+    if (shop.settings) shop.settings.products_initialized = prevInitialized;
+    return res.status(500).json({ success: false, message: `Could not delete product from database: ${err.message}` });
+  }
 });
 
 /**
  * POST /api/products/admin/upload-image
- * Upload a product image with file type and size validation
+ * Upload a product image with file type and size validation + Supabase persistence
  */
-router.post('/admin/upload-image', imageUpload.single('image'), (req, res) => {
-  const shop = getAdminShop(req);
+router.post('/admin/upload-image', imageUpload.single('image'), async (req, res) => {
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
   if (!req.file || !req.file.buffer) {
@@ -606,12 +658,13 @@ router.post('/admin/upload-image', imageUpload.single('image'), (req, res) => {
   }
 
   try {
-    const saved = saveProductImage(shop.id, req.file.buffer, validation.canonicalExt);
+    const saved = await saveProductImagePersistent(shop.id, req.file.buffer, validation.canonicalExt);
     return res.status(201).json({
       success: true,
       data: {
         url: saved.url,
-        filename: saved.filename
+        filename: saved.filename,
+        persisted_to: saved.persistedTo
       }
     });
   } catch (err) {
@@ -623,12 +676,12 @@ router.post('/admin/upload-image', imageUpload.single('image'), (req, res) => {
  * DELETE /api/products/admin/image/:filename
  * Delete an uploaded product image (with strict shop ownership verification)
  */
-router.delete('/admin/image/:filename', (req, res) => {
+router.delete('/admin/image/:filename', async (req, res) => {
   const { filename } = req.params;
-  const shop = getAdminShop(req);
+  const shop = await resolveAdminShop(req);
   if (!shop) return res.status(404).json({ success: false, message: 'Shop not found.' });
 
-  const result = deleteProductImage(shop.id, filename);
+  const result = await deleteProductImagePersistent(shop.id, filename);
   if (!result.success) {
     return res.status(403).json({ success: false, message: result.error });
   }

@@ -521,7 +521,9 @@ router.patch('/orders/:id/status', async (req, res) => {
         }
         if (changedStock) {
           store.persistShops();
-          void store.syncProductsToDb(updated.shop_id, catalog);
+          await store.syncProductsToDb(updated.shop_id, catalog, { markInitialized: true }).catch((err) => {
+            console.warn('[Admin] Stock restore DB sync warning:', err.message);
+          });
         }
       }
     }

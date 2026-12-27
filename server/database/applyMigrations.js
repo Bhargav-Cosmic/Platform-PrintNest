@@ -20,7 +20,8 @@ export const MIGRATION_FILES = Object.freeze([
   '008_subscription_lifecycle.sql',
   '009_subscription_billing_rpcs.sql',
   '010_subscription_features_and_entitlements.sql',
-  '011_whatsapp_upload_sessions.sql'
+  '011_whatsapp_upload_sessions.sql',
+  '012_product_persistence_and_images.sql'
 ]);
 
 export function validateMigrationTarget(databaseUrl, {
