@@ -170,15 +170,15 @@ test('Mixed Xerox + Printer routing and B&W normal print always strip color even
   }
 });
 
-test('Agent package, lockfile, entrypoint, and changelog agree on version 1.3.21', () => {
+test('Agent package, lockfile, entrypoint, and changelog agree on version 1.3.22', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package-lock.json'), 'utf8'));
   const agentEntry = fs.readFileSync(path.resolve(__dirname, '../agent.js'), 'utf8');
   const changelog = fs.readFileSync(path.resolve(__dirname, '../CHANGELOG.md'), 'utf8');
 
-  assert.equal(pkg.version, '1.3.21');
-  assert.equal(lock.version, '1.3.21');
-  assert.equal(lock.packages?.['']?.version, '1.3.21');
-  assert.match(agentEntry, /:\s*'1\.3\.21'/);
-  assert.match(changelog, /^## 1\.3\.21/m);
+  assert.equal(pkg.version, '1.3.22');
+  assert.equal(lock.version, '1.3.22');
+  assert.equal(lock.packages?.['']?.version, '1.3.22');
+  assert.match(agentEntry, /:\s*'1\.3\.22'/);
+  assert.match(changelog, /^## 1\.3\.22/m);
 });

@@ -36,6 +36,7 @@ function loadLocalPaymentsDb() {
 }
 
 function persistLocalPaymentsDb(state) {
+  if (isPostgresActive()) return;
   try {
     fs.mkdirSync(path.dirname(PAYMENTS_JSON_PATH), { recursive: true });
     const tmp = `${PAYMENTS_JSON_PATH}.${process.pid}.tmp`;

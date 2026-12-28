@@ -260,6 +260,21 @@ export function calculateOrderQuote(shop, files = []) {
   return calculateShopOrderQuote(shop, files);
 }
 
+async function mapWithConcurrency(items, concurrency, fn) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const results = new Array(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, worker));
+  return results;
+}
+
 /**
  * CANONICAL MULTI-FILE UPLOAD ENDPOINT
  * POST /api/orders/upload
@@ -271,66 +286,74 @@ router.post('/upload', upload.array('documents', 20), async (req, res) => {
     }
 
     const jobId = `JOB-${Date.now().toString(36).toUpperCase()}-${uuidv4().substring(0, 4).toUpperCase()}`;
-    const processedFiles = [];
 
-    for (const file of req.files) {
+    const fileResults = await mapWithConcurrency(req.files, 4, async (file) => {
       const sourceScan = scanPdf(file.path);
       if (sourceScan.status === 'infected') {
         localFileStorage.quarantineUpload(file.filename);
-        removeUploadedFiles(req.files.filter(item => item.filename !== file.filename));
-        return res.status(400).json({ success: false, message: `${file.originalname} was quarantined because the malware scanner detected a threat.` });
+        return { errorStatus: 400, errorMessage: `${file.originalname} was quarantined because the malware scanner detected a threat.`, handledFilename: file.filename };
       }
       if (sourceScan.status === 'unavailable') {
         localFileStorage.quarantineUpload(file.filename);
-        removeUploadedFiles(req.files.filter(item => item.filename !== file.filename));
-        return res.status(503).json({ success: false, message: sourceScan.error });
+        return { errorStatus: 503, errorMessage: sourceScan.error, handledFilename: file.filename };
       }
 
       // Ensure file is converted to a PDF and count pages
       const { pdfPath, pageCount } = await ensurePdfDocument(file.path, file.originalname, file.mimetype);
       const storedFileName = path.basename(pdfPath);
 
-      // Validate PDF signature
-      const descriptor = fs.openSync(pdfPath, 'r');
+      // Validate PDF signature asynchronously
+      const fh = await fs.promises.open(pdfPath, 'r');
       const header = Buffer.alloc(5);
-      fs.readSync(descriptor, header, 0, 5, 0);
-      fs.closeSync(descriptor);
+      try {
+        await fh.read(header, 0, 5, 0);
+      } finally {
+        await fh.close();
+      }
 
       if (header.toString('ascii') !== '%PDF-') {
         localFileStorage.quarantineUpload(storedFileName);
-        removeUploadedFiles(req.files);
-        return res.status(400).json({ success: false, message: `${file.originalname} is not a valid PDF or image document.` });
+        return { errorStatus: 400, errorMessage: `${file.originalname} is not a valid PDF or image document.`, handledFilename: storedFileName };
       }
 
       const scan = scanPdf(pdfPath);
       if (scan.status === 'infected') {
         localFileStorage.quarantineUpload(storedFileName);
-        removeUploadedFiles(req.files);
-        return res.status(400).json({ success: false, message: `${file.originalname} was quarantined because the malware scanner detected a threat.` });
+        return { errorStatus: 400, errorMessage: `${file.originalname} was quarantined because the malware scanner detected a threat.`, handledFilename: storedFileName };
       }
       if (scan.status === 'unavailable') {
         localFileStorage.quarantineUpload(storedFileName);
-        removeUploadedFiles(req.files);
-        return res.status(503).json({ success: false, message: scan.error });
+        return { errorStatus: 503, errorMessage: scan.error, handledFilename: storedFileName };
       }
 
-      const fileSize = fs.statSync(pdfPath).size;
+      const stat = await fs.promises.stat(pdfPath);
       if (activeStorageMode === 'supabase') {
         try {
-          await fileStorage.uploadBuffer(`temporary/${storedFileName}`, fs.readFileSync(pdfPath), 'application/pdf');
+          const pdfBuffer = await fs.promises.readFile(pdfPath);
+          await fileStorage.uploadBuffer(`temporary/${storedFileName}`, pdfBuffer, 'application/pdf');
         } catch (cloudErr) {
           console.warn(`[Orders] Cloud temporary upload failed for ${storedFileName}:`, cloudErr.message);
         }
       }
 
-      processedFiles.push({
-        storedName: storedFileName,
-        originalName: file.originalname,
-        size: fileSize,
-        mimeType: 'application/pdf',
-        pages: pageCount
-      });
+      return {
+        file: {
+          storedName: storedFileName,
+          originalName: file.originalname,
+          size: stat.size,
+          mimeType: 'application/pdf',
+          pages: pageCount
+        }
+      };
+    });
+
+    const firstFailure = fileResults.find(r => r && r.errorStatus);
+    if (firstFailure) {
+      removeUploadedFiles(req.files.filter(item => item.filename !== firstFailure.handledFilename));
+      return res.status(firstFailure.errorStatus).json({ success: false, message: firstFailure.errorMessage });
     }
+
+    const processedFiles = fileResults.map(r => r.file);
 
     return res.json({
       success: true,
@@ -707,10 +730,9 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     });
   }
 
-  // Promote files from temporary to processing storage
-  const promotedFiles = [];
-  if (hasFiles) {
-    for (const f of files) {
+  // Promote files from temporary to processing storage (in parallel so multi-file checkouts don't block sequentially)
+  const promotedFiles = hasFiles
+    ? await mapWithConcurrency(files, 6, async (f) => {
       const storedName = path.basename(f.storedName || '');
       let storageKey;
       try {
@@ -721,20 +743,25 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
       }
 
       const filePath = localFileStorage.getPath(storageKey);
-      const checksum = fs.existsSync(filePath) ? localFileStorage.checksumFile(filePath) : null;
+      const localExists = fs.existsSync(filePath);
+      const checksum = localExists ? localFileStorage.checksumFile(filePath) : null;
 
       if (activeStorageMode === 'supabase') {
-        if (fs.existsSync(filePath)) {
-          try {
-            await fileStorage.uploadBuffer(storageKey, fs.readFileSync(filePath), 'application/pdf');
-          } catch (cloudErr) {
-            console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
-          }
-        } else {
+        let promotedCloud = false;
+        if (typeof fileStorage.promoteUpload === 'function') {
           try {
             storageKey = await fileStorage.promoteUpload(storedName);
-          } catch (cloudPromoteErr) {
-            console.warn(`[Orders] Cloud temporary->processing promotion note for ${storedName}:`, cloudPromoteErr.message);
+            promotedCloud = true;
+          } catch (_) {
+            // Fall through to uploadBuffer below if temporary object wasn't uploaded to cloud yet
+          }
+        }
+        if (!promotedCloud && localExists) {
+          try {
+            const pdfBuffer = await fs.promises.readFile(filePath);
+            await fileStorage.uploadBuffer(storageKey, pdfBuffer, 'application/pdf');
+          } catch (cloudErr) {
+            console.warn(`[Orders] Cloud storage sync skipped for ${storageKey}:`, cloudErr.message);
           }
         }
       }
@@ -752,16 +779,16 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
         rawFileSettings.color_mode = normalizedFileColor;
       }
 
-      promotedFiles.push({
+      return {
         original_name: f.originalName || 'Document.pdf',
         stored_name: storedName,
         storage_key: storageKey,
         checksum_sha256: checksum,
         pages: Number(f.pages) || 1,
         settings: rawFileSettings
-      });
-    }
-  }
+      };
+    })
+    : [];
 
   const orderNumber = `PN-${Math.floor(1000 + Math.random() * 9000)}`;
   const primarySettings = promotedFiles[0]?.settings || {};
@@ -852,18 +879,42 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     created_at: new Date().toISOString()
   };
 
+  const io = app?.get ? app.get('io') : null;
+  const shouldDispatchNow = Boolean(io && emitCreatedEvent && hasFiles && newOrder.payment.status === 'paid');
+  if (shouldDispatchNow) {
+    newOrder.dispatched_to_agent_at = new Date().toISOString();
+  }
+
   await persistOrder(newOrder);
   state.persisted = true;
-  try {
-    await commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds });
-  } catch (error) {
-    console.error('[Orders] Quota reservation remains held after order persistence:', {
-      shopId: shop.id,
-      orderId,
-      reservationIds: quotaReservationIds,
-      error: error.message
-    });
+
+  const postPersistTasks = [
+    commitOrderQuota({ shopId: shop.id, reservationIds: quotaReservationIds }).catch((error) => {
+      console.error('[Orders] Quota reservation remains held after order persistence:', {
+        shopId: shop.id,
+        orderId,
+        reservationIds: quotaReservationIds,
+        error: error.message
+      });
+    })
+  ];
+
+  // If customer phone is present, update or create customer record in parallel with quota commit
+  if (customer_phone) {
+    postPersistTasks.push((async () => {
+      const existingCustomer = await customerRepository.get(customer_phone);
+      if (!existingCustomer) {
+        await customerRepository.create({
+          id: `cust_${uuidv4().substring(0, 8)}`,
+          name: finalCustomerName || 'Customer',
+          phone: customer_phone,
+          created_at: new Date().toISOString()
+        });
+      }
+    })());
   }
+
+  await Promise.all(postPersistTasks);
 
   // Create real notification for customer
   try {
@@ -877,31 +928,15 @@ async function createCanonicalOrderWithReservation(ctx, options, orderId, quotaR
     });
   } catch (_) {}
 
-  // If customer phone is present, update or create customer record
-  if (customer_phone) {
-    const existingCustomer = await customerRepository.get(customer_phone);
-    if (!existingCustomer) {
-      await customerRepository.create({
-        id: `cust_${uuidv4().substring(0, 8)}`,
-        name: finalCustomerName || 'Customer',
-        phone: customer_phone,
-        created_at: new Date().toISOString()
-      });
-    }
-  }
-
   // Broadcast Realtime Events with CORRECT Room Names
-  const io = app?.get ? app.get('io') : null;
   if (io && emitCreatedEvent) {
     // 1. Send live order event to merchant dashboard room
     io.to(`shop_${shop.id}`).emit('ORDER_CREATED', publicOrder(newOrder));
 
     // 2. Dispatch to Desktop Print Agent room ONLY once payment is completed (paid).
     // Cash-at-counter (pay_at_counter) orders wait until shop admin collects cash in Dashboard.
-    if (hasFiles && newOrder.payment.status === 'paid') {
+    if (shouldDispatchNow) {
       const payload = createAgentJobPayload(newOrder);
-      newOrder.dispatched_to_agent_at = new Date().toISOString();
-      await persistOrder(newOrder);
       dispatchActiveAgentJob(io, shop, payload);
     }
   }

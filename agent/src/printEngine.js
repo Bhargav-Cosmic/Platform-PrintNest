@@ -133,7 +133,12 @@ try {
   return rawBytes;
 }
 
+let cachedGhostscriptExe = undefined;
+
 function findGhostscriptExecutable(pathExists = fs.existsSync) {
+  if (pathExists === fs.existsSync && cachedGhostscriptExe !== undefined) {
+    return cachedGhostscriptExe;
+  }
   const candidates = [];
   if (process.env.GHOSTSCRIPT_PATH) candidates.push(process.env.GHOSTSCRIPT_PATH);
   if (process.platform === 'win32') {
@@ -154,7 +159,11 @@ function findGhostscriptExecutable(pathExists = fs.existsSync) {
       candidates.push(path.join(dir, bin));
     }
   }
-  return candidates.find(c => c && pathExists(c)) || null;
+  const resolved = candidates.find(c => c && pathExists(c)) || null;
+  if (pathExists === fs.existsSync) {
+    cachedGhostscriptExe = resolved;
+  }
+  return resolved;
 }
 
 async function convertPdfToGrayscale(inputPdfPath, outputPdfPath, timeoutMs = 45000) {
@@ -871,7 +880,8 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         if (Array.isArray(parsed?.warnings)) {
           for (const w of parsed.warnings) mapping.warnings.push(w);
         }
-        let colorApplied = parsed?.color_applied === true && parsed?.dm_color_matches !== false;
+        let colorApplied = parsed?.color_applied === true
+          && (parsed?.dm_color_matches !== false || parsed?.wmi_color_applied === true);
         let origColorPs = null;
         // If Windows driver PrintTicket or DEVMODE/Config.Color does not match requested color mode, enforce Set-PrintConfiguration -Color directly.
         if (!parsed?.blockedOffline && !colorApplied) {
@@ -941,13 +951,16 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
   const restoreDriverConfig = async (saved) => {
     if (process.platform !== 'win32' || spawnProcess !== spawn || !printerName || !saved) return;
     if (saved.usedNative) {
-      if ((saved.changed || saved.dm_color_changed) && helperExe) {
+      if ((saved.changed || saved.dm_color_changed || saved.wmi_color_changed) && helperExe) {
         const restoreArgs = ['--restore-driver-config', '--printer', printerName];
         if (saved.changed && saved.origXmlB64) {
           restoreArgs.push('--orig-xml-b64', saved.origXmlB64);
         }
         if (saved.dm_color_changed && saved.orig_dm_color > 0) {
           restoreArgs.push('--orig-dm-color', String(saved.orig_dm_color));
+        }
+        if (saved.wmi_color_changed && typeof saved.orig_wmi_color === 'boolean') {
+          restoreArgs.push('--orig-wmi-color', saved.orig_wmi_color ? 'true' : 'false');
         }
         await runPrinterHelperJson(helperExe, restoreArgs, 4000).catch(() => {});
       }

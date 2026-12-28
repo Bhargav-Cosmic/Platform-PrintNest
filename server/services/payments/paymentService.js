@@ -47,7 +47,7 @@ function summarizeShopTransactions(shopId, txs = [], refunds = []) {
 async function persistUpdatedOrderFields(order, updates) {
   await orderRepository.update(order.id, updates);
   if (activeDatabaseMode !== 'local') {
-    store.updateOrder(order.id, updates);
+    store.updateOrder(order.id, updates, { skipDatabaseSync: true });
   }
 }
 
@@ -372,31 +372,34 @@ export function createPaymentService({
         emitCreatedEvent: true
       });
 
-      const tx = await repo.recordTransaction({
-        shop_id: shop.id,
-        order_id: order.id,
-        provider: 'razorpay',
-        provider_order_id: razorpayOrder.id,
-        amount_paise: amountPaise,
-        amount_inr: authoritativeTotal,
-        currency: 'INR',
-        status: 'created',
-        mode
-      });
-
-      await repo.writeAuditLog({
-        shop_id: shop.id,
-        actor_type: 'customer',
-        actor_id: order.customer_id || 'guest',
-        action: 'PAYMENT_CHECKOUT_ORDER_CREATED',
-        mode,
-        details: {
+      const preGeneratedTxId = `ptx_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const [tx] = await Promise.all([
+        repo.recordTransaction({
+          id: preGeneratedTxId,
+          shop_id: shop.id,
           order_id: order.id,
-          transaction_id: tx.id,
+          provider: 'razorpay',
           provider_order_id: razorpayOrder.id,
-          amount_paise: amountPaise
-        }
-      });
+          amount_paise: amountPaise,
+          amount_inr: authoritativeTotal,
+          currency: 'INR',
+          status: 'created',
+          mode
+        }),
+        repo.writeAuditLog({
+          shop_id: shop.id,
+          actor_type: 'customer',
+          actor_id: order.customer_id || 'guest',
+          action: 'PAYMENT_CHECKOUT_ORDER_CREATED',
+          mode,
+          details: {
+            order_id: order.id,
+            transaction_id: preGeneratedTxId,
+            provider_order_id: razorpayOrder.id,
+            amount_paise: amountPaise
+          }
+        })
+      ]);
 
       return {
         orderId: order.id,
@@ -525,14 +528,6 @@ export function createPaymentService({
       }
 
       const now = new Date().toISOString();
-      await repo.updateTransaction(tx.id, {
-        provider_payment_id: razorpay_payment_id,
-        status: 'captured',
-        signature_verified: true,
-        payment_method_detail: gatewayPayment?.method || tx.payment_method_detail || 'razorpay',
-        captured_at: tx.captured_at || now
-      });
-
       order.payment = {
         ...(order.payment || {}),
         method: 'razorpay',
@@ -545,7 +540,16 @@ export function createPaymentService({
         paid_at: order.payment?.paid_at || now
       };
 
-      const dispatchRes = await dispatchPaidPrintOrder(order, io);
+      const [, dispatchRes] = await Promise.all([
+        repo.updateTransaction(tx.id, {
+          provider_payment_id: razorpay_payment_id,
+          status: 'captured',
+          signature_verified: true,
+          payment_method_detail: gatewayPayment?.method || tx.payment_method_detail || 'razorpay',
+          captured_at: tx.captured_at || now
+        }),
+        dispatchPaidPrintOrder(order, io)
+      ]);
 
       await repo.writeAuditLog({
         shop_id: order.shop_id,

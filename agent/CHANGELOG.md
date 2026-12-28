@@ -1,5 +1,13 @@
 # PrintNest Agent Changelog
 
+## 1.3.22
+
+- Kept exact `1.3.21` print settings, `/DeviceGray` conversion, orientation, duplex, and Xerox routing logic while speeding up execution:
+- Added in-process Win32 `DocumentProperties`/`SetPrinter(Level 9)` `dmColor` switching and WMI `MSFT_PrinterConfiguration` (`SetByPrinterName` / `GetByPrinterName`) color configuration + unified single-call restoration inside `PrintNestPrinter.exe`, eliminating duplicate slow `powershell.exe Set-PrintConfiguration` child-process launches per job.
+- Skipped no-op `--restore-driver-config` child invocations when driver configuration already matched the target job settings.
+- Cached Ghostscript binary path lookup across print jobs in `printEngine.js`.
+- Parallelized multi-device print dispatch across distinct physical printers (e.g., Printer + High-Speed Xerox simultaneously) while preserving strict sequential file order per device.
+
 ## 1.3.21
 
 - Fixed `RunApplyDriverConfig` in `PrintNestPrinter.cs` to report `dm_color_matches` / `dm_color_known` / `dm_actual_color` alongside PrintTicket `color_applied`, so `applyDriverConfig()` enforces `Set-PrintConfiguration -Color` whenever `DEVMODE` (`Config.Color`) disagrees in either B&W or Color direction (for V4 drivers like Epson ESC/P-R and Xerox universal drivers that decouple PrintTicket from DEVMODE).

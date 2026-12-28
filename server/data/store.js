@@ -201,6 +201,11 @@ const persistedCustomersPath = path.join(path.dirname(fileURLToPath(import.meta.
 const persistedNotificationsPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'notifications.json');
 const persistedSupportPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'support_requests.json');
 
+function isLocalJsonPersistenceEnabled() {
+  const mode = (process.env.DATABASE_MODE || 'local').toLowerCase().trim();
+  return mode === 'local';
+}
+
 function safeWriteJsonSync(targetPath, data) {
   const temporaryPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
@@ -1052,6 +1057,7 @@ class DataStore {
   }
 
   persistCustomers() {
+    if (!isLocalJsonPersistenceEnabled()) return;
     safeWriteJsonSync(persistedCustomersPath, this.customers);
   }
 
@@ -1148,6 +1154,7 @@ class DataStore {
   }
 
   persistNotifications() {
+    if (!isLocalJsonPersistenceEnabled()) return;
     safeWriteJsonSync(persistedNotificationsPath, this.notifications);
   }
 
@@ -1188,6 +1195,7 @@ class DataStore {
   }
 
   persistSupport() {
+    if (!isLocalJsonPersistenceEnabled()) return;
     safeWriteJsonSync(persistedSupportPath, this.supportRequests);
   }
 
@@ -1448,6 +1456,7 @@ class DataStore {
   }
 
   persistShops() {
+    if (!isLocalJsonPersistenceEnabled()) return;
     safeWriteJsonSync(persistedShopsPath, this.shops);
   }
 
@@ -1462,23 +1471,28 @@ class DataStore {
     return this.orders.find(o => o.id === id) || null;
   }
 
-  createOrder(orderData) {
+  createOrder(orderData, options = {}) {
     this.orders.unshift(orderData);
     this.persistOrders();
-    this._syncOrderToDb(orderData);
+    if (!options?.skipDatabaseSync) {
+      this._syncOrderToDb(orderData);
+    }
     return orderData;
   }
 
-  updateOrder(id, updates) {
+  updateOrder(id, updates, options = {}) {
     const idx = this.orders.findIndex(o => o.id === id);
     if (idx === -1) return null;
     this.orders[idx] = { ...this.orders[idx], ...updates };
     this.persistOrders();
-    this._syncOrderUpdateToDb(id, updates);
+    if (!options?.skipDatabaseSync) {
+      this._syncOrderUpdateToDb(id, updates);
+    }
     return this.orders[idx];
   }
 
   persistOrders() {
+    if (!isLocalJsonPersistenceEnabled()) return;
     safeWriteJsonSync(persistedOrdersPath, this.orders);
   }
 

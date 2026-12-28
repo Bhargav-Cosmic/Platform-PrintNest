@@ -20,7 +20,7 @@ dotenv.config({ path: path.join(__dirname, packagedHome ? '.env' : '../.env') })
 
 const AGENT_VERSION = typeof __PRINTNEST_AGENT_VERSION__ !== 'undefined'
   ? __PRINTNEST_AGENT_VERSION__
-  : '1.3.21';
+  : '1.3.22';
 const configPath = path.join(__dirname, 'config.json');
 let config = {
   serverUrl: 'http://localhost:5000',
@@ -1455,6 +1455,9 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
     let lastSpoolResult = null;
     releasePrintMutex = await acquirePrintnestMutex('Global\\PrintNest_JobExec', config.printMutexTimeoutMs || 120000);
     try {
+      // Group files by target physical printer so independent devices (e.g., Printer + Xerox) print concurrently
+      // while files targeting the same device strictly execute in their original file order.
+      const filesByPrinter = new Map();
       for (let fileIdx = 0; fileIdx < validatedFiles.length; fileIdx += 1) {
         const item = validatedFiles[fileIdx];
         const assignment = targetPlan?.assignments?.[fileIdx] || null;
@@ -1463,28 +1466,56 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
           ? { ...assignment.printConfig }
           : mergeFilePrintSettings(jobConfig, item.settings);
         printConfig.printer_name = targetPrinter.name;
-        lastSpoolResult = await printPdfWithSettings(item.printablePath, printConfig, {
-          sumatraPath: config.sumatraPath,
-          printerCapabilities: targetPrinter,
-          printers: cachedPrinters,
-          tempDirectory: cacheDir,
-          interactiveUi: requestedMode === 'interactive',
-          nativePrinterPath,
-          engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
-          uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
-          spoolerTimeoutMs: config.spoolerTimeoutMs || 1200,
-          timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
-          onProgress: progress => socket?.emit('agent:job_update', {
-            job_id: job.job_id,
-            status: 'printing',
-            printer_name: targetPrinter.name,
-            progress
-          }),
-          onSubmitted: () => {
-            processStarted = true;
-            jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: deviceSummaryLabel });
-          }
-        });
+        const key = String(targetPrinter.name || '__default__').toLowerCase();
+        if (!filesByPrinter.has(key)) filesByPrinter.set(key, []);
+        filesByPrinter.get(key).push({ item, targetPrinter, printConfig, fileIdx });
+      }
+
+      const aggregatedWarnings = [];
+      let anyFallback = false;
+      const resultsInOrder = new Array(validatedFiles.length);
+
+      await Promise.all(Array.from(filesByPrinter.values()).map(async (group) => {
+        for (const entry of group) {
+          const res = await printPdfWithSettings(entry.item.printablePath, entry.printConfig, {
+            sumatraPath: config.sumatraPath,
+            printerCapabilities: entry.targetPrinter,
+            printers: cachedPrinters,
+            tempDirectory: cacheDir,
+            interactiveUi: requestedMode === 'interactive',
+            nativePrinterPath,
+            engine: config.printEngine || (requestedMode === 'normal' ? 'sumatra' : undefined),
+            uiAutomationTimeoutMs: requestedMode === 'interactive' ? 15000 : (config.uiAutomationTimeoutMs || 15000),
+            spoolerTimeoutMs: config.spoolerTimeoutMs || 1200,
+            timeout: requestedMode === 'interactive' ? 45000 : (config.printTimeoutMs || 120000),
+            onProgress: progress => socket?.emit('agent:job_update', {
+              job_id: job.job_id,
+              status: 'printing',
+              printer_name: entry.targetPrinter.name,
+              progress
+            }),
+            onSubmitted: () => {
+              if (!processStarted) {
+                processStarted = true;
+                jobQueue.updateStatus(job.job_id, 'submitted', { printer_name: deviceSummaryLabel });
+              }
+            }
+          });
+          resultsInOrder[entry.fileIdx] = res;
+          if (Array.isArray(res?.warnings)) aggregatedWarnings.push(...res.warnings);
+          if (res?.settingsFallback) anyFallback = true;
+        }
+      }));
+
+      const validResults = resultsInOrder.filter(Boolean);
+      const tailResult = validResults.at(-1) || null;
+      if (tailResult) {
+        lastSpoolResult = {
+          ...tailResult,
+          spoolerCompletion: validResults.every(r => r.spoolerCompletion === 'confirmed') ? 'confirmed' : tailResult.spoolerCompletion,
+          settingsFallback: anyFallback,
+          warnings: aggregatedWarnings
+        };
       }
     } finally {
       await releasePrintMutex();

@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Management;
 using System.Printing;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -53,8 +54,22 @@ namespace PrintNestNative
         public const short DMCOLLATE_FALSE = 0;
         public const short DMCOLLATE_TRUE = 1;
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct PRINTER_DEFAULTS
+        {
+            public IntPtr pDatatype;
+            public IntPtr pDevMode;
+            public uint DesiredAccess;
+        }
+
         [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, ref PRINTER_DEFAULTS pDefault);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool SetPrinter(IntPtr hPrinter, uint level, IntPtr pPrinter, uint command);
 
         [DllImport("winspool.drv", SetLastError = true)]
         public static extern bool ClosePrinter(IntPtr hPrinter);
@@ -187,6 +202,8 @@ namespace PrintNestNative
         public int TimeoutSeconds = 30;
         public int TimeoutMs = 1200;
         public string OrigXmlB64 = "";
+        public short OrigDmColor = 0;
+        public string OrigWmiColor = "";
     }
 
     internal static class JsonHelper
@@ -357,6 +374,11 @@ namespace PrintNestNative
                         if (int.TryParse(NextArg(args, ref i), out tms)) opts.TimeoutMs = Math.Max(200, Math.Min(60000, tms));
                         break;
                     case "--orig-xml-b64": opts.OrigXmlB64 = NextArg(args, ref i); break;
+                    case "--orig-dm-color":
+                        short odc;
+                        if (short.TryParse(NextArg(args, ref i), out odc)) opts.OrigDmColor = odc;
+                        break;
+                    case "--orig-wmi-color": opts.OrigWmiColor = NextArg(args, ref i).ToLowerInvariant(); break;
                 }
             }
             return opts;
@@ -1294,6 +1316,115 @@ namespace PrintNestNative
             finally { NativeWin32.ClosePrinter(handle); }
         }
 
+        private static bool SetPrinterDevModeColor(string printerName, short targetDmColor, out short origDmColor, out bool dmColorChanged)
+        {
+            origDmColor = 0;
+            dmColorChanged = false;
+            var pd = new NativeWin32.PRINTER_DEFAULTS { DesiredAccess = 0x0000000C };
+            IntPtr h;
+            if (!NativeWin32.OpenPrinter(printerName, out h, ref pd)) return false;
+            try
+            {
+                int sz = NativeWin32.DocumentProperties(IntPtr.Zero, h, printerName, IntPtr.Zero, IntPtr.Zero, 0);
+                if (sz < 94) return false;
+                IntPtr pDm = Marshal.AllocHGlobal(sz);
+                IntPtr pPi9 = Marshal.AllocHGlobal(IntPtr.Size);
+                try
+                {
+                    int r1 = NativeWin32.DocumentProperties(IntPtr.Zero, h, printerName, pDm, IntPtr.Zero, NativeWin32.DM_OUT_BUFFER);
+                    if (r1 <= 0) return false;
+                    int dmFields = Marshal.ReadInt32(pDm, 72);
+                    origDmColor = Marshal.ReadInt16(pDm, 92);
+                    if (origDmColor == targetDmColor) return true;
+                    Marshal.WriteInt32(pDm, 72, dmFields | NativeWin32.DM_COLOR);
+                    Marshal.WriteInt16(pDm, 92, targetDmColor);
+                    NativeWin32.DocumentProperties(IntPtr.Zero, h, printerName, pDm, pDm, NativeWin32.DM_IN_BUFFER | NativeWin32.DM_OUT_BUFFER);
+                    Marshal.WriteIntPtr(pPi9, pDm);
+                    if (NativeWin32.SetPrinter(h, 9, pPi9, 0))
+                    {
+                        dmColorChanged = true;
+                        return true;
+                    }
+                    return false;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(pDm);
+                    Marshal.FreeHGlobal(pPi9);
+                }
+            }
+            catch { return false; }
+            finally { NativeWin32.ClosePrinter(h); }
+        }
+
+        private static bool TryGetSetWmiPrinterColor(string printerName, bool wantColor, out bool origWmiColor, out bool wmiColorChanged, out bool knownOrig)
+        {
+            origWmiColor = false;
+            wmiColorChanged = false;
+            knownOrig = false;
+            try
+            {
+                using (var mc = new ManagementClass("root/StandardCimv2", "MSFT_PrinterConfiguration", null))
+                {
+                    using (var getIn = mc.GetMethodParameters("GetByPrinterName"))
+                    {
+                        getIn["PrinterName"] = printerName;
+                        using (var getOut = mc.InvokeMethod("GetByPrinterName", getIn, null))
+                        {
+                            var cfgObj = getOut?["cmdletOutput"] as ManagementBaseObject;
+                            if (cfgObj != null && cfgObj["Color"] != null)
+                            {
+                                origWmiColor = Convert.ToBoolean(cfgObj["Color"]);
+                                knownOrig = true;
+                            }
+                        }
+                    }
+
+                    if (!knownOrig || origWmiColor != wantColor)
+                    {
+                        using (var setIn = mc.GetMethodParameters("SetByPrinterName"))
+                        {
+                            setIn["PrinterName"] = printerName;
+                            setIn["Color"] = wantColor;
+                            mc.InvokeMethod("SetByPrinterName", setIn, null);
+                        }
+                        if (knownOrig) wmiColorChanged = (origWmiColor != wantColor);
+                    }
+
+                    using (var verifyIn = mc.GetMethodParameters("GetByPrinterName"))
+                    {
+                        verifyIn["PrinterName"] = printerName;
+                        using (var verifyOut = mc.InvokeMethod("GetByPrinterName", verifyIn, null))
+                        {
+                            var afterObj = verifyOut?["cmdletOutput"] as ManagementBaseObject;
+                            if (afterObj != null && afterObj["Color"] != null)
+                            {
+                                return Convert.ToBoolean(afterObj["Color"]) == wantColor;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TrySetWmiPrinterColorOnly(string printerName, bool targetColor)
+        {
+            try
+            {
+                using (var mc = new ManagementClass("root/StandardCimv2", "MSFT_PrinterConfiguration", null))
+                using (var setIn = mc.GetMethodParameters("SetByPrinterName"))
+                {
+                    setIn["PrinterName"] = printerName;
+                    setIn["Color"] = targetColor;
+                    mc.InvokeMethod("SetByPrinterName", setIn, null);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
         private static int RunApplyDriverConfig(PrintOptions opts)
         {
             if (string.IsNullOrWhiteSpace(opts.Printer))
@@ -1429,12 +1560,19 @@ namespace PrintNestNative
             bool dmColorMatches = false;
             bool dmColorKnown = false;
             bool dmActualColor = false;
+            bool dmColorChanged = false;
+            short origDmColor = 0;
+            bool wmiColorApplied = false;
+            bool wmiColorChanged = false;
+            bool origWmiColor = false;
+            bool wmiColorKnown = false;
+            bool wantColorFlag = opts.Color == "color" || opts.Color == "colour";
+
             try
             {
                 var dmPsCheck = new PrinterSettings { PrinterName = opts.Printer };
                 if (dmPsCheck.IsValid)
                 {
-                    bool wantColorFlag = opts.Color == "color" || opts.Color == "colour";
                     dmActualColor = dmPsCheck.DefaultPageSettings.Color;
                     dmColorMatches = (dmActualColor == wantColorFlag);
                     dmColorKnown = true;
@@ -1442,11 +1580,36 @@ namespace PrintNestNative
             }
             catch { }
 
+            if (!ptColorApplied || !dmColorMatches)
+            {
+                short targetDmColor = wantColorFlag ? NativeWin32.DMCOLOR_COLOR : NativeWin32.DMCOLOR_MONOCHROME;
+                SetPrinterDevModeColor(opts.Printer, targetDmColor, out origDmColor, out dmColorChanged);
+                wmiColorApplied = TryGetSetWmiPrinterColor(opts.Printer, wantColorFlag, out origWmiColor, out wmiColorChanged, out wmiColorKnown);
+                try
+                {
+                    var dmPsAfter = new PrinterSettings { PrinterName = opts.Printer };
+                    if (dmPsAfter.IsValid)
+                    {
+                        dmActualColor = dmPsAfter.DefaultPageSettings.Color;
+                        dmColorMatches = (dmActualColor == wantColorFlag);
+                        dmColorKnown = true;
+                    }
+                }
+                catch { }
+            }
+
+            bool effectiveColorApplied = ptColorApplied || wmiColorApplied;
+
             Console.WriteLine("{"
                 + "\"ok\":true"
                 + ",\"blockedOffline\":false"
                 + ",\"changed\":" + (changed ? "true" : "false")
-                + ",\"color_applied\":" + (ptColorApplied ? "true" : "false")
+                + ",\"color_applied\":" + (effectiveColorApplied ? "true" : "false")
+                + ",\"wmi_color_applied\":" + (wmiColorApplied ? "true" : "false")
+                + ",\"wmi_color_changed\":" + (wmiColorChanged ? "true" : "false")
+                + ",\"orig_wmi_color\":" + (wmiColorKnown ? (origWmiColor ? "true" : "false") : "null")
+                + ",\"dm_color_changed\":" + (dmColorChanged ? "true" : "false")
+                + ",\"orig_dm_color\":" + origDmColor
                 + ",\"dm_color_matches\":" + (dmColorMatches ? "true" : "false")
                 + ",\"dm_color_known\":" + (dmColorKnown ? "true" : "false")
                 + ",\"dm_actual_color\":" + (dmActualColor ? "true" : "false")
@@ -1459,22 +1622,46 @@ namespace PrintNestNative
 
         private static int RunRestoreDriverConfig(PrintOptions opts)
         {
-            if (string.IsNullOrWhiteSpace(opts.Printer) || string.IsNullOrWhiteSpace(opts.OrigXmlB64))
+            bool hasXml = !string.IsNullOrWhiteSpace(opts.OrigXmlB64);
+            bool hasDm = opts.OrigDmColor == NativeWin32.DMCOLOR_MONOCHROME || opts.OrigDmColor == NativeWin32.DMCOLOR_COLOR;
+            bool hasWmi = opts.OrigWmiColor == "true" || opts.OrigWmiColor == "false";
+            if (string.IsNullOrWhiteSpace(opts.Printer) || (!hasXml && !hasDm && !hasWmi))
             {
                 Console.WriteLine("{\"ok\":true,\"restored\":false}");
                 return 0;
             }
+            bool restoredAny = false;
             try
             {
-                byte[] origBytes = Convert.FromBase64String(opts.OrigXmlB64);
-                using (var srv = new LocalPrintServer())
-                using (var queue = srv.GetPrintQueue(opts.Printer))
-                using (var ms = new MemoryStream(origBytes))
+                if (hasXml)
                 {
-                    queue.UserPrintTicket = new PrintTicket(ms);
-                    queue.Commit();
+                    byte[] origBytes = Convert.FromBase64String(opts.OrigXmlB64);
+                    using (var srv = new LocalPrintServer())
+                    using (var queue = srv.GetPrintQueue(opts.Printer))
+                    using (var ms = new MemoryStream(origBytes))
+                    {
+                        queue.UserPrintTicket = new PrintTicket(ms);
+                        queue.Commit();
+                    }
+                    restoredAny = true;
                 }
-                Console.WriteLine("{\"ok\":true,\"restored\":true}");
+                if (hasDm)
+                {
+                    short dummyOrig;
+                    bool dummyChanged;
+                    if (SetPrinterDevModeColor(opts.Printer, opts.OrigDmColor, out dummyOrig, out dummyChanged))
+                    {
+                        restoredAny = true;
+                    }
+                }
+                if (hasWmi)
+                {
+                    if (TrySetWmiPrinterColorOnly(opts.Printer, opts.OrigWmiColor == "true"))
+                    {
+                        restoredAny = true;
+                    }
+                }
+                Console.WriteLine("{\"ok\":true,\"restored\":" + (restoredAny ? "true" : "false") + "}");
             }
             catch (Exception ex)
             {
