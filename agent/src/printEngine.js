@@ -997,6 +997,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
     let savedDriverConfig = null;
     let sumatraRotatedPath = null;
     let grayFallbackPath = null;
+    let sumatraAppDataDir = null;
     const finish = async (handler, value) => {
       if (settled) return;
       settled = true;
@@ -1007,8 +1008,14 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       if (grayFallbackPath && fs.existsSync(grayFallbackPath)) {
         try { fs.unlinkSync(grayFallbackPath); } catch (_) {}
       }
+      if (sumatraAppDataDir && fs.existsSync(sumatraAppDataDir)) {
+        try { fs.rmSync(sumatraAppDataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch (_) {}
+      }
       if (savedDriverConfig && !savedDriverConfig.blockedOffline) {
-        await restoreDriverConfig(savedDriverConfig).catch(() => {});
+        await Promise.race([
+          restoreDriverConfig(savedDriverConfig).catch(() => {}),
+          new Promise((r) => setTimeout(r, 12000))
+        ]);
       }
       handler(value);
     };
@@ -1043,6 +1050,7 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       if (
         isBwRequested &&
         !nativePrinterExe &&
+        !options.nativeGrayAttempted &&
         spawnProcess === spawn &&
         process.platform === 'win32' &&
         options.bwGrayFallbackPath &&
@@ -1085,6 +1093,15 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
         }
       } catch (_) {
         // Fall back to original filePath + driver landscape if rotation fails
+      }
+    }
+    if (!nativePrinterExe && spawnProcess === spawn && process.platform === 'win32' && !options.outputFile) {
+      try {
+        sumatraAppDataDir = path.join(options.tempDirectory || os.tmpdir(), `pn-sumatra-${randomUUID()}`);
+        fs.mkdirSync(sumatraAppDataDir, { recursive: true });
+        spawnArgs = ['-appdata', sumatraAppDataDir, ...spawnArgs];
+      } catch (_) {
+        sumatraAppDataDir = null;
       }
     }
       try { child = spawnProcess(targetBinary, spawnArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -1178,7 +1195,9 @@ export function executeSumatraPrint(filePath, printConfig = {}, options = {}) {
       });
 
       timer = setTimeout(() => {
-        try { child.kill('SIGTERM'); } catch (_) { /* process may already have exited */ }
+        try { child.kill('SIGKILL'); } catch (_) {
+          try { child.kill(); } catch (_) {}
+        }
         void finish(reject, new PrintExecutionError(`SumatraPDF timed out after ${timeout} ms.`, {
           code: 'TIMEOUT', stdout, stderr, submitted: spawned
         }));
@@ -1199,6 +1218,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
     prepared = await preparePrintPdf(filePath, preparedPath, printConfig);
     let finalPrintPath = prepared.path;
     const isBw = ['bw', 'black_and_white', 'monochrome'].includes(String(printConfig.color_mode || 'bw').toLowerCase());
+    let nativeGrayAttempted = false;
     if (isBw && (!options.mockSpooler || options.forceNativeGrayscale) && (!options.spawnProcess || options.forceNativeGrayscale)) {
       let grayRes = { converted: false, path: prepared.path };
       let gsFailureReason = null;
@@ -1217,6 +1237,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
       }
 
       if (!grayRes.converted) {
+        nativeGrayAttempted = true;
         try {
           const nativeHelper = resolveNativePrinterExecutable(options.nativePrinterPath);
           if (!nativeHelper) {
@@ -1247,6 +1268,7 @@ export async function printPdfWithSettings(filePath, printConfig = {}, options =
       ...options,
       layoutApplied: prepared.layoutApplied,
       pageRangeApplied: prepared.pageRangeApplied,
+      nativeGrayAttempted,
       ...(isBw && !grayGenerated ? { bwGrayFallbackPath: grayPath } : {})
     };
     try {

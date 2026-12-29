@@ -210,6 +210,20 @@ function isAgentVersionAtLeast(version, minimum) {
 }
 
 const pendingAgentDisconnectTimers = new Map();
+const pendingJobUpdateChains = new Map();
+
+function enqueueJobUpdate(jobId, taskFn) {
+  const key = String(jobId || '__anon__');
+  const prev = pendingJobUpdateChains.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(taskFn);
+  const tracked = next.catch(() => {}).finally(() => {
+    if (pendingJobUpdateChains.get(key) === tracked) {
+      pendingJobUpdateChains.delete(key);
+    }
+  });
+  pendingJobUpdateChains.set(key, tracked);
+  return next;
+}
 
 function cancelPendingAgentDisconnect(shopId) {
   const timer = pendingAgentDisconnectTimers.get(shopId);
@@ -489,8 +503,10 @@ io.on('connection', (socket) => {
     }
   });
 
-  // 2. Desktop Agent Job Status Update (ACK)
-  socket.on('agent:job_update', async (data) => {
+  // 2. Desktop Agent Job Status Update (ACK) — serialized per job_id so async progress updates cannot race completion.
+  socket.on('agent:job_update', (data) => {
+    const jobId = data?.job_id || null;
+    void enqueueJobUpdate(jobId, async () => {
     const { job_id, status, error_message } = data || {};
     console.log(`[Agent] Job update: ${job_id} -> ${status}`);
 
@@ -631,6 +647,7 @@ io.on('connection', (socket) => {
 
     io.to(`order_${job_id}`).emit('ORDER_STATUS_CHANGED', customerOrder(updated));
     io.to(`shop_${order.shop_id}`).emit('ORDER_UPDATED', publicOrder(updated));
+    });
   });
 
   // 3. Shop Dashboard Join Room

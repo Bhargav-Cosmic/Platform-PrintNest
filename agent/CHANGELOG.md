@@ -7,6 +7,7 @@
 - Skipped no-op `--restore-driver-config` child invocations when driver configuration already matched the target job settings.
 - Cached Ghostscript binary path lookup across print jobs in `printEngine.js`.
 - Parallelized multi-device print dispatch across distinct physical printers (e.g., Printer + High-Speed Xerox simultaneously) while preserving strict sequential file order per device.
+- Fixed stuck "Processing & Printing..." and blocked subsequent jobs: prevented duplicate 180s `--pdf-to-gray` retries, isolated normal-mode `SumatraPDF` runs with per-job `-appdata`, capped mutex release wait (`3s`), cleared stale `printer.is_busy` snapshots when queues finish/have 0 active jobs, serialized `agent:job_update` on the server, and added reconnect completion re-sync.
 
 ## 1.3.21
 

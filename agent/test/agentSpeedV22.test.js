@@ -6,6 +6,7 @@ import path from 'path';
 import { PDFDocument } from 'pdf-lib';
 
 import { printPdfWithSettings } from '../src/printEngine.js';
+import { normalizePrinterRecord } from '../src/printerDiscovery.js';
 
 test('v1.3.22 preserves exact B&W and Color print settings in mockSpooler execution without regressions', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pn-v22-speed-'));
@@ -56,4 +57,28 @@ test('v1.3.22 preserves exact B&W and Color print settings in mockSpooler execut
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('normalizePrinterRecord does not leave zero-queue PrinterStatus=4 printers stuck busy', () => {
+  const zeroQueue = normalizePrinterRecord({
+    Name: 'Epson L3150 Series',
+    PortName: 'USB001',
+    PrinterStatus: 4,
+    IsBusy: false,
+    QueueCount: 0,
+    Status: 'Printing'
+  });
+  assert.equal(zeroQueue.is_busy, false);
+  assert.equal(zeroQueue.status.state, 'idle');
+
+  const activeQueue = normalizePrinterRecord({
+    Name: 'Epson L3150 Series',
+    PortName: 'USB001',
+    PrinterStatus: 4,
+    IsBusy: true,
+    QueueCount: 1,
+    Status: 'Printing'
+  });
+  assert.equal(activeQueue.is_busy, true);
+  assert.equal(activeQueue.status.state, 'busy');
 });

@@ -147,9 +147,9 @@ export function normalizePrinterRecord(record = {}) {
     statusState = 'error';
   } else if (isOffline) {
     statusState = 'offline';
-  } else if (statusCodeRaw === 4 || record.IsBusy || record.is_busy || /printing|busy/i.test(statusTextRaw)) {
+  } else if ((statusCodeRaw === 4 && record.QueueCount !== 0) || record.IsBusy || record.is_busy || (record.QueueCount !== 0 && /printing|busy/i.test(statusTextRaw))) {
     statusState = 'busy';
-  } else if (statusCodeRaw === 3 || record.is_online === true || /idle|ready|normal/i.test(statusTextRaw)) {
+  } else if (statusCodeRaw === 3 || statusCodeRaw === 4 || record.is_online === true || /idle|ready|normal|printing/i.test(statusTextRaw)) {
     statusState = 'idle';
   }
 
@@ -366,6 +366,7 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
   $p = $_
   $cfg = Get-PrintConfiguration -PrinterName $p.Name
   $jobs = @(Get-PrintJob -PrinterName $p.Name)
+  $activeJobs = @($jobs | Where-Object { ([string]$_.JobStatus) -notmatch 'Printed|Complete|Deleted' })
   $port = $portsMap[$p.PortName]
   $driver = $driversMap[$p.DriverName]
 
@@ -388,7 +389,7 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
   $isPaperJammed = if ($q) { [bool]$q.IsPaperJammed } else { (($p.PrinterState -band 8) -ne 0) -or ($p.DetectedErrorState -eq 8) }
   $isOutOfPaper = if ($q) { [bool]$q.IsOutOfPaper } else { (($p.PrinterState -band 16) -ne 0) -or ($p.DetectedErrorState -eq 4) }
   $isDoorOpened = if ($q) { [bool]$q.IsDoorOpened } else { (($p.PrinterState -band 0x00400000) -ne 0) -or ($p.DetectedErrorState -eq 7) }
-  $isBusy = if ($q) { [bool]$q.IsBusy } else { (($p.PrinterState -band 0x00000200) -ne 0) -or ($jobs.Count -gt 0) }
+  $isBusy = ($activeJobs.Count -gt 0) -or (if ($q) { [bool]$q.IsBusy -and ($jobs.Count -gt 0) } else { ($p.PrinterState -band 0x00000200) -ne 0 })
   $isInError = if ($q) { [bool]$q.IsInError } else { (($p.PrinterState -band 2) -ne 0) -or ($p.DetectedErrorState -eq 9) }
   $isTonerLow = if ($q) { [bool]$q.IsTonerLow } else { (($p.PrinterState -band 0x00020000) -ne 0) -or ($p.DetectedErrorState -eq 5) }
 
@@ -405,7 +406,7 @@ $records = @(Get-CimInstance Win32_Printer | ForEach-Object {
     Local = $p.Local
     Network = $p.Network
     Status = [string]$p.Status
-    QueueCount = $jobs.Count
+    QueueCount = $activeJobs.Count
     ColorConfigured = $cfg.Color
     DuplexConfigured = $cfg.DuplexingMode
     ConfiguredPaperSize = $cfg.PaperSize

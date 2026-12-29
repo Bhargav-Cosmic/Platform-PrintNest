@@ -629,7 +629,13 @@ async function acquireNamedMutex(name, timeoutMs = 120000) {
   if (!control.acquired) throw Object.assign(new Error(`Could not acquire ${name}.`), { code: 'MUTEX_FAILED' });
   return async () => {
     if (!child.killed && child.exitCode === null) child.stdin.end();
-    await closed;
+    await Promise.race([
+      closed,
+      new Promise((resolve) => setTimeout(() => {
+        try { if (!child.killed && child.exitCode === null) child.kill(); } catch (_) {}
+        resolve();
+      }, 3000))
+    ]);
   };
 }
 
@@ -1068,6 +1074,33 @@ function setupSocket() {
       void runDiagnostics();
     }
 
+    // Re-sync recently finished jobs whose terminal state was created while disconnected so the UI never stays stuck on "Processing & Printing...".
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    for (const qJob of jobQueue.getAllJobs()) {
+      if (!qJob?.job_id || qJob.server_synced) continue;
+      const updatedMs = Date.parse(qJob.updated_at || qJob.enqueued_at || 0);
+      if (Number.isFinite(updatedMs) && updatedMs < twoHoursAgo) continue;
+      if (qJob.status === 'completed' || qJob.status === 'submitted') {
+        socket?.emit('agent:job_update', {
+          job_id: qJob.job_id,
+          status: qJob.status === 'completed' ? 'ready' : 'submitted',
+          printer_name: qJob.printer_name || null,
+          is_test: qJob.is_test
+        });
+        jobQueue.updateStatus(qJob.job_id, qJob.status, { server_synced: true });
+      } else if (qJob.status === 'failed' || qJob.status === 'uncertain') {
+        socket?.emit('agent:job_update', {
+          job_id: qJob.job_id,
+          status: qJob.status === 'uncertain' ? 'needs_attention' : 'failed',
+          error_message: qJob.error_message || null,
+          printer_name: qJob.printer_name || null,
+          retry_confirmation_required: qJob.status === 'uncertain',
+          is_test: qJob.is_test
+        });
+        jobQueue.updateStatus(qJob.job_id, qJob.status, { server_synced: true });
+      }
+    }
+
     // Resume any unprinted jobs in the persistent queue
     void drainJobQueue();
   });
@@ -1222,6 +1255,7 @@ setupSocket();
 
 let isDrainingQueue = false;
 let rerunDrainQueue = false;
+let busyRetryTimer = null;
 
 async function drainJobQueue() {
   if (pendingExecutionMode) return;
@@ -1258,6 +1292,13 @@ async function drainJobQueue() {
             });
           }
           if (!plan.waiting) failQueuedJob(job, plan.reason);
+          else if (busyPrinters.size === 0 && !busyRetryTimer && /busy/i.test(String(plan.reason || ''))) {
+            busyRetryTimer = setTimeout(() => {
+              busyRetryTimer = null;
+              void refreshPrinterInventory(true).then(() => drainJobQueue()).catch(() => {});
+            }, 2500);
+            busyRetryTimer.unref?.();
+          }
           continue;
         }
         const printer = plan.primaryPrinter;
@@ -1269,6 +1310,20 @@ async function drainJobQueue() {
         activePrintJobs += 1;
         void processPrintJob(job, printer, plan).finally(() => {
           for (const p of assignedPrinters) busyPrinters.delete(p.name);
+          // Clear stale Windows is_busy flags for freed devices so the next queued job starts immediately
+          // instead of waiting up to 45s for the next background inventory poll.
+          const freedNames = new Set(assignedPrinters.map(p => p.name));
+          let clearedStaleBusy = false;
+          for (const cp of cachedPrinters) {
+            if (freedNames.has(cp.name) && cp.is_busy && !busyPrinters.has(cp.name)) {
+              cp.is_busy = false;
+              if (cp.status?.state === 'busy') cp.status.state = 'idle';
+              clearedStaleBusy = true;
+            }
+          }
+          if (clearedStaleBusy) {
+            void refreshPrinterInventory(true).then(() => drainJobQueue()).catch(() => {});
+          }
           activePrintJobs = Math.max(0, activePrintJobs - 1);
           if (activePrintJobs === 0 && pendingExecutionMode) {
             void applyExecutionMode(pendingExecutionMode).finally(() => drainJobQueue());
@@ -1535,7 +1590,8 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
       });
     }
     emitAgentLog('SUCCESS', `${completionBasis} on ${deviceSummaryLabel}${requestedMode === 'interactive' ? ' through the Automated Print Agent dialog' : ''}.`, { job_id: job.job_id, printer_name: deviceSummaryLabel });
-    jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: deviceSummaryLabel, completion_basis: completionBasis });
+    const syncedNow = Boolean(socket?.connected);
+    jobQueue.updateStatus(job.job_id, nextQueueStatus, { printer_name: deviceSummaryLabel, completion_basis: completionBasis, server_synced: syncedNow });
     submitted = true;
     socket?.emit('agent:job_update', {
       job_id: job.job_id,
@@ -1552,6 +1608,7 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
     const localState = uncertain ? 'uncertain' : 'failed';
     const serverState = uncertain ? 'needs_attention' : 'failed';
     emitAgentLog('ERROR', `Print job ${localState}: ${err.message}`, { job_id: job.job_id, printer_name: selectedPrinter.name });
+    const errSyncedNow = Boolean(socket?.connected);
     jobQueue.updateStatus(job.job_id, localState, {
       error_message: err.message,
       error_code: err.error_code || err.code || null,
@@ -1559,7 +1616,8 @@ async function processPrintJob(job, selectedPrinter, targetPlan = null) {
       stdout: err.stdout || '',
       stderr: err.stderr || '',
       process_exit_code: err.code ?? null,
-      retry_confirmation_required: uncertain
+      retry_confirmation_required: uncertain,
+      server_synced: errSyncedNow
     });
     socket?.emit('agent:job_update', {
       job_id: job.job_id,
